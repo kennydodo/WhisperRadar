@@ -111,18 +111,24 @@ class UnsortedBucketTests(_Base):
         self.assertEqual([r["channel_id"] for r in rows], ["UCwatched"])
 
 
-class AddSingleVideosTests(_Base):
-    """The worker: look up, file, mark single, make the transcript."""
+class QueueTests(_Base):
+    """Links queue instantly (no network); the worker reads and transcribes
+    them one by one, picking up links added while it runs."""
 
     def setUp(self):
         super().setUp()
         self.made = []
-        p = mock.patch.object(webapp, "_make_transcript",
-                              lambda cfg, vid: self.made.append(vid))
+
+        def make(cfg, vid):
+            self.made.append(vid)
+            c = db.connect(cfg.db_path)
+            db.set_video(c, vid, status="transcribed")
+            c.close()
+        p = mock.patch.object(webapp, "_make_transcript", make)
         p.start()
         self.addCleanup(p.stop)
 
-    def _run(self, links, target="auto", infos=None):
+    def _fetch(self, infos=None):
         infos = infos or {}
 
         def fetch(link, cookies=None):
@@ -130,60 +136,118 @@ class AddSingleVideosTests(_Base):
             if isinstance(infos.get(vid), Exception):
                 raise infos[vid]
             return infos.get(vid) or _info(vid)
-        with mock.patch.object(webapp.watch, "fetch_video_info", fetch):
-            webapp._add_single_videos(self.cfg, links, target)
+        return mock.patch.object(webapp.watch, "fetch_video_info", fetch)
 
-    def test_auto_unknown_uploader_goes_to_unsorted(self):
-        self._run([f"https://youtu.be/{VID}"])
+    def test_queue_is_instant_and_needs_no_network(self):
+        with mock.patch.object(webapp.watch, "fetch_video_info",
+                               side_effect=AssertionError("no network")):
+            n = webapp._queue_single_links(self.cfg, [f"https://youtu.be/{VID}"])
+        self.assertEqual(n, 1)
         row = self._row()
-        self.assertEqual(row["channel_id"], db.UNSORTED_ID)
-        self.assertEqual(row["single"], 1)
-        self.assertEqual(row["duration"], 600)
+        self.assertEqual((row["channel_id"], row["status"], row["single"],
+                          row["single_lookup"]),
+                         (db.UNSORTED_ID, "new", 1, "1"))
+
+    def test_worker_reads_details_then_transcribes(self):
+        webapp._queue_single_links(self.cfg, [VID, VID2])
+        with self._fetch():
+            webapp._process_single_queue(self.cfg)
+        self.assertEqual(self.made, [VID, VID2])
+        row = self._row()
         self.assertEqual(row["title"], f"Title {VID}")
-        self.assertEqual(self.made, [VID])
+        self.assertEqual(row["duration"], 600)
+        self.assertIsNone(row["single_lookup"])
+        # the uploader is never used to pick a watched channel
+        self.assertEqual(row["channel_id"], db.UNSORTED_ID)
 
-    def test_auto_watched_uploader_goes_to_its_channel(self):
-        self._run([VID], infos={VID: _info(channel_id="UCwatched")})
-        self.assertEqual(self._row()["channel_id"], "UCwatched")
+    def test_links_added_while_running_are_picked_up(self):
+        webapp._queue_single_links(self.cfg, [VID])
+        added = []
 
-    def test_explicit_channel_wins(self):
-        self._run([VID], target="UCwatched")
-        self.assertEqual(self._row()["channel_id"], "UCwatched")
-        self._run([VID2], target=db.UNSORTED_ID,
-                  infos={VID2: _info(VID2, channel_id="UCwatched")})
-        self.assertEqual(self._row(VID2)["channel_id"], db.UNSORTED_ID)
+        def make(cfg, vid):
+            self.made.append(vid)
+            c = db.connect(cfg.db_path)
+            db.set_video(c, vid, status="transcribed")
+            c.close()
+            if not added:
+                added.append(1)
+                webapp._queue_single_links(cfg, [VID2])
+        with self._fetch(), mock.patch.object(webapp, "_make_transcript", make):
+            webapp._process_single_queue(self.cfg)
+        self.assertEqual(self.made, [VID, VID2])
 
-    def test_known_video_keeps_its_channel_and_skips_the_lookup(self):
+    def test_into_a_group(self):
+        conn = db.connect(self.cfg.db_path)
+        gid = db.add_group(conn, "Scripting")
+        conn.close()
+        webapp._queue_single_links(self.cfg, [VID], gid)
+        self.assertEqual(self._row()["channel_id"], gid)
+
+    def test_known_video_keeps_its_channel(self):
         conn = db.connect(self.cfg.db_path)
         db.upsert_video(conn, "UCwatched", _info(), auto=0)
         conn.close()
+        webapp._queue_single_links(self.cfg, [VID], db.UNSORTED_ID)
+        row = self._row()
+        self.assertEqual((row["channel_id"], row["single"]), ("UCwatched", 1))
+        self.assertIsNone(row["single_lookup"])
         with mock.patch.object(webapp.watch, "fetch_video_info",
                                side_effect=AssertionError("no lookup")):
-            webapp._add_single_videos(self.cfg, [VID], db.UNSORTED_ID)
-        row = self._row()
-        self.assertEqual(row["channel_id"], "UCwatched")
-        self.assertEqual(row["single"], 1)
+            webapp._process_single_queue(self.cfg)
         self.assertEqual(self.made, [VID])
 
     def test_one_failure_does_not_stop_the_rest(self):
-        with self.assertRaises(RuntimeError) as cm:
-            self._run([VID, VID2], infos={VID: ValueError("private video")})
-        self.assertIn("1 of 2 failed", str(cm.exception))
-        self.assertIn("private video", str(cm.exception))
-        self.assertIsNone(self._row(VID))
+        webapp._queue_single_links(self.cfg, [VID, VID2])
+        with self._fetch({VID: ValueError("private video")}):
+            with self.assertRaises(RuntimeError) as cm:
+                webapp._process_single_queue(self.cfg)
+        self.assertIn("1 video(s) failed", str(cm.exception))
+        row = self._row()
+        self.assertEqual(row["status"], "error")
+        self.assertIn("private video", row["error"])
         self.assertEqual(self.made, [VID2])
+
+    def test_a_failed_transcript_is_not_retried_forever(self):
+        webapp._queue_single_links(self.cfg, [VID])
+
+        def boom(cfg, vid):
+            self.made.append(vid)
+            raise RuntimeError("whisper died")
+        with self._fetch(), mock.patch.object(webapp, "_make_transcript", boom):
+            with self.assertRaises(RuntimeError):
+                webapp._process_single_queue(self.cfg)
+        self.assertEqual(self.made, [VID])
+        self.assertEqual(self._row()["status"], "error")
+
+
+class GroupTests(_Base):
+    def test_create_and_names_are_unique(self):
+        conn = db.connect(self.cfg.db_path)
+        try:
+            gid = db.add_group(conn, "Story Board", "film")
+            self.assertEqual(gid, "grp-story-board")
+            row = db.get_channel(conn, gid)
+            self.assertEqual((row["kind"], row["active"], row["genre"]),
+                             ("single", 0, "film"))
+            for bad in ("story board", "Watched", "  "):
+                with self.assertRaises(ValueError):
+                    db.add_group(conn, bad)
+            self.assertNotIn(gid, [c["channel_id"]
+                                   for c in db.list_channels(conn)])
+        finally:
+            conn.close()
 
 
 class SingleRoutesTests(_Base):
     def setUp(self):
         super().setUp()
         self.gate = threading.Event()
-        self.calls = []
+        self.runs = 0
 
-        def fake(cfg, links, target):
-            self.calls.append((links, target))
+        def fake(cfg):
+            self.runs += 1
             self.gate.wait(5)
-        p = mock.patch.object(webapp, "_add_single_videos", fake)
+        p = mock.patch.object(webapp, "_process_single_queue", fake)
         p.start()
         self.addCleanup(p.stop)
         self.client = webapp.create_app(self.cfg).test_client()
@@ -196,45 +260,81 @@ class SingleRoutesTests(_Base):
         html = self.client.get("/single").get_data(as_text=True)
         self.assertIn('action="/single/add"', html)
         self.assertIn("No single videos yet", html)
-        self.assertIn('<option value="UCwatched">', html)
+        self.assertNotIn('http-equiv="refresh"', html)
         self.assertIn('href="/single"', self.client.get("/").get_data(as_text=True))
         self.assertIn('href="/single"',
                       self.client.get("/watched").get_data(as_text=True))
 
-    def test_rejects_non_video_links_and_unknown_channels(self):
+    def test_watched_channels_are_not_offered(self):
+        html = self.client.get("/single").get_data(as_text=True)
+        self.assertNotIn("UCwatched", html)
+        self.assertNotIn(">Watched<", html)
+        self.assertIn(f'<option value="{db.UNSORTED_ID}"', html)
+        r = self.client.post("/single/add", data={"links": VID,
+                                                  "channel": "UCwatched"})
+        self.assertIn("Unknown%20group", r.headers["Location"])
+
+    def test_rejects_non_video_links(self):
         r = self.client.post("/single/add", data={
             "links": "https://www.youtube.com/@someone"})
         self.assertIn("Not%20a%20YouTube%20video%20link", r.headers["Location"])
         r = self.client.post("/single/add", data={"links": "  "})
         self.assertIn("Paste%20a%20video%20link", r.headers["Location"])
-        r = self.client.post("/single/add", data={"links": VID,
-                                                  "channel": "UCnope"})
-        self.assertIn("Unknown%20channel", r.headers["Location"])
-        self.assertEqual(self.calls, [])
+        self.assertEqual(self.runs, 0)
 
-    def test_starts_one_job_in_the_make_slot(self):
+    def test_more_links_can_be_added_while_it_runs(self):
         r = self.client.post("/single/add", data={
-            "links": f"https://youtu.be/{VID}\nhttps://youtu.be/{VID}, {VID2}",
-            "channel": "UCwatched"})
-        self.assertIn("Getting%202%20videos", r.headers["Location"])
+            "links": f"https://youtu.be/{VID}\nhttps://youtu.be/{VID}"})
+        self.assertIn("Queued%201%20video", r.headers["Location"])
         time.sleep(0.2)
-        st = self.client.get("/status").get_json()
-        self.assertTrue(st["make_running"])
-        self.assertFalse(st["running"])
         html = self.client.get("/single").get_data(as_text=True)
-        self.assertIn("Working:", html)
-        self.assertIn('http-equiv="refresh"', html)
-        r2 = self.client.post("/single/add", data={"links": VID})
-        self.assertIn("already%20being%20made", r2.headers["Location"])
+        self.assertIn("you can keep adding links", html)
+        self.assertIn('data-busy="1"', html)
+        self.assertIn(">queued<", html)
+        r2 = self.client.post("/single/add", data={"links": VID2})
+        self.assertIn("Queued%201%20video", r2.headers["Location"])
+        self.assertIsNotNone(self._row(VID2))
         self.gate.set()
         time.sleep(0.4)
-        self.assertEqual(self.calls, [([f"https://youtu.be/{VID}", VID2],
-                                       "UCwatched")])
+        self.assertEqual(self.runs, 1)    # one worker, it drains the queue
 
-    def _add_single(self, channel=None):
+    def test_page_load_resumes_a_leftover_queue(self):
+        webapp._queue_single_links(self.cfg, [VID])
+        self.client.get("/single")
+        time.sleep(0.2)
+        self.assertEqual(self.runs, 1)
+
+    def test_groups_create_filter_move_delete(self):
+        r = self.client.post("/single/group/add", data={"name": "Scripting"})
+        self.assertIn("group=grp-scripting", r.headers["Location"])
+        r = self.client.post("/single/group/add", data={"name": "scripting"})
+        self.assertIn("already%20exists", r.headers["Location"])
+        self.client.post("/single/add", data={"links": VID,
+                                              "channel": "grp-scripting"})
+        self.client.post("/single/add", data={"links": VID2})
+        self.assertEqual(self._row()["channel_id"], "grp-scripting")
+        html = self.client.get("/single?group=grp-scripting").get_data(as_text=True)
+        self.assertIn(f"watch?v={VID}", html)        # filtered to the group
+        self.assertNotIn(f"watch?v={VID2}", html)
+        self.assertIn("Scripting (1)", html)
+        self.assertIn("delete group", html)
+        r = self.client.post("/single/move", data={"video_id": VID2,
+                                                   "channel": "grp-scripting"})
+        self.assertIn("Moved%20to%20Scripting", r.headers["Location"])
+        r = self.client.post("/single/group/delete",
+                             data={"group_id": "grp-scripting"})
+        self.assertIn("2%20video", r.headers["Location"])
+        self.assertEqual(self._row()["channel_id"], db.UNSORTED_ID)
+        self.assertEqual(self._row(VID2)["channel_id"], db.UNSORTED_ID)
+        r = self.client.post("/single/group/delete",
+                             data={"group_id": db.UNSORTED_ID})
+        self.assertIn("Unknown%20group", r.headers["Location"])
+
+    def _add_single(self):
         conn = db.connect(self.cfg.db_path)
         db.ensure_unsorted_channel(conn)
-        db.upsert_video(conn, channel or db.UNSORTED_ID, _info(), auto=0)
+        db.add_group(conn, "Storyboard", "film")
+        db.upsert_video(conn, db.UNSORTED_ID, _info(), auto=0)
         audio = self.cfg.audio_dir / "general" / f"{VID}.mp3"
         txt = self.cfg.transcripts_dir / "general" / f"{VID}.txt"
         for p in (audio, txt):
@@ -245,36 +345,35 @@ class SingleRoutesTests(_Base):
         conn.close()
         return audio, txt
 
-    def test_list_and_move_to_a_watched_channel(self):
+    def test_move_takes_the_files_along(self):
         audio, txt = self._add_single()
-        html = self.client.get("/single").get_data(as_text=True)
-        self.assertIn(f"/transcript/{VID}", html)
-        r = self.client.post("/single/move", data={"video_id": VID,
-                                                   "channel": "UCwatched"})
-        self.assertIn("Moved%20to%20Watched", r.headers["Location"])
+        self.assertIn(f"/transcript/{VID}",
+                      self.client.get("/single").get_data(as_text=True))
+        self.client.post("/single/move", data={"video_id": VID,
+                                               "channel": "grp-storyboard"})
         row = self._row()
-        self.assertEqual(row["channel_id"], "UCwatched")
+        self.assertEqual(row["channel_id"], "grp-storyboard")
         self.assertFalse(audio.exists())
         self.assertTrue(Path(row["audio_path"]).exists())
-        self.assertIn("finance", row["transcript_path"])
-        # and back to Unsorted
-        self.client.post("/single/move", data={"video_id": VID,
-                                               "channel": db.UNSORTED_ID})
-        self.assertEqual(self._row()["channel_id"], db.UNSORTED_ID)
+        self.assertIn("film", row["transcript_path"])
         r = self.client.post("/single/move", data={"video_id": VID,
-                                                   "channel": "UCnope"})
-        self.assertIn("Unknown%20channel", r.headers["Location"])
+                                                   "channel": "UCwatched"})
+        self.assertIn("Unknown%20group", r.headers["Location"])
 
-    def test_delete_and_make_return_to_the_page(self):
+    def test_retry_and_delete(self):
         self._add_single()
-        r = self.client.post("/videos/make", data={"video_id": VID,
-                                                   "back": "single"})
-        self.assertTrue(r.headers["Location"].startswith("/single?"))
+        conn = db.connect(self.cfg.db_path)
+        db.set_video(conn, VID, status="error", error="boom")
+        conn.close()
+        self.assertIn(">Retry<", self.client.get("/single").get_data(as_text=True))
+        self.client.post("/single/retry", data={"video_id": VID})
+        self.assertEqual(self._row()["status"], "new")
+        self.gate.set()
+        time.sleep(0.3)
         r = self.client.post("/videos/delete", data={"video_id": VID,
                                                      "back": "single"})
         self.assertTrue(r.headers["Location"].startswith("/single?"))
         self.assertIsNone(self._row())
-        # without `back`, the dashboard behaviour is unchanged
         r = self.client.post("/videos/delete", data={"video_id": "nope"})
         self.assertTrue(r.headers["Location"].startswith("/?"))
 

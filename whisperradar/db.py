@@ -175,12 +175,15 @@ _VIDEO_FIELDS = {
     "auto",
     "produced",
     "single",
+    "single_lookup",
 }
 
-# Built-in bucket for videos added one by one (the Single Videos page) that
-# do not belong to a watched channel. It is a real `channels` row so every
-# JOIN keeps working, but it is inactive (the feed refresh never reads it as a
-# YouTube channel) and `list_channels` leaves it out of the watched list.
+# Groups for videos added one by one (the Single Videos page): the built-in
+# Unsorted bucket plus any the user creates ("Scripting", "Storyboard"...).
+# Each is a real `channels` row of kind 'single' so every JOIN keeps working,
+# but inactive (the feed refresh never reads it as a YouTube channel) and
+# `list_channels` leaves them out of the watched list.
+GROUP_KIND = "single"
 UNSORTED_ID = "unsorted"
 UNSORTED_NAME = "Unsorted"
 
@@ -219,6 +222,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "videos", "produced", "INTEGER NOT NULL DEFAULT 0")
     # 1 = added on the Single Videos page (pasted link), listed there
     _add_column_if_missing(conn, "videos", "single", "INTEGER NOT NULL DEFAULT 0")
+    # a pasted link whose details are not read yet: 'auto' (file under the
+    # uploader's channel if watched) or 'fixed' (keep the chosen group)
+    _add_column_if_missing(conn, "videos", "single_lookup", "TEXT")
     cols = {row[1] for row in conn.execute("PRAGMA table_info(productions)")}
     if "llm_provider" not in cols:
         conn.execute("ALTER TABLE productions ADD COLUMN llm_provider TEXT")
@@ -468,14 +474,14 @@ def sync_channels(conn, channels: list[dict]) -> int:
 
 def list_channels(conn, active_only: bool = False,
                   include_unsorted: bool = False):
-    """Watched channels. The built-in Unsorted bucket is not a YouTube
-    channel, so it is left out unless asked for (the Single Videos picker)."""
+    """Watched channels. Single Videos groups (Unsorted and the user's own)
+    are not YouTube channels, so they are left out unless asked for."""
     clauses, params = [], []
     if active_only:
         clauses.append("active = 1")
     if not include_unsorted:
-        clauses.append("channel_id != ?")
-        params.append(UNSORTED_ID)
+        clauses.append("kind != ?")
+        params.append(GROUP_KIND)
     sql = "SELECT * FROM channels"
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
@@ -483,12 +489,67 @@ def list_channels(conn, active_only: bool = False,
     return conn.execute(sql, params).fetchall()
 
 
+def list_groups(conn):
+    """Single Videos groups: Unsorted first, then the user's by name."""
+    return conn.execute(
+        "SELECT * FROM channels WHERE kind = ?"
+        " ORDER BY channel_id != ?, lower(name)",
+        (GROUP_KIND, UNSORTED_ID)).fetchall()
+
+
+def add_group(conn, name: str, genre: str = "general") -> str:
+    """Create a Single Videos group; returns its id. Raises ValueError when
+    the name is empty or already used by a group or watched channel."""
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Enter a group name")
+    if conn.execute("SELECT 1 FROM channels WHERE lower(name) = lower(?)",
+                    (name,)).fetchone():
+        raise ValueError(f"'{name}' already exists")
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "group"
+    group_id, n = f"grp-{slug}", 2
+    while conn.execute("SELECT 1 FROM channels WHERE channel_id = ?",
+                       (group_id,)).fetchone():
+        group_id, n = f"grp-{slug}-{n}", n + 1
+    conn.execute(
+        "INSERT INTO channels (name, channel_id, kind, genre, active)"
+        " VALUES (?, ?, ?, ?, 0)",
+        (name, group_id, GROUP_KIND, (genre or "").strip() or "general"))
+    conn.commit()
+    return group_id
+
+
+def delete_group(conn, group_id: str) -> None:
+    conn.execute("DELETE FROM channels WHERE channel_id = ? AND kind = ?"
+                 " AND channel_id != ?", (group_id, GROUP_KIND, UNSORTED_ID))
+    conn.commit()
+
+
+def update_video_info(conn, video_id: str, info: dict) -> None:
+    """Fill in a queued pasted link's details once yt-dlp has read them."""
+    conn.execute(
+        "UPDATE videos SET title = ?, url = ?, published_at = ?,"
+        " view_count = ?, duration = ? WHERE video_id = ?",
+        (info.get("title") or video_id, info.get("url") or "",
+         info.get("published_at"), info.get("view_count"),
+         info.get("duration"), video_id))
+    conn.commit()
+
+
+def next_single_queued(conn):
+    """Oldest pasted link still waiting for its transcript, or None."""
+    return conn.execute(
+        "SELECT * FROM videos WHERE single = 1"
+        " AND status IN ('new', 'downloaded') ORDER BY id LIMIT 1"
+    ).fetchone()
+
+
 def ensure_unsorted_channel(conn) -> None:
     """Create the inactive Unsorted bucket once; never reactivates it."""
     conn.execute(
         "INSERT OR IGNORE INTO channels (name, channel_id, kind, genre, active)"
-        " VALUES (?, ?, 'single', 'general', 0)",
-        (UNSORTED_NAME, UNSORTED_ID),
+        " VALUES (?, ?, ?, 'general', 0)",
+        (UNSORTED_NAME, UNSORTED_ID, GROUP_KIND),
     )
     conn.commit()
 

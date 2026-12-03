@@ -356,53 +356,87 @@ def _make_transcript(cfg, video_id: str):
         conn.close()
 
 
-def _single_target_channel(conn, target: str, info: dict) -> str:
-    """Which channel a pasted video goes into. "auto" = the uploader's
-    channel when it is already watched, otherwise the Unsorted bucket."""
-    if target and target not in ("auto", db.UNSORTED_ID):
-        return target
-    if target == "auto":
-        watched = {c["channel_id"] for c in db.list_channels(conn)}
-        if info.get("channel_id") in watched:
-            return info["channel_id"]
-    return db.UNSORTED_ID
+def _queue_single_links(cfg, links: list[str],
+                        target: str = db.UNSORTED_ID) -> int:
+    """Single Videos page: put pasted links in the queue right away (no
+    network), so more can be added while a transcript is being made. A new
+    link is filed in the group `target` (Unsorted or one of the user's); a
+    video WhisperRadar already knows keeps its channel. Returns how many were
+    queued (already-transcribed ones are just listed)."""
+    queued = 0
+    conn = db.connect(cfg.db_path)
+    db.init_db(conn)
+    try:
+        db.ensure_unsorted_channel(conn)
+        for link in links:
+            video_id = watch.parse_video_id(link)
+            if not video_id:
+                continue
+            row = db.get_video(conn, video_id)
+            if row is None:
+                db.upsert_video(conn, target or db.UNSORTED_ID, {
+                    "video_id": video_id, "title": video_id,
+                    "url": f"https://www.youtube.com/watch?v={video_id}"},
+                    auto=0)
+                db.set_video(conn, video_id, single=1, status="new",
+                             error=None, single_lookup="1")
+                queued += 1
+                continue
+            db.set_video(conn, video_id, single=1)
+            if row["status"] in ("new", "downloaded"):
+                queued += 1
+            elif row["status"] in ("error", "skipped"):
+                db.set_video(conn, video_id, status="new", error=None)
+                queued += 1
+    finally:
+        conn.close()
+    return queued
 
 
-def _add_single_videos(cfg, links: list[str], target: str = "auto"):
-    """Single Videos page: look each pasted link up, file it under a channel
-    and make its transcript (download + transcribe), one after another.
-    A video already known to WhisperRadar keeps its channel. Failures do not
-    stop the rest; they are reported together at the end."""
-    failed = []
-    for link in links:
-        video_id = watch.parse_video_id(link)
+def _process_single_queue(cfg):
+    """Work through queued pasted links one by one until none are left
+    (links added meanwhile are picked up too): read the details of new ones,
+    then make the transcript. A failure marks that video and moves on."""
+    logger = logging.getLogger("whisperradar")
+    failed = 0
+    while True:
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
         try:
-            conn = db.connect(cfg.db_path)
-            db.init_db(conn)
+            row = db.next_single_queued(conn)
+            if row is None:
+                break
+            video_id = row["video_id"]
             try:
-                db.ensure_unsorted_channel(conn)
-                if not db.get_video(conn, video_id):
-                    logging.getLogger("whisperradar").info(
-                        "single video: looking up %s", link)
+                if row["single_lookup"]:
+                    logger.info("single video: reading %s", video_id)
                     info = watch.fetch_video_info(
-                        link, getattr(cfg, "cookies_from_browser", None))
-                    video_id = info["video_id"]
-                    channel = _single_target_channel(conn, target, info)
-                    db.upsert_video(conn, channel, info, auto=0)
-                    if info.get("duration"):
-                        db.set_video(conn, video_id,
-                                     duration=info["duration"])
-                db.set_video(conn, video_id, single=1)
+                        row["url"], getattr(cfg, "cookies_from_browser", None))
+                    db.update_video_info(conn, video_id, info)
+                    db.set_video(conn, video_id, single_lookup=None)
+            except Exception as exc:  # noqa: BLE001 - next link
+                logger.error("single video %s: %s", video_id, exc)
+                db.set_video(conn, video_id, status="error",
+                             error=f"could not read the video: {exc}")
+                failed += 1
+                continue
+        finally:
+            conn.close()
+        try:
+            _make_transcript(cfg, video_id)
+        except Exception as exc:  # noqa: BLE001 - status already 'error'
+            logger.error("single video %s: %s", video_id, exc)
+            failed += 1
+            conn = db.connect(cfg.db_path)
+            try:   # never pick the same row again in this run
+                row = db.get_video(conn, video_id)
+                if row and row["status"] in ("new", "downloaded"):
+                    db.set_video(conn, video_id, status="error",
+                                 error=str(exc))
             finally:
                 conn.close()
-            _make_transcript(cfg, video_id)
-        except Exception as exc:  # noqa: BLE001 - keep going, report below
-            logging.getLogger("whisperradar").error(
-                "single video failed (%s): %s", link, exc)
-            failed.append(f"{link}: {exc}")
     if failed:
-        raise RuntimeError(f"{len(failed)} of {len(links)} failed - "
-                           + "; ".join(failed))
+        raise RuntimeError(f"{failed} video(s) failed - see the list")
 
 
 def _download_many(cfg, video_ids: list[str]):
@@ -743,6 +777,10 @@ def create_app(cfg) -> Flask:
     # its own too: it neither waits for the dashboard's Run all / download job
     # nor blocks it.
     make_job = _Job(-3, "make transcript", log_path=_studio_log_path(cfg))
+    # Single Videos queue: its own slot, so pasting links never waits for (or
+    # blocks) the dashboard's jobs; TRANSCRIBE_LOCK still runs one Whisper
+    # at a time.
+    single_job = _Job(-4, "single videos", log_path=_studio_log_path(cfg))
 
     def _other_running_jobs() -> list[dict]:
         """Jobs running in channels other than the current one, for the
@@ -1593,84 +1631,180 @@ def create_app(cfg) -> Flask:
         return _back(request, msg=f"Making the transcript of {title}",
                      base=base)
 
+    def _kick_single_queue() -> None:
+        """Start the queue worker when there is queued work and it is idle."""
+        if single_job.running:
+            return
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            waiting = db.next_single_queued(conn) is not None
+        finally:
+            conn.close()
+        if waiting:
+            single_job.start(lambda: _process_single_queue(cfg),
+                             "single videos")
+
+    def _single_back(msg=None, error=None, group=None):
+        parts = []
+        if group:
+            parts.append("group=" + quote(group))
+        if msg:
+            parts.append("msg=" + quote(msg))
+        if error:
+            parts.append("error=" + quote(error))
+        return redirect("/single" + ("?" + "&".join(parts) if parts else ""))
+
     @app.get("/single")
     def single_videos():
-        """Single Videos: paste one or more video links and get transcripts
-        without watching the whole channel. Videos go into a watched channel
-        or the built-in Unsorted bucket."""
+        """Single Videos: paste video links and get transcripts without
+        watching the whole channel. Links queue up (add more any time) and
+        are filed in a group (Unsorted or one of yours)."""
         conn = db.connect(cfg.db_path)
         db.init_db(conn)
         try:
             db.ensure_unsorted_channel(conn)
             videos = db.list_single_videos(conn)
-            channels = sorted(db.list_channels(conn),
-                              key=lambda c: (c["name"] or "").lower())
+            groups = db.list_groups(conn)
+            # a pasted video that was already in a watched channel keeps it;
+            # its name is shown, but watched channels are not offered
+            names = {c["channel_id"]: c["name"]
+                     for c in db.list_channels(conn)}
         finally:
             conn.close()
+        _kick_single_queue()   # resumes a queue left over from a restart
+        group = request.args.get("group") or ""
+        counts = {}
+        for v in videos:
+            counts[v["channel_id"]] = counts.get(v["channel_id"], 0) + 1
+        shown = [v for v in videos if not group or v["channel_id"] == group]
+        busy = any(v["status"] in ("new", "downloaded", "downloading",
+                                   "transcribing") for v in videos)
         return render_template(
-            "single.html", videos=videos, channels=channels,
-            unsorted_id=db.UNSORTED_ID,
-            running=make_job.running, kind=make_job.kind,
-            job_error=make_job.error, log_tail=list(make_job.log)[-12:],
+            "single.html", videos=shown, total=len(videos), groups=groups,
+            names=names, counts=counts, group=group,
+            unsorted_id=db.UNSORTED_ID, busy=busy or single_job.running,
+            current=single_job.kind if single_job.running else "",
+            log_tail=list(single_job.log)[-6:] if single_job.running else [],
             msg=request.args.get("msg"), error=request.args.get("error"))
+
+    def _known_target(target: str) -> bool:
+        """Single videos are filed in groups only, never watched channels."""
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            db.ensure_unsorted_channel(conn)
+            return target in {g["channel_id"] for g in db.list_groups(conn)}
+        finally:
+            conn.close()
 
     @app.post("/single/add")
     def single_add():
         raw = request.form.get("links") or ""
-        target = (request.form.get("channel") or "auto").strip()
+        target = (request.form.get("channel") or db.UNSORTED_ID).strip()
+        group = request.form.get("group") or ""
         links, bad = [], []
         for line in re.split(r"[\s,]+", raw):
             if not line:
                 continue
             (links if watch.parse_video_id(line) else bad).append(line)
         if bad:
-            return redirect("/single?error=" + quote(
-                "Not a YouTube video link: " + ", ".join(bad[:3])))
+            return _single_back(error="Not a YouTube video link: "
+                                + ", ".join(bad[:3]), group=group)
         if not links:
-            return redirect("/single?error=" + quote("Paste a video link"))
+            return _single_back(error="Paste a video link", group=group)
+        if not _known_target(target):
+            return _single_back(error="Unknown group", group=group)
         links = list(dict.fromkeys(links))   # same link twice = once
-        if target not in ("auto", db.UNSORTED_ID):
-            conn = db.connect(cfg.db_path)
-            db.init_db(conn)
-            try:
-                known = {c["channel_id"] for c in db.list_channels(conn)}
-            finally:
-                conn.close()
-            if target not in known:
-                return redirect("/single?error=" + quote("Unknown channel"))
+        queued = _queue_single_links(cfg, links, target)
+        _kick_single_queue()
         n = len(links)
-        if not make_job.start(
-                lambda: _add_single_videos(cfg, links, target),
-                f"single video{'s' if n > 1 else ''}: {n} link"
-                f"{'s' if n > 1 else ''}"):
-            return redirect("/single?error=" + quote(
-                "A transcript is already being made - wait for it to finish"))
-        return redirect("/single?msg=" + quote(
-            f"Getting {n} video{'s' if n > 1 else ''} - "
-            "transcripts appear below when ready"))
+        msg = (f"Queued {queued} video{'s' if queued != 1 else ''}"
+               if queued else "Already transcribed")
+        if queued and queued < n:
+            msg += f" ({n - queued} already transcribed)"
+        return _single_back(msg=msg, group=group)
+
+    @app.post("/single/retry")
+    def single_retry():
+        video_id = request.form.get("video_id") or ""
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            row = db.get_video(conn, video_id)
+            if row and row["status"] in ("error", "skipped"):
+                db.set_video(conn, video_id, single=1, status="new",
+                             error=None)
+        finally:
+            conn.close()
+        _kick_single_queue()
+        return _single_back(msg="Queued again",
+                            group=request.form.get("group"))
 
     @app.post("/single/move")
     def single_move():
-        """File a single video under another channel (or back to Unsorted);
-        its audio/transcript follow it into that channel's genre folder."""
+        """File a single video in another group; its audio/transcript follow
+        it into that group's genre folder."""
         video_id = request.form.get("video_id") or ""
         target = request.form.get("channel") or ""
+        group = request.form.get("group") or ""
+        if not _known_target(target):
+            return _single_back(error="Unknown group", group=group)
         conn = db.connect(cfg.db_path)
         db.init_db(conn)
         try:
             row = db.get_video(conn, video_id)
             if not row:
-                return redirect("/single?error=" + quote("Unknown video"))
-            dest = db.get_channel(conn, target) if target else None
-            if not dest or dest["channel_id"] != target:
-                return redirect("/single?error=" + quote("Unknown channel"))
+                return _single_back(error="Unknown video", group=group)
+            dest = db.get_channel(conn, target)
             if row["channel_id"] != target:
                 db.set_video_channel(conn, video_id, target)
-                pipeline.move_video_files(cfg, conn, row,
-                                          dest["genre"] or "general")
+                if row["status"] not in ("downloading", "transcribing"):
+                    pipeline.move_video_files(cfg, conn, row,
+                                              dest["genre"] or "general")
         finally:
             conn.close()
-        return redirect("/single?msg=" + quote(f"Moved to {dest['name']}"))
+        return _single_back(msg=f"Moved to {dest['name']}", group=group)
+
+    @app.post("/single/group/add")
+    def single_group_add():
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            group_id = db.add_group(conn, request.form.get("name") or "",
+                                    request.form.get("genre") or "")
+            name = db.get_channel(conn, group_id)["name"]
+        except ValueError as exc:
+            return _single_back(error=str(exc))
+        finally:
+            conn.close()
+        return _single_back(msg=f"Group '{name}' created", group=group_id)
+
+    @app.post("/single/group/delete")
+    def single_group_delete():
+        """Delete one of the user's groups; its videos go back to Unsorted
+        (deleting the channel row would otherwise delete them too)."""
+        group_id = request.form.get("group_id") or ""
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            row = db.get_channel(conn, group_id)
+            if (not row or row["channel_id"] != group_id
+                    or row["kind"] != db.GROUP_KIND
+                    or group_id == db.UNSORTED_ID):
+                return _single_back(error="Unknown group")
+            db.ensure_unsorted_channel(conn)
+            vids = conn.execute("SELECT * FROM videos WHERE channel_id = ?",
+                                (group_id,)).fetchall()
+            for v in vids:
+                db.set_video_channel(conn, v["video_id"], db.UNSORTED_ID)
+                if v["status"] not in ("downloading", "transcribing"):
+                    pipeline.move_video_files(cfg, conn, v, "general")
+            db.delete_group(conn, group_id)
+        finally:
+            conn.close()
+        return _single_back(msg=f"Group '{row['name']}' deleted - "
+                                f"{len(vids)} video(s) moved to Unsorted")
 
     @app.post("/channels/add")
     def channels_add():

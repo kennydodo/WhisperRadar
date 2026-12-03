@@ -8,18 +8,22 @@ Docs: `README.md`. Key surfaces: dashboard/channels/transcripts (`webapp.py` + `
 ## DONE (2026-12-03) - Single Videos page (`/single`, on master)
 
 Paste one or more video links (watch?v=, youtu.be, shorts, live, or a bare id) and get transcripts without watching the
-channel. `/single/add` validates links locally (`watch.parse_video_id`), then runs `webapp._add_single_videos` in the
-`make_job` slot (same slot as the dashboard's "Make it"): yt-dlp lookup without download (`watch.fetch_video_info`),
-file the video, set `videos.single = 1`, then the existing `_make_transcript`. One failed link does not stop the rest.
-- Channel: "auto" = the uploader's channel if it is watched, else the built-in **Unsorted** bucket; or pick a watched
-  channel / Unsorted explicitly. A video already in the DB keeps its channel and skips the lookup.
-- Unsorted is a real `channels` row (`db.UNSORTED_ID = "unsorted"`, kind `single`, `active = 0`) so every JOIN works;
-  `db.ensure_unsorted_channel` creates it and never reactivates it. `db.list_channels` leaves it out unless
-  `include_unsorted=True`, so the watched page, export, research and feed refresh never see it.
-- `/single/move` files a video under another channel; `pipeline.move_video_files` moves its audio/transcript into
-  that channel's genre folder. `/videos/make` and `/videos/delete` return to `/single` when the form sends `back=single`.
-- Nav link "Single Videos" added to every page with the top nav. Tests: `tests/test_single_videos.py` (no network).
-- NOT verified against live YouTube from the sandbox: try one real link after restarting the dashboard.
+channel, filed in **groups** the user creates ("Scripting", "Storyboard"...) or the built-in **Unsorted**.
+- Queue, not a lock: `/single/add` validates links locally (`watch.parse_video_id`) and inserts rows at once
+  (`webapp._queue_single_links`: `videos.single = 1`, `status = 'new'`, `single_lookup = '1'` = details not read yet).
+  Its own `single_job` slot runs `_process_single_queue`, which drains the queue oldest first (links added while it runs
+  are picked up): yt-dlp lookup without download (`watch.fetch_video_info` -> `db.update_video_info`), then the existing
+  `_make_transcript`. A failure marks that row `error` and moves on (never re-picked in the same run). Opening the page
+  restarts the worker if queued rows are left (e.g. after a dashboard restart). TRANSCRIBE_LOCK still runs one Whisper.
+- Groups are `channels` rows of kind `single` (`db.GROUP_KIND`), `active = 0`; Unsorted is `db.UNSORTED_ID = "unsorted"`.
+  `db.list_channels` excludes kind `single` unless `include_unsorted=True`, so watched page, export, research and feed
+  refresh never see them. `db.add_group` (unique name across groups AND watched channels, id `grp-<slug>`, optional
+  genre = folder), `db.delete_group` (route moves its videos to Unsorted first: the FK cascade would delete them).
+- The page offers groups only - never watched channels (user request). A pasted video already in a watched channel keeps
+  it (shown as a disabled option). `/single/move` moves the row and its audio/transcript into the group's genre folder.
+- The page never does a full auto-reload (it wiped half-typed links): JS polls the page while `data-busy="1"` and swaps
+  only `#status`, `#list` and the group chips, skipping a round while a dropdown in the list has focus.
+- Tests: `tests/test_single_videos.py` (no network). NOT verified against live YouTube from the sandbox.
 
 ## DONE (2026-11-17) - prompt fidelity check for shotlists (branch feat/prompt-fidelity, OFF by default)
 

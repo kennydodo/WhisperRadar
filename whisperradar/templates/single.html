@@ -3,7 +3,6 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-{% if running %}<meta http-equiv="refresh" content="5">{% endif %}
 <title>WhisperRadar &middot; Single Videos</title>
 <style>
   :root {
@@ -31,7 +30,7 @@
            font-size: 12px; font-weight: 600; background: rgba(86,93,107,.25); color: var(--muted); }
   .badge.transcribed { background: rgba(63,185,111,.15); color: var(--green); }
   .badge.error { background: rgba(224,92,92,.15); color: var(--red); }
-  .badge.downloading, .badge.transcribing, .badge.downloaded { background: rgba(224,169,63,.15); color: var(--amber); }
+  .badge.downloading, .badge.transcribing, .badge.queued { background: rgba(224,169,63,.15); color: var(--amber); }
   button, .btn { background: var(--accent); color: #fff; border: none; border-radius: 7px;
           padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
   button:hover, .btn:hover { filter: brightness(1.1); }
@@ -52,6 +51,14 @@
   .mono { font-family: Consolas, monospace; font-size: 12px; }
   .log { margin: 6px 0 0; font-weight: 400; color: var(--muted); white-space: pre-wrap; }
   .err-text { color: var(--red); font-size: 12px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
+  .chip { border: 1px solid var(--border); color: var(--muted); border-radius: 20px;
+          padding: 2px 11px; font-size: 12px; }
+  .chip:hover { color: var(--text); text-decoration: none; }
+  .chip.on { background: rgba(79,140,255,.18); border-color: var(--accent); color: var(--accent); }
+  input[type=text] { background: #0c0e12; color: var(--text); border: 1px solid var(--border);
+                     border-radius: 7px; padding: 7px 10px; font-size: 13px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}">
 </head>
@@ -81,82 +88,139 @@
 
   {% if msg %}<div class="banner ok">{{ msg }}</div>{% endif %}
   {% if error %}<div class="banner err">{{ error }}</div>{% endif %}
-  {% if running %}
-  <div class="banner work">Working: {{ kind }} (this page refreshes by itself)
+  <div id="status" data-busy="{{ '1' if busy else '0' }}">
+  {% if current %}
+  <div class="banner work">Working through the queue - you can keep adding links
     {% if log_tail %}<div class="log mono">{{ log_tail | join('\n') }}</div>{% endif %}
   </div>
-  {% elif job_error %}
-  <div class="banner err">Last run: {{ job_error }}</div>
   {% endif %}
+  </div>
 
   <div class="panel">
     <form method="post" action="/single/add">
+      <input type="hidden" name="group" value="{{ group }}">
       <textarea name="links" placeholder="https://www.youtube.com/watch?v=...&#10;one link per line for several" required></textarea>
       <div class="row">
-        <label class="muted" for="channel">File under</label>
+        <label class="muted" for="channel">Add to</label>
         <select name="channel" id="channel">
-          <option value="auto">its own channel if watched, else Unsorted</option>
-          <option value="{{ unsorted_id }}">Unsorted</option>
-          {% for ch in channels %}
-          <option value="{{ ch['channel_id'] }}">{{ ch['name'] }} ({{ ch['genre'] or 'general' }})</option>
+          {% for g in groups %}
+          <option value="{{ g['channel_id'] }}" {{ 'selected' if g['channel_id'] == (group or unsorted_id) }}>{{ g['name'] }}</option>
           {% endfor %}
         </select>
-        <button type="submit" {{ 'disabled' if running }}>Get transcript</button>
+        <button type="submit">Get transcript</button>
       </div>
     </form>
+    <details style="margin-top:12px" {{ 'open' if not groups[1:] }}>
+      <summary>New group</summary>
+      <form method="post" action="/single/group/add" class="row">
+        <input type="text" name="name" placeholder="e.g. Scripting" required style="flex:0 1 220px">
+        <input type="text" name="genre" placeholder="folder (optional, e.g. finance)" style="flex:0 1 220px">
+        <button type="submit">Create group</button>
+      </form>
+    </details>
   </div>
 
-  <div class="panel">
+  <div class="chips">
+    <a class="chip {{ 'on' if not group }}" href="/single">All ({{ total }})</a>
+    {% for g in groups %}
+    <a class="chip {{ 'on' if group == g['channel_id'] }}" href="/single?group={{ g['channel_id'] | urlencode }}">{{ g['name'] }} ({{ counts.get(g['channel_id'], 0) }})</a>
+    {% endfor %}
+    {% for g in groups if group == g['channel_id'] and g['channel_id'] != unsorted_id %}
+    <form class="inline" method="post" action="/single/group/delete"
+          onsubmit="return confirm('Delete the group {{ g['name'] }}? Its videos move to Unsorted.')">
+      <input type="hidden" name="group_id" value="{{ g['channel_id'] }}">
+      <button class="ghost" type="submit">delete group</button>
+    </form>
+    {% endfor %}
+  </div>
+
+  <div class="panel" id="list">
     {% if videos %}
     <table>
-      <tr><th>Video</th><th>Channel</th><th>Status</th><th></th></tr>
+      <tr><th>Video</th><th>Group</th><th>Status</th><th></th></tr>
       {% for v in videos %}
+      {% set queued = v['status'] in ('new', 'downloaded') %}
       <tr>
         <td>
           {% if v['status'] == 'transcribed' %}<a href="/transcript/{{ v['video_id'] }}">{{ v['title'] }}</a>
           {% else %}{{ v['title'] }}{% endif %}
           <div class="muted" style="font-size:12px">
-            {{ (v['published_at'] or '?')[:10] }}{% if v['duration'] %} &middot; {{ v['duration'] | dur }}{% endif %}
-            &middot; <a href="{{ v['url'] }}" target="_blank">YouTube</a>
+            {% if v['published_at'] %}{{ v['published_at'][:10] }} &middot; {% endif %}
+            {% if v['duration'] %}{{ v['duration'] | dur }} &middot; {% endif %}
+            <a href="{{ v['url'] }}" target="_blank">YouTube</a>
           </div>
           {% if v['status'] == 'error' and v['error'] %}<div class="err-text">{{ v['error'] }}</div>{% endif %}
         </td>
         <td>
           <form class="inline" method="post" action="/single/move">
             <input type="hidden" name="video_id" value="{{ v['video_id'] }}">
+            <input type="hidden" name="group" value="{{ group }}">
             <select name="channel" onchange="this.form.submit()">
-              <option value="{{ unsorted_id }}" {{ 'selected' if v['channel_id'] == unsorted_id }}>Unsorted</option>
-              {% for ch in channels %}
-              <option value="{{ ch['channel_id'] }}" {{ 'selected' if v['channel_id'] == ch['channel_id'] }}>{{ ch['name'] }}</option>
+              {% if v['channel_id'] in names %}
+              <option value="" selected disabled>{{ names[v['channel_id']] }}</option>
+              {% endif %}
+              {% for g in groups %}
+              <option value="{{ g['channel_id'] }}" {{ 'selected' if v['channel_id'] == g['channel_id'] }}>{{ g['name'] }}</option>
               {% endfor %}
             </select>
           </form>
         </td>
-        <td><span class="badge {{ v['status'] }}">{{ v['status'] }}</span></td>
+        <td><span class="badge {{ 'queued' if queued else v['status'] }}">{{ 'queued' if queued else v['status'] }}</span></td>
         <td style="white-space:nowrap">
           {% if v['status'] == 'transcribed' %}
           <a class="btn" href="/transcript/{{ v['video_id'] }}" style="font-size:12px;padding:4px 10px">Transcript</a>
-          {% elif v['status'] in ('new', 'error', 'downloaded') and not running %}
-          <form class="inline" method="post" action="/videos/make">
+          {% elif v['status'] in ('error', 'skipped') %}
+          <form class="inline" method="post" action="/single/retry">
             <input type="hidden" name="video_id" value="{{ v['video_id'] }}">
-            <input type="hidden" name="back" value="single">
-            <button class="small" type="submit">{{ 'Retry' if v['status'] == 'error' else 'Make it' }}</button>
+            <input type="hidden" name="group" value="{{ group }}">
+            <button class="small" type="submit">Retry</button>
           </form>
           {% endif %}
+          {% if v['status'] not in ('downloading', 'transcribing') %}
           <form class="inline" method="post" action="/videos/delete"
                 onsubmit="return confirm('Delete this video and its files?')">
             <input type="hidden" name="video_id" value="{{ v['video_id'] }}">
             <input type="hidden" name="back" value="single">
             <button class="ghost" type="submit">delete</button>
           </form>
+          {% endif %}
         </td>
       </tr>
       {% endfor %}
     </table>
     {% else %}
-    <p class="muted" style="margin:0">No single videos yet. Paste a link above.</p>
+    <p class="muted" style="margin:0">{{ 'No videos in this group yet.' if group else 'No single videos yet. Paste a link above.' }}</p>
     {% endif %}
   </div>
 </div>
+<script>
+// While the queue works, refresh ONLY the status and the list (never the add
+// form, so a half-typed link survives) and skip a round while a dropdown in
+// the list is being used.
+(function () {
+  function busy(doc) {
+    var el = doc.getElementById('status');
+    return el && el.getAttribute('data-busy') === '1';
+  }
+  function tick() {
+    if (!busy(document)) return;
+    var list = document.getElementById('list');
+    if (list.contains(document.activeElement)) { setTimeout(tick, 4000); return; }
+    fetch(location.pathname + location.search, {cache: 'no-store'})
+      .then(function (r) { return r.text(); })
+      .then(function (html) {
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        ['status', 'list'].forEach(function (id) {
+          var fresh = doc.getElementById(id);
+          if (fresh) document.getElementById(id).replaceWith(fresh);
+        });
+        document.querySelectorAll('.chips')[0].replaceWith(doc.querySelectorAll('.chips')[0]);
+      })
+      .catch(function () {})
+      .finally(function () { setTimeout(tick, 4000); });
+  }
+  setTimeout(tick, 4000);
+})();
+</script>
 </body>
 </html>
