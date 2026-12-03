@@ -1896,17 +1896,29 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
     else:
         refs_note = "References are disabled for this channel: omit `refs` everywhere."
 
+    def final_refs(by_n, n):
+        """What image n really attaches: the decided refs, then any OBJ_ the writer added
+        (never twice - FlowBatch refuses a duplicate reference)."""
+        if not plan["allow_refs"]:
+            return []
+        out = list(row_refs[n - 1])
+        for x in ((by_n.get(n) or {}).get("refs") or []):
+            if str(x).startswith("OBJ_") and str(x) not in out:
+                out.append(str(x))
+        return out
+
     def merged_beats(by_n):
         out = []
         for n, r in enumerate(rows, 1):
             b = dict(r)
             b["prompt"] = (by_n.get(n) or {}).get("prompt", "")
-            extra = [x for x in ((by_n.get(n) or {}).get("refs") or [])
-                     if str(x).startswith("OBJ_")]
-            b["refs"] = (list(row_refs[n - 1]) + extra) if plan["allow_refs"] else []
+            b["refs"] = final_refs(by_n, n)
             if not b["refs"]:
                 b.pop("refs")
             b["note"] = sbmod.note_for(r)
+            cont = (by_n.get(n) or {}).get("continues")
+            if cont and 1 <= int(cont) < n:
+                b["continues"] = names[int(cont) - 1]   # asset file of the earlier row
             out.append(b)
         return out
 
@@ -1941,7 +1953,14 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
             plan_meta.setdefault("refs", {}).update({**supplied, **disk_needed})
             for nm in (*supplied, *disk_needed):
                 plan_meta.get("refPrompts", {}).pop(nm, None)
-        faults = sbmod.consistency_faults(rows, names, by_n, characters)
+        if plan["allow_refs"]:
+            for n, r in enumerate(rows, 1):         # write each ref's name after its subject
+                if (by_n.get(n) or {}).get("prompt"):
+                    by_n[n]["prompt"] = sbmod.name_refs(
+                        by_n[n]["prompt"], r, final_refs(by_n, n), characters, locations, objects)
+        faults = sbmod.consistency_faults(
+            rows, names, by_n, characters,
+            [final_refs(by_n, n) for n in range(1, len(rows) + 1)] if plan["allow_refs"] else None)
         beats = merged_beats(by_n)
         data, _ = beatsmod.build_shotlist(beats, ranges, style, plan_meta, cues)
         if plan["allow_refs"]:

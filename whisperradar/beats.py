@@ -457,6 +457,8 @@ def build_shotlist(beats: list[dict], ranges: list[tuple[int, int]], style: str,
             image["shows"] = b["shows"]
         if "refs" in b:
             image["refs"] = b["refs"]
+        if b.get("continues"):      # keeps an earlier image's arrangement (studio.prepare_flowbatch_job)
+            image["continues"] = b["continues"]
         if reveal_images:
             for asset, item in zip(shot["reveal"]["assets"], reveal_images):
                 images.append({"file": asset, "prompt": item.get("prompt", ""),

@@ -265,7 +265,11 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         "EACH ROW HAS:\n"
         '- "starts_with": see above.\n'
         '- "scene": a whole number; rows of one part of the story share it; it only goes up.\n'
-        f'- "type": one of {types}.\n'
+        f'- "type": one of {types}. Use CU for a row whose action turns on a detail (a hand '
+        'doing the thing, a paper, a phone screen, a key object, a face at an emotional beat): '
+        'about one row in six or seven, spread through the video, never two in a row, unless '
+        'the channel rules cap or ban it. Every other row keeps the type that fits its purpose '
+        '(SCN for a scene, INF, CMP, PROC, HYB or OVR for a diagram or comparison).\n'
         f'- "motion": one of {codes}. Vary it. {beatsmod.motion_hint(allowed)}\n'
         '- "who": the characters visible in this image, by the exact names of the bible or '
         'elements below ([] when nobody; the presenter is a character like any other).\n'
@@ -375,6 +379,7 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
         lines.append(json.dumps({
             "n": n, "narration": narr, "who": r["who"], "where": r["where"],
             "status": r["status"], "action": r["action"], "motion": r["motion"],
+            "type": r.get("type") or "SCN",
             **({"refs": row_refs[n - 1]} if row_refs else {})},
             ensure_ascii=False))
     blocks = [
@@ -386,6 +391,18 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
         "- The one thing the viewer sees, who is in it (by name), the place, the composition. "
         f"{budget_note}\n"
         "- Names every character in the row's `who` and shows the row's `where`.\n"
+        "- When the row has `refs`, writes each ref's exact name in parentheses right after the "
+        "words that describe it, e.g. Joe (CH_JOE), the kitchen (BG_HOME_KITCHEN), the laptop "
+        "(OBJ_LAPTOP); a ref is never left unnamed and no other name is written.\n"
+        "- Optional `continues`: when the narration keeps the SAME people in the SAME place and "
+        "arrangement as an earlier row (still seated at the same table, still standing at the "
+        "same counter), give that earlier row's `n` so people do not swap sides or posture. Use "
+        "it only then (most rows omit it), point at the first row of the run, never at a row "
+        "that itself continues, and still state each person's side of the frame in words.\n"
+        "- Frames the shot by the row's `type`: CU opens with \"Close-up of\" and is framed close "
+        "on the face, hands or key object (the place still shows behind it); SCN is a medium or "
+        "wide shot and does not open with a close-up; INF, CMP, PROC, HYB and OVR keep their own "
+        "diagram, comparison or overview framing.\n"
         "- Shows the status correctly: `actual` as happening; `remembered` as something that "
         "happened at an earlier time; `hypothetical`, `planned` and `imagined` show the "
         "described event itself (including a finished result if the narration describes one) "
@@ -408,7 +425,8 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
             if ref_budget else ""))
     blocks.append(
         "OUTPUT: ONE JSON object in ONE ```json block, as text in this chat, nothing after it:\n"
-        '{"prompts": [{"n": 1, "prompt": "...", "refs": ["CH_NAME"]}]} '
+        '{"prompts": [{"n": 1, "prompt": "...", "refs": ["CH_NAME"], "continues": 0}]} '
+        '(`continues` only on a row that keeps an earlier row\'s arrangement; omit it otherwise) '
         '(plus top-level "refs" / "refPrompts" only for NEW references, as described above)\n'
         "`refs` lists only the reference images visible in that image, when the channel uses "
         "references. If you reach your output limit, stop after the last COMPLETE prompt; "
@@ -436,12 +454,24 @@ def parse_prompts(reply: str) -> tuple[dict[int, dict], dict]:
             d = {"prompt": p}
             if isinstance(item.get("refs"), list):
                 d["refs"] = [str(x) for x in item["refs"]]
+            try:
+                c = int(item.get("continues"))
+            except (TypeError, ValueError):
+                c = 0
+            if c > 0:
+                d["continues"] = c      # row number of the earlier row whose arrangement this keeps
             out[n] = d
     return out, beatsmod.metadata(obj)
 
 
+# how a CU prompt must open: the framing phrase comes first ("Close-up of", "A tight
+# close-up of", "Extreme close-up of", "Medium close-up of"); "a closed laptop" later in a
+# wide shot is not a close-up
+CLOSE_UP_OPENING = re.compile(r"\s*(?:an?\s+)?(?:(?:extreme|tight|medium)\s+)?close[- ]?up\b")
+
+
 def consistency_faults(rows, names, prompts_by_n: dict[int, dict],
-                       characters: dict | None = None) -> list[str]:
+                       characters: dict | None = None, row_refs=None) -> list[str]:
     """Faults naming the asset: the prompt must keep the approved casting and place."""
     faults = []
     for n, (r, nm) in enumerate(zip(rows, names), 1):
@@ -464,7 +494,87 @@ def consistency_faults(rows, names, prompts_by_n: dict[int, dict],
         place = [w for w in re.findall(r"[a-z]{4,}", (r.get("where") or "").lower())]
         if place and not any(w in low for w in place):
             faults.append(f"{nm}: the approved place ({r['where']}) is not shown in the prompt.")
+        typ = str(r.get("type") or "").upper()
+        opens_close = bool(CLOSE_UP_OPENING.match(low))
+        if typ == "CU" and not opens_close:
+            faults.append(f"{nm}: this is a CU (close-up) image; the prompt must open with its "
+                          f"framing, \"Close-up of ...\" (or extreme, tight or medium close-up).")
+        elif typ == "SCN" and opens_close:
+            faults.append(f"{nm}: this is an SCN image, but the prompt opens as a close-up; "
+                          f"frame it medium or wide, or make the row CU.")
+        if row_refs:
+            unnamed = [x for x in row_refs[n - 1] if f"({x})" not in p]
+            if unnamed:
+                faults.append(f"{nm}: the prompt must write each attached reference's name in "
+                              f"parentheses right after the words describing it; missing: "
+                              f"{', '.join(unnamed)}.")
+            stray = sorted({x for x in re.findall(r"\(((?:CH|BG|OBJ)_[A-Z0-9_]+)\)", p)
+                            if x not in row_refs[n - 1]})
+            if stray:
+                faults.append(f"{nm}: the prompt names reference(s) that are not attached to "
+                              f"this image: {', '.join(stray)}. Remove the name, or add the "
+                              f"reference to this row's refs.")
+        c = (prompts_by_n.get(n) or {}).get("continues")
+        if c:
+            if not (1 <= int(c) < n):
+                faults.append(f"{nm}: \"continues\" must be the number of an EARLIER row, not {c}.")
+            elif (prompts_by_n.get(int(c)) or {}).get("continues"):
+                faults.append(f"{nm}: \"continues\" {c} itself continues another row; point at the "
+                              f"first row of the run.")
     return faults
+
+
+def name_refs(prompt: str, row: dict, refs, characters: dict | None = None,
+              locations: dict | None = None, objects: dict | None = None) -> str:
+    """The prompt with each of the row's refs written in parentheses after the first words
+    that describe it ("Joe (CH_JOE)", "the kitchen (BG_HOME_KITCHEN)", "the laptop
+    (OBJ_LAPTOP)"). A ref already named, or whose subject the prompt never mentions, is left
+    as it is (consistency_faults then reports the missing ones)."""
+    out = prompt
+    todo = list(refs or [])
+
+    def put(pattern: str, ref: str) -> None:
+        nonlocal out
+        if ref not in todo or f"({ref})" in out:
+            return
+        m = re.search(pattern, out, re.I)
+        if m:
+            out = out[:m.end()] + f" ({ref})" + out[m.end():]
+
+    for w in row.get("who") or []:
+        crefs = [x for x in ((characters or {}).get(w) or []) if x in todo]
+        if not crefs:
+            continue
+        groups = required_words(w, crefs)
+        for i, ref in enumerate(crefs):
+            if len(groups) == len(crefs):
+                words = groups[i]
+            elif i == 0:
+                words = groups[0]
+            else:
+                continue
+            if i == 0 and len(crefs) == 1 and w.lower() in out.lower():
+                pat = r"\b" + re.escape(w) + r"\b"
+            else:
+                pat = r"\b(?:" + "|".join(re.escape(x) for x in sorted(words, key=len, reverse=True)) + r")\b"
+            put(pat, ref)
+    where = (row.get("where") or "").strip()
+    bg = ((locations or {}).get(where) or "").strip()
+    if bg and where:
+        tail = re.findall(r"[a-z]{3,}", where.lower())
+        put(r"\b" + re.escape(where) + r"\b" if where.lower() in out.lower()
+            else (r"\b" + re.escape(tail[-1]) + r"\b" if tail else r"$^"), bg)
+    for o in row.get("objects") or []:
+        ref = ((objects or {}).get(o) or "").strip()
+        if ref:
+            put(r"\b" + re.escape(o) + r"\b", ref)
+    for ref in todo:                  # an OBJ_ the writer added: named by its own words
+        if ref.startswith("OBJ_") and f"({ref})" not in out:
+            words = [w.lower() for w in ref[4:].split("_") if w and not w.isdigit()]
+            if words:
+                put(r"\b" + r"\s+".join(map(re.escape, words)) + r"\b", ref)
+                put(r"\b" + re.escape(words[-1]) + r"\b", ref)
+    return out
 
 
 # ---- reference maps: who -> character refs, where -> background ref ---------------------

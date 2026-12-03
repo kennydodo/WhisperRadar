@@ -174,7 +174,15 @@ _VIDEO_FIELDS = {
     "error",
     "auto",
     "produced",
+    "single",
 }
+
+# Built-in bucket for videos added one by one (the Single Videos page) that
+# do not belong to a watched channel. It is a real `channels` row so every
+# JOIN keeps working, but it is inactive (the feed refresh never reads it as a
+# YouTube channel) and `list_channels` leaves it out of the watched list.
+UNSORTED_ID = "unsorted"
+UNSORTED_NAME = "Unsorted"
 
 
 def connect(db_path: Path, timeout: float = 30.0) -> sqlite3.Connection:
@@ -209,6 +217,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # stopping anyone from picking it again: the video row still exists and
     # a "re-enable" action just flips this back to 0.
     _add_column_if_missing(conn, "videos", "produced", "INTEGER NOT NULL DEFAULT 0")
+    # 1 = added on the Single Videos page (pasted link), listed there
+    _add_column_if_missing(conn, "videos", "single", "INTEGER NOT NULL DEFAULT 0")
     cols = {row[1] for row in conn.execute("PRAGMA table_info(productions)")}
     if "llm_provider" not in cols:
         conn.execute("ALTER TABLE productions ADD COLUMN llm_provider TEXT")
@@ -456,12 +466,46 @@ def sync_channels(conn, channels: list[dict]) -> int:
     return changed
 
 
-def list_channels(conn, active_only: bool = False):
-    sql = "SELECT * FROM channels"
+def list_channels(conn, active_only: bool = False,
+                  include_unsorted: bool = False):
+    """Watched channels. The built-in Unsorted bucket is not a YouTube
+    channel, so it is left out unless asked for (the Single Videos picker)."""
+    clauses, params = [], []
     if active_only:
-        sql += " WHERE active = 1"
+        clauses.append("active = 1")
+    if not include_unsorted:
+        clauses.append("channel_id != ?")
+        params.append(UNSORTED_ID)
+    sql = "SELECT * FROM channels"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY id"
-    return conn.execute(sql).fetchall()
+    return conn.execute(sql, params).fetchall()
+
+
+def ensure_unsorted_channel(conn) -> None:
+    """Create the inactive Unsorted bucket once; never reactivates it."""
+    conn.execute(
+        "INSERT OR IGNORE INTO channels (name, channel_id, kind, genre, active)"
+        " VALUES (?, ?, 'single', 'general', 0)",
+        (UNSORTED_NAME, UNSORTED_ID),
+    )
+    conn.commit()
+
+
+def list_single_videos(conn):
+    """Videos added on the Single Videos page, newest first."""
+    return conn.execute(
+        "SELECT v.*, c.name AS channel_name, c.genre AS channel_genre FROM videos v"
+        " JOIN channels c ON c.channel_id = v.channel_id"
+        " WHERE v.single = 1 ORDER BY v.id DESC"
+    ).fetchall()
+
+
+def set_video_channel(conn, video_id: str, channel_id: str) -> None:
+    conn.execute("UPDATE videos SET channel_id = ? WHERE video_id = ?",
+                 (channel_id, video_id))
+    conn.commit()
 
 
 def remove_channel(conn, key: str) -> bool:

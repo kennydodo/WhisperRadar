@@ -1,0 +1,2249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ prod["title"] }} - Studio</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel2: #12151c; --border: #262b36;
+    --text: #e6e9ef; --muted: #8b93a3; --accent: #4f8cff; --green: #3fb96f;
+    --amber: #e0a93f; --red: #e05c5c; --gray: #565d6b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.5 "Segoe UI", system-ui, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topnav { display:flex; gap:18px; align-items:center; max-width:1100px;
+            margin:0 auto; padding:14px 16px 0; }
+  .topnav .brand { font-weight:700; font-size:15px; color:var(--text); }
+  .topnav a { color:var(--muted); font-size:13px; }
+  .topnav a.active { color:var(--accent); font-weight:600; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 18px 16px 60px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 22px 0 10px; color: var(--muted);
+       text-transform: uppercase; letter-spacing: .06em; }
+  .sub { color: var(--muted); margin: 0 0 16px; font-size: 13px; }
+  .panel { background: var(--panel); border: 1px solid var(--border);
+           border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+  button, .btn { background: var(--accent); color: #fff; border: none;
+          border-radius: 7px; padding: 7px 14px; font-size: 13px;
+          font-weight: 600; cursor: pointer; display: inline-block; }
+  button:hover, .btn:hover { filter: brightness(1.1); }
+  button.secondary { background: var(--gray); }
+  button.green { background: var(--green); }
+  button.ghost { background: transparent; border: 1px solid var(--border);
+                 color: var(--muted); padding: 4px 10px; font-weight: 500; }
+  button.ghost:hover { color: var(--red); border-color: var(--red); filter: none; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  input, select, textarea { background: #0c0e12; color: var(--text);
+                  border: 1px solid var(--border); border-radius: 7px;
+                  padding: 7px 10px; font-size: 13px; font-family: inherit; }
+  textarea { width: 100%; min-height: 220px; resize: vertical;
+             font-family: Consolas, monospace; font-size: 13px; line-height: 1.5; }
+  .inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .banner { border-radius: 8px; padding: 9px 14px; margin-bottom: 14px; font-weight: 600; }
+  .banner.ok { background: rgba(63,185,111,.12); color: var(--green); }
+  .banner.err { background: rgba(224,92,92,.12); color: var(--red); }
+  .banner.job { background: rgba(224,169,63,.12); color: var(--amber); }
+  .badge { display: inline-block; padding: 1px 9px; border-radius: 20px;
+           font-size: 12px; font-weight: 600; vertical-align: middle; }
+  .badge.genre { background: rgba(79,140,255,.15); color: var(--accent); }
+  .badge.stage { background: rgba(224,169,63,.15); color: var(--amber); }
+  .badge.ready { background: rgba(63,185,111,.15); color: var(--green); }
+  .badge.done { background: rgba(63,185,111,.15); color: var(--green); }
+  .badge.pending { background: rgba(86,93,107,.25); color: var(--muted); }
+  .muted { color: var(--muted); }
+  .stepper { display: flex; align-items: flex-start; margin: 18px 0 8px;
+             overflow-x: auto; padding-bottom: 4px; }
+  .step { text-align: center; min-width: 92px; position: relative; }
+  .step .dot { display: inline-flex; width: 30px; height: 30px; border-radius: 50%;
+               align-items: center; justify-content: center; font-size: 12px;
+               font-weight: 700; border: 2px solid var(--border); color: var(--muted);
+               background: var(--panel); }
+  .step .lbl { display: block; font-size: 11px; color: var(--muted); margin-top: 4px;
+               text-transform: uppercase; letter-spacing: .04em; }
+  .step.done .dot { background: var(--green); border-color: var(--green); color: #06280f; }
+  .step.current .dot { border-color: var(--accent); color: var(--accent);
+                       box-shadow: 0 0 0 3px rgba(79,140,255,.2); }
+  .step.skipped .dot { opacity: .45; border-style: dashed; }
+  .step.skipped .lbl { opacity: .6; text-decoration: line-through; }
+  .step.sel .lbl { color: var(--text); font-weight: 600; }
+  .step:not(:last-child)::after { content: ""; position: absolute; height: 2px;
+      background: var(--border); top: 14px; left: calc(50% + 20px); width: calc(100% - 40px); }
+  .step.done:not(:last-child)::after { background: var(--green); opacity: .5; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+  .artifact { background: #0a0c10; border: 1px solid var(--border); border-radius: 8px;
+              padding: 12px; margin: 10px 0; }
+  .thumbgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+               gap: 10px; }
+  .thumb { position: relative; border-radius: 8px; overflow: hidden;
+           border: 1px solid var(--border); }
+  .thumb img { width: 100%; height: 90px; object-fit: cover; display: block; }
+  /* the file name, shown at once on mouse over (the native tooltip alone waits) */
+  .thumb .cap { position: absolute; left: 0; right: 0; bottom: 0; display: none;
+    padding: 2px 6px; font-size: 11px; background: rgba(0,0,0,.75); color: #fff;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    cursor: copy; user-select: all; }
+  .thumb:hover .cap { display: block; }
+  .thumb form { position: absolute; top: 4px; right: 4px; }
+  .thumb button { padding: 1px 8px; font-size: 11px; }
+  .hist { list-style: none; margin: 0; padding: 0; }
+  .hist li { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .hist li .detail { white-space: pre-line; display: block; margin-top: 2px; }
+  .hist li:last-child { border-bottom: none; }
+  audio, video { width: 100%; border-radius: 8px; }
+  label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+  .warn { color: var(--amber); font-size: 12px; margin-top: 6px; }
+  .script-review { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+  .script-review .review-provider { display:flex; flex-wrap:wrap; gap:12px; align-items:end; margin:14px 0; }
+  .script-review .review-provider .muted { flex:1 1 250px; margin:0; }
+  .script-review .review-actions { display:flex; flex-wrap:wrap; gap:10px; margin:14px 0 0; align-items:center; }
+  .script-review .review-actions form { margin:0; }
+  .script-review .review-notes { white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; }
+  .script-review pre, .script-review blockquote { white-space:pre-wrap; overflow-wrap:anywhere; margin:10px 0; }
+</style>
+<link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}">
+</head>
+<body>
+<nav class="topnav">
+  <span class="brand">WhisperRadar</span>
+  <a href="/">Dashboard</a>
+  <a href="/watched">Watched Channels</a>
+  <a href="/research">Research</a>
+  <a href="/studio" class="active">Studio</a>
+  <a href="/in-production">In production</a>
+  <a href="/finished">Finished</a>
+  <a href="/my-channels">My Channels</a>
+  <a href="/settings">Settings</a>
+</nav>
+<div class="wrap">
+  {% macro provider_select(stage) %}
+  {% set chosen = stage_providers.get(stage) or default_provider %}
+  <select name="provider" data-current="{{ stage_labels.get(stage) or llm_label }}" title="LLM for this stage (Default LLM turns the override off)">
+    {% for p in providers %}
+    <option value="{{ p['name'] }}" {{ 'selected' if chosen == p['name'] else '' }}>{{ p["name"] }} ({{ p["model"] }}){{ ' *' if p['name'] == default_provider else '' }}</option>
+    {% endfor %}
+  </select>
+  {% endmacro %}
+  <a href="/studio" class="muted" style="font-size:13px">&larr; All productions</a> · <a href="/studio/{{ prod['id'] }}/opening">Opening choices</a>
+  <h1><span class="muted" style="font-size:.55em;font-weight:600" title="Internal number #{{ prod['id'] }}">{{ prod_label }}</span> {{ prod["title"] }}
+    {% if prod["status"] == "ready" %}<span class="badge ready">ready to publish</span>{% endif %}
+  </h1>
+  <details style="margin:-4px 0 8px">
+    <summary class="muted" style="font-size:13px;cursor:pointer">Rename title</summary>
+    <form method="post" action="/studio/{{ prod['id'] }}/rename" style="margin-top:6px">
+      <input type="text" name="title" value="{{ prod['title'] }}" maxlength="300" required style="width:min(520px,90%)">
+      <button type="submit">Save title</button>
+    </form>
+  </details>
+  <div style="margin:-4px 0 8px"><a href="/studio/{{ prod['id'] }}/plan" style="font-size:13px">Packaging plan (title, promise, thumbnail idea)</a> &middot; <a href="/studio/{{ prod['id'] }}/shorts" style="font-size:13px">Shorts</a></div>
+  <details style="margin:-4px 0 8px">
+    <summary class="muted" style="font-size:13px;cursor:pointer">Export this production</summary>
+    <form method="get" action="/studio/{{ prod['id'] }}/export" style="margin-top:6px">
+      <span class="muted" style="font-size:13px">One zip with the script, style, plans and settings. Images are never included.</span><br>
+      <label><input type="checkbox" name="audio" value="1"> include the audio</label>
+      <label><input type="checkbox" name="refs" value="1"> include the reference images</label>
+      <button type="submit">Download export</button>
+    </form>
+  </details>
+  {% if layout_old %}
+  <form method="post" action="/studio/{{ prod['id'] }}/migrate-layout" style="margin:0 0 8px" class="muted">
+    <span style="font-size:13px">This folder still has the old layout (loose files, duplicate copies).</span>
+    <button type="submit" title="Moves the flow, motion, packaging and chat files into their own folders and links duplicate copies. Nothing is deleted; leftovers go to _work/old.">Tidy folder</button>
+  </form>
+  {% endif %}
+  {% if fix_enabled and script_readiness and script_readiness.findings %}
+  <section class="script-review" role="status" style="border:2px solid {{ '#d94b4b' if script_readiness.warning_count and not script_readiness.ignored else '#777' }};border-radius:8px;padding:14px;margin:12px 0">
+    <strong style="color:{{ '#d94b4b' if script_readiness.warning_count and not script_readiness.ignored else 'var(--green)' }}">{{ '⚠ Script needs review before audio' if script_readiness.warning_count and not script_readiness.ignored else 'Script scan — warnings acknowledged' if script_readiness.ignored else 'Review complete — no unresolved warnings' if script_readiness.reviewed_count else 'Script scan — audience CTAs only' }}</strong>
+    <p>{{ script_readiness.warning_count }} unresolved warning(s). {% if fix_enabled %}{{ script_readiness.reviewed_count or 0 }} scan flag(s) cleared by AI review. Confirmed false alarms no longer block audio; uncertain claims or missing evidence remain flagged.{% else %}Edit the script, or ignore the warnings for this version, to continue to audio.{% endif %}</p>
+    {% if fix_enabled %}
+    <div class="review-provider"><div><label for="script-fix-provider">Fix provider:</label>
+      <select id="script-fix-provider" data-default="{{ fix_default }}" onchange="localStorage.setItem('wrScriptFixProvider',this.value)">
+        <option value="codex" selected {% if not fix_providers.codex %}disabled{% endif %}>Codex CLI{{ ' (not on PATH)' if not fix_providers.codex else '' }}</option>
+        <option value="claude" {% if not fix_providers.claude %}disabled{% endif %}>Claude Code{{ ' (not on PATH)' if not fix_providers.claude else '' }}</option>
+      </select><a href="/settings?tab=LLM&amp;sub=codex" style="display:block;margin-top:6px">Manage CLI providers</a></div><p class="muted">Uses your selected CLI account online. Proposed edits require your acceptance. Facts and calculations are not independently verified.</p></div>
+    {% if not fix_providers.codex and not fix_providers.claude %}<p role="alert">Install and sign in to Codex CLI or Claude Code on this PC before requesting fixes.</p>{% endif %}
+    <script>
+    document.addEventListener('DOMContentLoaded', function () {
+      const choice = document.getElementById('script-fix-provider');
+      const saved = localStorage.getItem('wrScriptFixProvider');
+      if (Array.from(choice.options).some(o => o.value === saved && !o.disabled)) choice.value = saved;
+      if (!saved || !Array.from(choice.options).some(o => o.value === saved && !o.disabled)) {
+        choice.value = choice.dataset.default || 'codex';
+        localStorage.setItem('wrScriptFixProvider', choice.value);
+      }
+      document.querySelectorAll('form.script-fix-form').forEach(form => {
+        form.addEventListener('submit', () => { form.elements.fix_provider.value = choice.value; });
+      });
+    });
+    </script>
+    {% endif %}
+    <details><summary>View flagged passages and reasons ({{ script_readiness.findings|length }})</summary>
+    {% for item in script_readiness.findings %}
+      <div style="border-top:1px solid #777;padding:10px 0"><b>{{ item.category }}</b> — {{ item.severity }} · line {{ item.line }}
+      <blockquote style="white-space:pre-wrap">{{ item.passage }}</blockquote><p>{{ item.reason }}</p>
+      {% if item.review_reason %}<p style="color:var(--green)">Reviewed: {{ item.review_reason }}</p>{% endif %}
+      {% if fix_enabled %}<form class="script-fix-form" method="post" action="/studio/{{ prod['id'] }}/script/warnings/fix">
+        <input type="hidden" name="script_hash" value="{{ script_readiness.script_hash }}">
+        <input type="hidden" name="selection" value="{{ loop.index0 }}">
+        <input type="hidden" name="fix_provider" value="codex">
+        <button {% if fix_preview and fix_preview.status == 'running' %}disabled{% endif %}>Fix this — preview</button>
+      </form>{% endif %}</div>
+    {% endfor %}</details>
+    <p><a href="/studio/{{ prod['id'] }}?stage=script">Edit script</a> — save your edits to rescan automatically.</p>
+    <div class="review-actions">
+    {% if fix_enabled and script_readiness.warning_count %}
+    <form class="script-fix-form" method="post" action="/studio/{{ prod['id'] }}/script/warnings/fix">
+      <input type="hidden" name="script_hash" value="{{ script_readiness.script_hash }}">
+      <input type="hidden" name="selection" value="all">
+      <input type="hidden" name="fix_provider" value="codex">
+      <button {% if fix_preview and fix_preview.status == 'running' %}disabled{% endif %}>Fix all warnings — preview</button>
+    </form>
+    {% endif %}
+    {% if script_readiness.warning_count and not script_readiness.ignored %}
+    <form method="post" action="/studio/{{ prod['id'] }}/script/warnings/ignore">
+      <input type="hidden" name="script_hash" value="{{ script_readiness.script_hash }}">
+      <button type="submit" class="secondary">Ignore warnings for this version</button>
+    </form>
+    {% endif %}
+    </div>
+  </section>
+  {% endif %}
+  {% if fix_preview and fix_enabled %}
+  <section class="script-review" style="border:1px solid #777;border-radius:8px;padding:14px;margin:12px 0">
+    <strong>{% if fix_preview.status == 'ready' and not fix_preview.changes %}Review completed — no edits proposed{% elif fix_preview.status == 'ready' %}Proposed edits ready for your review{% elif fix_preview.status == 'applied' %}Changes saved and script rescanned{% else %}Script fix: {{ fix_preview.status }}{% endif %} ({{ 'Codex CLI' if fix_preview.provider == 'codex' else 'Claude Code' if fix_preview.provider == 'claude' else fix_preview.provider }})</strong>
+    {% if fix_preview.status == 'running' %}
+      <p>Generating proposed changes. Your script is unchanged. This can take several minutes.</p>
+      <a href="/studio/{{ prod['id'] }}?stage=script">Refresh fix status</a>
+      <script>
+      (function pollScriptFix() {
+        setTimeout(async () => {
+          try {
+            const response = await fetch('/studio/{{ prod["id"] }}/script/warnings/fix/status', {cache:'no-store'});
+            if (response.ok && (await response.json()).status !== 'running') { location.reload(); return; }
+          } catch (_) { /* Manual refresh remains available if the connection drops. */ }
+          pollScriptFix();
+        }, 5000);
+      })();
+      </script>
+    {% elif fix_preview.status == 'failed' %}<p role="alert">{{ fix_preview.error }}</p>
+    {% elif fix_preview.status == 'ready' %}
+      {% if fix_preview.stale %}<p role="alert">The script changed. This preview cannot be applied; generate a new fix.</p>{% endif %}
+      {% for change in fix_preview.changes %}
+        <details open><summary>Line {{ change.line }}: {{ change.reason }}</summary>
+          <p>Before</p><pre style="white-space:pre-wrap">{{ change.original }}</pre>
+          <p>Proposed</p><pre style="white-space:pre-wrap">{{ change.replacement or '(Remove this line)' }}</pre>
+        </details>
+      {% else %}<p>The review succeeded, but the AI proposed no edits. Your script is unchanged; there is nothing to accept. The remaining scan flags still need your judgement or supporting evidence.</p>{% endfor %}
+      <details {% if not fix_preview.changes %}open{% endif %}><summary>Reviewer explanation</summary><p class="review-notes">{{ fix_preview.notes }}</p></details>
+      <form class="review-actions" method="post" action="/studio/{{ prod['id'] }}/script/warnings/decide">
+        <input type="hidden" name="job_id" value="{{ fix_preview.id }}">
+        {% if fix_preview.changes %}<button name="action" value="accept" {% if fix_preview.stale %}disabled{% endif %}>Accept changes</button>{% endif %}
+        <button class="secondary" name="action" value="reject">{{ 'Reject preview' if fix_preview.changes else 'Dismiss review' }}</button>
+      </form>
+      {% if fix_preview.changes %}<p class="muted">Accept saves a backup and rescans. If audio already exists, regenerate it after accepting script changes.</p>{% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
+  <div class="sub">
+    <span class="badge genre">{{ prod["genre"] }}</span>
+    {% if prod["frame"] == "9:16" %}
+    <span class="badge stage" title="Vertical frame (Shorts). It is fixed once the reference images start.">9:16 vertical</span>
+    {% endif %}
+    {% if own_channel_name %}
+    <span class="badge stage" title="The channel this production is for">My Channel: {{ own_channel_name }}</span>
+    {% else %}
+    <span class="badge stage" style="background:rgba(224,169,63,.15);color:var(--amber)"
+          title="Not assigned to one of your channels - using the legacy whisperradar Renderly channel">no own channel</span>
+    {% endif %}
+    {% if prod["warning"] %}
+    <div class="badge warn" title="{{ prod['warning'] }}"
+         style="background:rgba(224,169,63,.15);color:var(--amber)">
+      ⚠ script gate failed - see the script stage
+    </div>
+    {% endif %}
+    <span class="muted"> created {{ prod["created_at"] }}</span>
+    {% if source_video %}
+    <span class="muted">| inspired by</span>
+    <a href="{{ source_video['url'] }}" target="_blank">{{ source_video["title"][:60] }}</a>
+    {% else %}
+    <details style="display:inline-block">
+      <summary class="muted" style="cursor:pointer">| no source video - attach</summary>
+      <form class="inline" method="post" action="/studio/{{ prod['id'] }}/source" style="margin-top:6px">
+        <input name="source" list="attach-sources" placeholder="title, video id or YouTube link" style="min-width:320px">
+        <datalist id="attach-sources">
+          {% for v in attach_sources %}<option value="{{ v['title'] }}">{{ v['channel_name'] }}</option>{% endfor %}
+        </datalist>
+        <button type="submit" class="secondary">Attach source</button>
+      </form>
+    </details>
+    {% endif %}
+  </div>
+
+  <div class="panel" style="padding:10px 14px">
+    <div class="inline" style="justify-content:space-between">
+      <span class="muted" style="font-size:12px">Working folder: <span class="mono">{{ work_dir }}</span></span>
+      <form method="post" action="/studio/{{ prod['id'] }}/open-folder" style="display:inline;margin:0 8px 0 -4px"><button type="submit" class="ghost" style="padding:2px 9px;font-size:12px" title="Open this production's folder in the file manager">&#128193; Open folder</button></form>
+      {% if source_tr %}
+      <details style="flex:1">
+        <summary class="muted" style="font-size:12px; cursor:pointer">view transcript</summary>
+        <div class="muted" style="font-size:12px; margin:6px 0">
+          The raw transcript from the source video - exactly what was fed into research/style/script.
+          <a href="/studio/file/{{ prod['id'] }}/source_transcript.txt" target="_blank">open raw file</a>
+        </div>
+        <div class="artifact" style="max-height:340px; overflow-y:auto">
+          <pre class="copyable" style="margin:0; font-size:12px; white-space:pre-wrap">{{ source_tr_text }}</pre>
+        </div>
+      </details>
+      {% endif %}
+      <details style="flex:1" {{ 'open' if not channel_locked else '' }}>
+        <summary class="muted" style="font-size:12px; cursor:pointer">
+          {% if channel_locked %}change channel (currently {{ own_channel_name }})
+          {% else %}change channel{% endif %}</summary>
+        {% if channel_locked %}
+        <div class="muted" style="font-size:12px; margin-bottom:6px">You are working inside this channel. Reassigning changes which channel's defaults (style, bible, engine, render settings) drive the later stages - it does not move the production folder.</div>
+        {% endif %}
+        <form class="inline" method="post" action="/studio/{{ prod['id'] }}/own-channel">
+          <select name="own_channel_id" style="min-width:220px">
+            <option value="">(none - legacy whisperradar channel)</option>
+            {% for oc in own_channels %}
+            <option value="{{ oc['id'] }}"
+                    {{ 'selected' if prod['own_channel_id'] == oc['id'] else '' }}>{{ oc['name'] }}</option>
+            {% endfor %}
+          </select>
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Assign</button>
+          {% if not own_channels %}
+          <span class="muted" style="font-size:12px">No own channels yet - create one on
+            <a href="/my-channels">My Channels</a>.</span>
+          {% endif %}
+        </form>
+      </details>
+      <details style="flex:1">
+        <summary class="muted" style="font-size:12px; cursor:pointer">change folder</summary>
+        <form class="inline" method="post" action="/studio/{{ prod['id'] }}/workdir"
+              onsubmit="return wrConfirmSubmit(this, 'Move all production files to the new folder?')">
+          <input type="text" id="workdir-move" name="work_dir" placeholder="D:\VideoProjects\my-video (empty = default)" style="flex:1; min-width:260px">
+          <button type="button" class="ghost" onclick="pickFolder('workdir-move')"
+                  title="Choose a folder on this PC">Browse...</button>
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}
+                  title="{{ 'Move all production files' if not job.running else 'A job is already running' }}">
+            {{ 'Working...' if job.running else 'Move files' }}
+          </button>
+        </form>
+      </details>
+    </div>
+  </div>
+
+  {% if msg %}<div class="banner ok">{{ msg }}</div>{% endif %}
+  {% set _sw = shorts_waiting(prod['id']) %}{% if _sw %}<div class="banner ok">{{ _sw }} Short idea{{ 's' if _sw != 1 else '' }} {{ 'are' if _sw != 1 else 'is' }} ready &mdash; <a href="/studio/{{ prod['id'] }}/shorts">choose which to create</a></div>{% endif %}
+  {% if error %}<div class="banner err">{{ error }}</div>{% endif %}
+        {% if flow_accounts_enabled %}
+        <form method="post" action="/studio/{{ prod['id'] }}/flow-account">
+          <label>Flow account
+            <select name="flow_account" {{ 'disabled' if job.running else '' }}>
+              {% for account in flow_account_ids %}
+              <option value="{{ account }}" {{ 'selected' if production_flow_account(prod) == account else '' }}>Flow Account {{ account }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button {{ 'disabled' if job.running else '' }}>Save Flow account</button>
+          <span class="muted">Choose before the first Flow job. Existing projects keep their account.</span>
+        </form>
+        {% endif %}
+  {% if source_wait %}<div class="banner {{ 'err' if source_wait.state == 'error' else 'job' }}">Source: {{ source_wait.text }}.
+    {% if source_wait.state != 'waiting' %}<form method="post" action="/studio/{{ prod['id'] }}/source/fetch" style="display:inline"><button type="submit">{{ 'Try again' if source_wait.state == 'error' else 'Get the transcript' }}</button></form>{% else %}Click Auto-run now and it starts by itself when the text is ready; you can keep using the app meanwhile.{% endif %}</div>{% endif %}
+  {% if job.error %}<div class="banner err">Last job failed: {{ job.error }}</div>{% endif %}
+  {% if job.pause_reason and not job.running and job.pid == prod['id'] %}<div class="banner job">Auto-run paused: {{ job.pause_reason }} - handle it, then click Resume.</div>{% endif %}
+  {% if job.summary and not job.running and job.pid == prod['id'] %}<div class="banner ok">{{ job.summary }}</div>{% endif %}
+  <div class="banner job" id="jobbar" style="{{ '' if job.running else 'display:none' }}">Working: {{ job.kind }}{% if job.stage %} - stage: {{ job.stage }}{% endif %} - this page updates when it finishes
+    {% if job.running and not (job.kind or '').startswith(('tts', 'srt alignment')) %}
+    <form method="post" action="/studio/{{ prod['id'] }}/job/stop" style="display:inline; margin-left:10px"
+          onsubmit="return wrConfirmSubmit(this, 'Stop {{ job.kind|e }}? Finished work is kept; nothing already saved is overwritten.')">
+      <button type="submit" class="secondary" style="background:var(--red); color:#fff" title="Stop the running task (render, storyboard, shotlist, references, motion, export)">&#9632; Stop</button>
+    </form>
+    {% endif %}</div>
+  <pre class="artifact" id="jobbox" style="display:none; max-height:180px; overflow-y:auto; font-size:12px; color:var(--muted)"></pre>
+
+  {% set STAGE_DISPLAY = {'style': 'writing style', 'shots': ('plan' if explainer_mode else 'shotlist'), 'srt': 'subtitles',
+                          'refs': 'references', 'motion': 'motion clips',
+                          'merge': 'merge & export'} %}
+  {% set RESET_BLURB = {
+    'style': 'everything re-runs, starting from the saved channel writing style',
+    'script': 'also deletes the subtitles and shotlist (a new script is generated; kept audio will no longer match it)',
+    'audio': 'deletes the audio - you will need to upload or regenerate it (subtitles/shotlist/images are also cleared, since they were timed to it)',
+    'srt': 'deletes the subtitles and shotlist, then re-transcribes from the kept audio',
+    'shots': 'deletes the shotlist and re-plans it from the kept subtitles',
+    'refs': 'deletes the reference images WhisperRadar generated (supplied refs are kept) and re-generates them',
+    'images': 'deletes the rendered images and the merge output (video + NLE export), then re-renders everything (fills the gaps)',
+    'motion': 'deletes the animated-opening clips (clips\\) and makes them again from the rendered images',
+    'merge': 'just re-does the NLE export',
+  } %}
+  {% set RESETTABLE = stages[:stages.index('review')] if 'review' in stages else stages %}
+  {# a finished production sits on 'review', which is not resettable: its last
+     resettable stage is the one to preselect (without one, no radio was checked
+     and the page script below threw on load, so Start over did nothing) #}
+  {% set reached_idx = [(stages.index(prod['stage']) if prod['stage'] in stages else 0), (RESETTABLE | length) - 1] | min %}
+  <div class="inline" style="justify-content:space-between; margin-top:14px">
+    <span class="muted" style="font-size:12px">
+      {% if job.running and job.kind == 'auto-run' %}Auto-run in progress - it always stops before review{% else %}Auto-run executes every remaining stage in order - it always stops before review{% endif %}
+    </span>
+    {% if job.running and job.kind == 'auto-run' %}
+    <form method="post" action="/studio/{{ prod['id'] }}/auto-run/stop"
+          onsubmit="return wrConfirmSubmit(this, 'Stop the auto-run? The current card finishes first, then the run stops - already rendered images are kept.')">
+      <button type="submit" class="secondary" title="Stop after the current card (or stage) finishes">■ Stop auto-run</button>
+    </form>
+    {% elif not job.running %}
+    <form method="post" action="/studio/{{ prod['id'] }}/start-over"
+          onsubmit="return confirmStartOver(this)">
+      <input type="hidden" name="from" id="resetfrom" value="{{ prod['stage'] }}">
+      <input type="hidden" name="with_audio" id="resetaudiofield" value="0">
+      <button type="submit" class="ghost" title="Reset progress from a chosen stage and delete the generated files, so the pipeline runs again">↺ Start over</button>
+    </form>
+    <button type="button" class="green" onclick="openAutorunModal()"
+            title="Run all remaining pipeline stages automatically (stops before review)">
+      {{ '▶ Resume' if (job.pid == prod['id'] and (job.pause_reason or job.resume)) else '▶ Run till finish' }}
+    </button>
+    {% endif %}
+  </div>
+
+  <div id="resetmodal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.65); z-index:61; align-items:center; justify-content:center">
+    <div style="background:var(--panel); border:1px solid var(--border); border-radius:10px; max-width:560px; width:94%; padding:18px 20px">
+      <h2 style="margin-top:0">Start over</h2>
+      <div class="muted" style="font-size:13px; margin-bottom:10px">Resets progress from the chosen stage onward: the generated files and the step history of those stages are deleted, and auto-run will execute them again. Everything from that stage onward goes back to the channel's settings: the production's own choices for those stages (style variant, own style/bible, voice, render mode) are dropped, style.md / bible.md are re-seeded from the channel, and saved chats and plan replies are deleted. Earlier stages are left untouched. Kept: source transcript, supplied refs, named versions, notes. Pick any already-reached stage - one step back, or all the way to the beginning.</div>
+      <label style="display:block; margin:8px 0; color:var(--text)">
+        <input type="radio" name="resetfrom" value="plan">
+        From the <b>plan</b> (the very beginning)
+        &mdash; deletes the packaging plan and its scores, puts the original title back, clears the publish kit, then everything after it
+      </label>
+      {% for s in RESETTABLE %}
+      {% if loop.index0 <= reached_idx %}
+      <label style="display:block; margin:8px 0; color:var(--text)">
+        <input type="radio" name="resetfrom" value="{{ s }}" {{ 'checked' if loop.index0 == reached_idx else '' }}>
+        {% if loop.index0 == 0 %}From the <b>{{ STAGE_DISPLAY.get(s, s) }}</b> stage (after the plan){% elif loop.index0 == reached_idx %}From <b>{{ STAGE_DISPLAY.get(s, s) }}</b> (redo the current stage){% else %}From the <b>{{ STAGE_DISPLAY.get(s, s) }}</b> stage{% endif %}
+        &mdash; {{ RESET_BLURB.get(s, 'regenerates this stage and everything after it') }}
+      </label>
+      {% endif %}
+      {% endfor %}
+      <label style="display:block; margin:10px 0; color:var(--amber)" id="resetaudiolabel"><input type="checkbox" id="resetaudiobox"> Also delete the audio (you will need to upload new audio)</label>
+      <div class="warn" id="resetwarn" style="display:none">Kept files mean those stages are skipped by auto-run - make sure they still match what will be regenerated.</div>
+      <div class="inline" style="justify-content:flex-end; margin-top:14px">
+        <button type="button" class="secondary" onclick="closeResetModal()">Cancel</button>
+        <button type="button" class="green" onclick="submitReset()">Start over</button>
+      </div>
+    </div>
+  </div>
+  <script>
+    function closeResetModal() {
+      document.getElementById('resetmodal').style.display = 'none';
+    }
+    function openResetModal() {
+      document.getElementById('resetmodal').style.display = 'flex';
+    }
+    function confirmStartOver(form) {
+      openResetModal();
+      return false; // the modal submits the form instead
+    }
+    (function () {
+      const radios = document.getElementsByName('resetfrom');
+      const box = document.getElementById('resetaudiobox');
+      const label = document.getElementById('resetaudiolabel');
+      const STAGE_ORDER = ['plan'].concat({{ RESETTABLE | tojson }});
+      function sync() {
+        let picked = [...radios].find((r) => r.checked);
+        if (!picked && radios.length) {   // never leave the modal without a choice
+          picked = radios[radios.length - 1];
+          picked.checked = true;
+        }
+        const from = picked ? picked.value : '';
+        const audioRelevant = STAGE_ORDER.indexOf(from) < STAGE_ORDER.indexOf('audio');
+        label.style.display = audioRelevant ? '' : 'none';
+        if (!audioRelevant) box.checked = false;
+      }
+      [...radios].forEach((r) => r.addEventListener('change', sync));
+      sync();
+    })();
+    const STAGE_LABEL = {{ STAGE_DISPLAY | tojson }};
+    async function submitReset() {
+      const radio = [...document.getElementsByName('resetfrom')].find((r) => r.checked);
+      if (!radio) return;
+      const from = radio.value;
+      const label = (radio.closest('label').textContent || '').replace(/\s+/g, ' ').trim();
+      document.getElementById('resetfrom').value = from;
+      document.getElementById('resetaudiofield').value =
+        document.getElementById('resetaudiobox').checked ? '1' : '0';
+      closeResetModal();
+      const stageName = from === 'plan' ? 'the plan' : (STAGE_LABEL[from] || from);
+      const msg = 'Start over from ' + stageName + '? ' + label + ' This cannot be undone.';
+      if (!(await wrConfirm(msg))) return;
+      const forms = document.querySelectorAll('form[action*="/start-over"]');
+      forms[0].submit();
+    }
+  </script>
+
+  <div class="stepper">
+    {% for s in stages %}
+    {% set done = s in steps %}
+    <a class="step {{ 'done' if done else '' }} {{ 'current' if s == prod['stage'] else '' }} {{ 'sel' if s == stage }} {{ 'skipped' if s in skipped_stages else '' }}"
+       href="/studio/{{ prod['id'] }}?stage={{ s }}"{% if s in skipped_stages %} title="Skipped: {{ skipped_stages[s] }}"{% endif %}>
+      <span class="dot">{{ loop.index }}</span>
+      <span class="lbl">{{ STAGE_DISPLAY.get(s, s) }}</span>
+    </a>
+    {% endfor %}
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">Stage: {{ STAGE_DISPLAY.get(stage, stage) }}
+      {% if stage in steps %}
+      <span class="badge done">done ({{ steps[stage]["method"] }})</span>
+      {% else %}<span class="badge pending">not done</span>
+        {% if stage == prod["stage"] and stage != "review" %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/stage/done"
+              onsubmit="return wrConfirmSubmit(this, 'Mark \'{{ STAGE_DISPLAY.get(stage, stage) }}\' done without automation? You can still redo it later.')">
+          <button type="submit" class="ghost" style="margin-left:8px">mark done anyway</button>
+        </form>
+        {% endif %}
+      {% endif %}
+      {% if stage == "script" and style %}
+      <span class="badge genre" title="The writing style guide (how the script sounds) is passed to the LLM">writing style applied</span>
+      {% endif %}
+    </h2>
+    {% if steps.get(stage) and steps[stage]["detail"] %}
+    <div class="muted" style="font-size:12px; margin-bottom:8px">{{ steps[stage]["detail"] }}</div>
+    {% endif %}
+
+    {% if explainer_mode and stage in ["refs", "images", "motion"] %}
+    <div class="note" style="margin-bottom:10px">
+      <b>Explainer video.</b> This production has an <span class="mono">explainer.json</span> /
+      <span class="mono">plan.json</span>, so no shot list, references, images or motion clips
+      are needed &mdash; the scenes are drawn from it. Go straight to
+      <a href="/studio/{{ prod['id'] }}?stage=merge">Render</a>.
+      (<a href="/explainer?pid={{ prod['id'] }}">Validate / storyboard</a>)
+    </div>
+    {% endif %}
+
+    {% if stage == "style" %}
+      {% if style %}
+      <div class="artifact">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
+          <span style="font-weight:600; color:var(--green)">Writing style guide - how every script{% if own_channel_name %} for {{ own_channel_name }}{% endif %} sounds; used only for the script{% if channel_ws %} (the channel's saved style){% endif %}</span>
+        </div>
+        <pre class="copyable" style="margin:0; font-size:12px; white-space:pre-wrap; max-height:340px; overflow-y:auto">{{ style_text }}</pre>
+      </div>
+      {% else %}
+      <div class="warn" style="margin-bottom:8px">No writing style yet. {% if own_channel_name %}Paste it below and save: it is stored on the channel <b>{{ own_channel_name }}</b> and loaded automatically for every video from now on. Nothing is generated.{% else %}This production has no channel, so it is saved for this production only.{% endif %}</div>
+      {% endif %}
+      <div class="muted" style="font-size:12px; margin-bottom:8px"><b>Writing style</b> = how the script sounds (voice, pacing, hook, structure, CTA). It is not the <b>visual style</b> - how the images look - which is set on the channel (My Channels &gt; Style, bible &amp; references) and used at the shotlist stage.</div>
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/style-variant" style="margin-bottom:8px; gap:6px; align-items:center">
+        <label style="font-size:13px">Writing style format
+          <select name="style_variant" onchange="this.form.submit()" title="Time beat style: beats are roles with timing as a share of the runtime. Classic style: the old format. Inherit uses the channel's choice, then Settings.">
+            <option value="">inherit (now: {{ dict(style_variants).get(style_variant_eff) }})</option>
+            {% for k, label in style_variants %}
+            <option value="{{ k }}" {{ 'selected' if prod['style_variant'] == k else '' }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </form>
+      <details style="margin-top:10px" {{ '' if style else 'open' }}>
+        <summary style="cursor:pointer; font-weight:600; margin-bottom:8px">{{ 'Override writing style' if style else 'Add the writing style' }}</summary>
+        <form method="post" action="/studio/{{ prod['id'] }}/style/save"
+              {% if channel_ws %}onsubmit="return wrConfirmSubmit(this, 'Replace the channel writing style? This updates the style saved on the channel, and every future video will use it.')"{% endif %}>
+          <textarea name="style" placeholder="Paste the writing style (markdown) - voice, pacing, hook, structure, CTA. It is used for the script only...">{{ style_text }}</textarea>
+          <div class="actions">
+            <button type="submit">{{ "Save as the channel's writing style" if own_channel_name else 'Save writing style guide' }}</button>
+          </div>
+        </form>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/style/save" enctype="multipart/form-data" style="margin-top:10px"
+              {% if channel_ws %}onsubmit="return wrConfirmSubmit(this, 'Replace the channel writing style? This updates the style saved on the channel, and every future video will use it.')"{% endif %}>
+          <input type="file" name="style_file" accept=".txt,.md">
+          <button type="submit" class="secondary">Upload style file</button>
+        </form>
+      </details>
+
+    {% elif stage == "script" %}
+      {% if style %}
+      <div class="artifact">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px">
+          <span style="font-weight:600; color:var(--green)">Writing style guide the LLM follows (the channel's saved writing style)</span>
+          <a class="muted" style="font-size:12px" href="/studio/{{ prod['id'] }}?stage=style">edit at style stage</a>
+        </div>
+        <pre class="copyable" style="margin:0; font-size:12px; white-space:pre-wrap; max-height:320px; overflow-y:auto">{{ style_text }}</pre>
+      </div>
+      {% else %}
+      <div class="warn" style="margin-bottom:8px">No writing style guide yet - <a href="/studio/{{ prod['id'] }}?stage=style">create one in the writing style stage</a> so the script matches the source video's voice.</div>
+      {% endif %}
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/webchat/script" style="margin-top:8px; gap:8px; align-items:center; flex-wrap:wrap"
+            onsubmit="return wrConfirmSubmit(this, 'Run the script in web chats? A browser window opens and the chats are driven for you.')">
+        <span class="muted" style="font-size:12px">No API - drive chat sites:</span>
+        <div style="flex-basis:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+          <label>Writer <select name="writer"><option value="zai">z.ai</option><option value="deepseek">DeepSeek</option></select></label>
+          <label>Model <select name="zai_model" title="z.ai model for this run"><option value="flash">GLM-5.3-Flash</option><option value="5.3">GLM-5.3</option><option value="5.2">GLM-5.2</option></select></label>
+          <label>Deep Think <select name="zai_thinking" title="z.ai's Deep Think level for this run. Low is fastest; Max can think for many minutes (and once spent a whole turn thinking)"><option value="Low">Low</option><option value="High">High</option><option value="Max">Max</option></select></label>
+        </div>
+        <div style="flex-basis:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+          <label>Judge <select name="judge"><option value="deepseek">DeepSeek</option><option value="zai">z.ai</option></select></label>
+          <label>DeepThink <select name="deepseek_deepthink" title="DeepSeek's DeepThink switch for this run"><option value="on">On</option><option value="off">Off</option></select></label>
+        </div>
+        <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}
+                title="Uses the external-LLM writer and judge prompts; the judge's feedback goes back to the writer. First time: python -m whisperradar.webchat login zai / deepseek">Run script in web chat</button>
+      </form>
+      {% if job.running and 'web chat' in (job.kind or '') %}
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/webchat-stop" style="margin-top:6px">
+        {% if 'Human-language review' in (job.kind or '') or 'GPT-Claude script review' in (job.kind or '') %}
+        <button type="submit" class="ghost">■ Stop GPT-Claude review</button>
+        <span class="muted" style="font-size:12px">Stops after the current reply; keeps drafts and leaves the saved script unchanged.</span>
+        {% else %}
+        <button type="submit" class="ghost" title="Finish the current round, save the best result so far, and stop. There is no round limit: otherwise it runs until the judge passes the work.">■ Stop web-chat run</button>
+        <span class="muted" style="font-size:12px">Runs until the judge passes it; stop it here.</span>
+        {% endif %}
+      </form>
+      {% endif %}
+      <details class="extbox" style="margin:14px 0">
+        <summary style="cursor:pointer; font-weight:600">Use an external LLM (ChatGPT / Claude) for the script</summary>
+        <div class="muted" style="font-size:12px; margin:8px 0">
+          Builds copy-paste prompts from this channel's settings. Run the writer prompt in your own LLM, paste the result into the script box above and save; use the judge prompt to have another LLM score it. With a script in the box above, the judge prompt includes it. With the box empty, the prompt asks the LLM for a script.txt you attach yourself.
+        </div>
+        <div class="inline" style="gap:8px; align-items:flex-end; flex-wrap:wrap">
+          <label>Title <input type="text" data-f="title" value="{{ prod['title'] }}" style="width:380px"></label>
+          <label>Target words <input type="number" data-f="words" min="100" placeholder="channel default" style="width:130px"></label>
+          <label>Prompt as <select data-f="mode" title="Auto puts everything in the prompt, and switches to attached files when the prompt is over ~30,000 characters">
+            <option value="auto">Auto</option><option value="inline">Everything in the prompt</option><option value="files">Attach files</option></select></label>
+        </div>
+        {% if not style %}<div class="warn" style="margin-top:8px">No writing style guide yet (the visual style is a different thing and is not used here) - use "Writing style prompt" below to get one from the reference script, paste the result into the writing style stage, then build the writer prompt.</div>{% endif %}
+        {% if not simple_mode %}
+        {% if not has_research_notes %}<div class="muted" style="font-size:12px; margin-top:8px">No research notes yet - the writer prompt will have no facts. Use "Notes prompt" to get them from the reference script, then paste them below and save.</div>
+        {% else %}<div class="muted" style="font-size:12px; margin-top:8px">Research notes are on file and used automatically. Paste notes below only to use different ones (they override the file in the prompts you build here); "Save as research notes" makes them the production's notes for good.</div>{% endif %}
+        {% endif %}
+        <textarea data-f="notes" style="min-height:70px; margin-top:6px{{ '; display:none' if simple_mode else '' }}" placeholder="Optional - paste research notes (facts only) here"></textarea>
+        <div class="actions" style="margin-top:8px">
+          <button type="button" class="secondary" onclick="wrExt(this,'script_writer')">Writer prompt</button>
+          <button type="button" class="secondary" onclick="wrExt(this,'script_judge')">Judge prompt</button>
+          <button type="button" class="ghost" onclick="wrExt(this,'style')" title="Asks an LLM to extract the reference script's writing style">Writing style prompt</button>
+          {% if not simple_mode %}<button type="button" class="ghost" onclick="wrExt(this,'notes')" title="Asks an LLM to turn the reference script into neutral fact notes">Notes prompt</button>
+          <button type="button" class="ghost" onclick="wrExt(this,'save_notes')" title="Save the pasted notes as this production's research notes (kept; never rebuilt from the source)">Save as research notes</button>{% endif %}
+          <span class="extmsg muted" style="font-size:12px"></span>
+        </div>
+        <div class="extfiles" style="display:none; margin-top:8px"></div>
+        <textarea class="extout" readonly style="min-height:200px; margin-top:6px" placeholder="The prompt appears here - use Copy."></textarea>
+        <pre class="extfaults warn" style="display:none; white-space:pre-wrap; font-size:12px; margin-top:6px"></pre>
+      </details>
+      {% if not simple_mode %}
+      <details class="extbox" style="margin:14px 0">
+        <summary style="cursor:pointer; font-weight:600">Use an API LLM for the script</summary>
+        <div style="margin-top:8px">
+      <div class="actions">
+        {% if providers %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/script/generate"
+              onsubmit="return wrConfirmSubmit(this, 'Generate a script with the selected LLM? Existing script will be overwritten.')">
+          {{ provider_select('script') }}
+          <button type="submit" {{ 'disabled' if job.running or not llm_ready else '' }}
+                   title="{{ 'Generate with the selected provider' if llm_ready and not job.running else ('A job is already running' if job.running else 'Add an api_key (or its WR_ env variable) for at least one provider in Settings > LLM providers') }}">
+            {{ 'Working...' if job.running else 'Generate script' }}
+          </button>
+        </form>
+        {% else %}
+        <span class="muted">No LLM providers configured (Settings > LLM providers) - paste or upload a script instead.</span>
+        {% endif %}
+      </div>
+        </div>
+      </details>
+      {% endif %}
+      {% if not simple_mode %}
+      <details class="artifact" style="margin:14px 0" open>
+        <summary style="font-weight:600; cursor:pointer">GPT-Claude Script Review</summary>
+        <p class="muted">Run after your initial draft is saved. GPT analyses this production’s original reference. Claude receives the original, brief and draft for a required creative style rewrite. GPT then checks delivery and accuracy separately, including simple English, forced idioms, originality, calculations and claims. Claude fixes specific findings and GPT checks again. The original reference and channel writing style are required for every channel. Stops early when ready. The last revision is reviewed too. When every check passes the reviewed script is saved straight away; the original and every intermediate draft are kept, and you can restore the original with one click. Both editorial and accuracy checks must pass. Unverified material claims block completion; model agreement alone is not proof. If audio or shots already exist, check them against the revised script.</p>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/human-review" style="gap:8px; flex-wrap:wrap">
+          <label>Judge (analysis and checks) <select name="judge">{% for key, name in review_sites %}<option value="{{ key }}"{{ ' selected' if key == 'chatgpt' else '' }}>{{ name }}</option>{% endfor %}</select></label>
+          <label>Writer (rewrite and corrections) <select name="writer">{% for key, name in review_sites %}<option value="{{ key }}"{{ ' selected' if key == 'claude' else '' }}>{{ name }}</option>{% endfor %}</select></label>
+
+          <label>Maximum revision rounds <select name="rounds"><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
+          <button type="submit" class="secondary" {{ 'disabled' if job.running or not script_text else '' }}>Start GPT-Claude review</button>
+        </form>
+        {% if human_review %}
+        <p><strong>{{ {'ready':('Done with GPT-Claude' if human_review.workflow == 'reference-style-v2' else 'Previous review approved — reference workflow not completed'), 'restored':'Original script restored', 'outdated':'Approval outdated — inputs or candidate changed', 'running':'Review running', 'stopped':'Stopped — saved script unchanged', 'failed':'Review failed', 'limit_reached':'Needs review — maximum revision rounds reached', 'conflict':'Saved script changed — candidate kept separately'}.get(human_review.status, human_review.status) }}</strong>
+          · {{ human_review.revisions }} revisions · {{ human_review.reviews }} reviews{% if human_review.reviewer %} · judge {{ human_review.reviewer }}, writer {{ human_review.writer }}{% endif %}</p>
+        <p>{{ human_review.summary }}</p>
+        {% if human_review.status == 'running' %}<p>Step: {{ {'reference_analysis':'GPT is analysing the original reference','claude_style_pass':'Claude is doing the creative rewrite','delivery_accuracy_review':'GPT check ' ~ ((human_review.reviews or 0) + 1) ~ ' of up to ' ~ ((human_review.max_rounds or 0) + 1) ~ ' (' ~ (human_review.revisions or 0) ~ ' corrections so far)'}.get(human_review.phase, human_review.phase or 'Starting') }}</p>{% endif %}
+        {% if human_review.checks %}<p>Delivery: {{ human_review.checks.delivery or "Not separately reviewed" }} · Editorial: {{ human_review.checks.editorial }} · Accuracy: {{ human_review.checks.accuracy }}</p>{% endif %}
+        {% if human_review.fingerprint %}{% set fp = human_review.fingerprint %}
+        <p class="muted">Voice match (you / contractions per 100 words, questions per 1000): reference {{ fp.reference.you_per_100_words }} / {{ fp.reference.contractions_per_100_words }} / {{ fp.reference.questions_per_1000_words }} · your draft {{ fp.draft.you_per_100_words }} / {{ fp.draft.contractions_per_100_words }} / {{ fp.draft.questions_per_1000_words }}{% if fp.final %} · reviewed {{ fp.final.you_per_100_words }} / {{ fp.final.contractions_per_100_words }} / {{ fp.final.questions_per_1000_words }}{% endif %}{% if not fp.reference.sentence_split_reliable %} · reference has weak punctuation, sentence length not used{% endif %}</p>
+        {% endif %}
+        {% if human_review.reference_brief %}
+        <p><a href="/studio/file/{{ prod['id'] }}/human_review/{{ human_review.run_id }}/reference_brief.json" target="_blank">Reference analysis brief</a>
+        · <a href="/studio/file/{{ prod['id'] }}/human_review/{{ human_review.run_id }}/style-rewrite.txt" target="_blank">Claude creative rewrite</a></p>
+        {% endif %}
+        {% if human_review.status == 'ready' %}
+        <form method="post" action="/studio/{{ prod['id'] }}/human-review/restore" onsubmit="return confirm('Put the original script back? The reviewed version stays in the run folder.')">
+          <button type="submit" class="ghost" {{ 'disabled' if job.running else '' }}>Restore original script</button>
+        </form>
+        {% endif %}
+        {% for issue in human_review.issues %}
+        <div class="warn">{{ issue.id }} {{ issue.category }} · <q>{{ issue.passage }}</q><br>{{ issue.problem }}<br>{{ issue.suggestion }}</div>
+        {% endfor %}
+        <p><a href="/studio/file/{{ prod['id'] }}/human_review/{{ human_review.run_id }}/original.txt" target="_blank">Original script</a>
+          · <a href="/studio/file/{{ prod['id'] }}/human_review/{{ human_review.run_id }}/result.json" target="_blank">Review report</a>
+          {% if human_review.status != 'running' %} · <a href="/studio/file/{{ prod['id'] }}/human_review/{{ human_review.run_id }}/latest.txt" target="_blank">Latest candidate</a>{% endif %}
+          {% for n in range(1, human_review.revisions + 1) %} · <a href="/studio/file/{{ prod['id'] }}/human_review/{{ human_review.run_id }}/revision-{{ n }}.txt" target="_blank">Revision {{ n }}</a>
+          <button type="button" class="ghost" data-copy-revision="/studio/file/{{ prod['id'] }}/human_review/{{ human_review.run_id }}/revision-{{ n }}.txt" aria-label="Copy revision {{ n }}" style="padding:3px 8px;font-size:12px">Copy</button>{% endfor %}</p>
+        {% endif %}
+      </details>
+      {% endif %}
+      <div class="artifact" id="local_tts_box" style="margin-bottom:10px">
+        <strong>Listen locally (free, Piper)</strong>
+        <div class="muted" style="font-size:12px; margin:4px 0 8px">
+          Plays the saved script on your computer so you can check wording and pacing while you edit. It does not create or replace the production's audio (that still comes from your audio stage voice); save the script first to hear your latest edits.</div>
+        {% if local_tts_hint %}
+        <div class="warn" style="font-size:12px">{{ local_tts_hint }}</div>
+        {% else %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/audio/listen">
+          <select name="local_voice" title="Local Piper voice">
+            {% for v in local_tts_voices %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+          </select>
+          <label class="muted" style="font-size:12px">speed
+            <input type="number" name="local_speed" min="0.5" max="2" step="0.05"
+                   value="{{ '%g' % local_tts_speed }}" style="width:70px"></label>
+          <button type="submit" class="secondary" id="local_tts_btn">Listen to the script</button>
+        </form>
+        <div id="local_tts_status" class="muted" style="font-size:12px; margin-top:6px"></div>
+        <audio id="local_tts_audio" controls style="display:none; margin-top:6px"></audio>
+        <script>
+        (function () {
+          const pid = {{ prod['id'] }};
+          const st = document.getElementById('local_tts_status');
+          const au = document.getElementById('local_tts_audio');
+          let shown = null;
+          function show(stamp) {
+            if (shown === stamp) return;
+            shown = stamp;
+            au.src = '/studio/file/' + pid + '/local_tts/preview.wav?t=' + (stamp || Date.now());
+            au.style.display = '';
+          }
+          function poll() {
+            fetch('/studio/' + pid + '/audio/listen.json').then(r => r.json()).then(j => {
+              if (j.state === 'running') {
+                st.textContent = 'Generating ' + j.done + ' / ' + j.total + ' paragraphs (' + j.voice + ')...';
+                setTimeout(poll, 1000);
+              } else if (j.state === 'error') {
+                st.textContent = 'Local preview failed: ' + j.error;
+              } else if (j.state === 'done') {
+                st.textContent = 'Ready: ' + Math.floor(j.seconds / 60) + ' min ' + Math.round(j.seconds % 60) + ' s at speed ' + j.speed + ' (' + j.voice + ').';
+                show(j.stamp);
+              } else if (j.ready) {
+                st.textContent = 'Previous local preview:';
+                show('old');
+              }
+            }).catch(() => {});
+          }
+          poll();
+        })();
+        </script>
+        {% endif %}
+      </div>
+      <form method="post" action="/studio/{{ prod['id'] }}/script/save">
+        <textarea name="script" placeholder="Write or paste your original script here...">{{ script_text }}</textarea>
+        <div class="muted" data-counter-for="script" style="font-size:12px;margin-top:4px"></div>
+        <script>(function(){var t=document.currentScript.parentNode.querySelector('textarea[name="script"]'),o=document.querySelector('[data-counter-for="script"]');if(!t||!o)return;function u(){var v=t.value||'',w=(v.trim().match(/\S+/g)||[]).length;o.textContent=w.toLocaleString()+' words · '+v.length.toLocaleString()+' characters';}t.addEventListener('input',u);u();})();</script>
+        {% if steps.get("script") and "WARNING" in (steps["script"]["detail"] or "") %}
+        <div class="warn">High overlap with the source transcript - rewrite flagged parts before publishing.</div>
+        {% endif %}
+        <div class="actions">
+          <button type="submit" {{ 'disabled' if job.running else '' }}>Save script</button>
+          <input type="hidden" name="kind" value="script">
+          <input type="text" name="name" placeholder="version name (e.g. take-2)" style="width:190px"
+                 title="Name used by 'Save as version'">
+          <button type="submit" class="secondary" formaction="/studio/{{ prod['id'] }}/versions/save"
+                  title="Save the current script text as a named version">
+            Save as version
+          </button>
+        </div>
+      </form>
+      {% if script_versions %}
+      <div class="actions" style="margin-top:4px">
+        <span class="muted" style="font-size:12px">Saved versions (click to load):</span>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/versions/clear"
+              onsubmit="return wrConfirmSubmit(this, 'Delete all {{ script_versions|length }} saved script versions?')">
+          <input type="hidden" name="kind" value="script">
+          <button type="submit" class="ghost" title="Delete every saved script version">Clear all</button>
+        </form>
+        {% for v in script_versions %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/versions/load"
+              onsubmit="return wrConfirmSubmit(this, 'Replace the current script with version {{ v }}?')">
+          <input type="hidden" name="kind" value="script">
+          <input type="hidden" name="name" value="{{ v }}">
+          <button type="submit" class="ghost" title="Load this version over the current script">{{ v }}</button>
+        </form>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/versions/delete">
+          <input type="hidden" name="kind" value="script">
+          <input type="hidden" name="name" value="{{ v }}">
+          <button type="submit" class="ghost" title="Delete this version">x</button>
+        </form>
+        {% endfor %}
+      </div>
+      {% endif %}
+      <div class="actions">
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/script/save" enctype="multipart/form-data">
+          <input type="file" name="script_file" accept=".txt,.md">
+          <button type="submit" class="secondary">Upload script file</button>
+        </form>
+      </div>
+      {% if style %}
+      <div class="muted" style="font-size:12px; margin-top:8px">Writing style guide is applied to this generation - <a href="/studio/{{ prod['id'] }}?stage=style">view / edit it</a>.</div>
+      {% else %}
+      <div class="warn" style="font-size:12px; margin-top:8px">No writing style guide yet - <a href="/studio/{{ prod['id'] }}?stage=style">create one in the style stage</a> for a consistent voice.</div>
+      {% endif %}
+
+    {% elif stage == "audio" %}
+      {% if audio %}
+      <div class="artifact"><audio controls src="/studio/file/{{ prod['id'] }}/{{ audio.name }}"></audio>
+        {% include "_playback_speed.html" %}</div>
+      {% else %}
+      <div class="muted" style="margin-bottom:8px">No audio yet.</div>
+      {% endif %}
+      <div class="actions">
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/audio/generate">
+          <input type="search" id="voice_search" placeholder="Search voices - name, language, provider..."
+                 style="width:230px" autocomplete="off"
+                 onkeydown="if(event.key==='Enter')event.preventDefault()">
+          <select name="voice" id="voice_select" style="max-width:360px"
+                  title="Narration voice (OpenSpeaker/ai33.pro)">
+            <option value="">Default voice (edge_en-US-BrianMultilingualNeural)</option>
+          </select>
+          <a id="voice_preview" href="#" target="_blank" rel="noopener" class="ghost"
+             style="display:none; text-decoration:none" title="Play the selected voice's sample">▶ sample</a>
+          <a id="voice_fav" href="#" class="ghost" style="text-decoration:none"
+             title="Show the voices you starred in the OpenSpeaker app, plus your cloned voices (ai33.pro)">☆ Favorites</a>
+          <button type="submit" {{ 'disabled' if job.running or not hooks.tts else '' }}
+                  title="{{ 'Run configured TTS command' if hooks.tts and not job.running else ('A job is already running' if job.running else 'Set studio.tts_command in config.yaml (e.g. chatterbox)') }}">
+            {{ 'Working...' if job.running else 'Generate with TTS hook' }}
+          </button>
+        </form>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/audio/upload" enctype="multipart/form-data">
+          <input type="file" name="audio_file" accept="audio/*" required>
+          <button type="submit" class="secondary">Upload audio (11labs, chatterbox, ...)</button>
+        </form>
+      </div>
+      <div id="voice_status" class="muted" style="font-size:12px; margin-bottom:8px">Loading voices...</div>
+      {% if voice_from %}
+      <div class="muted" style="font-size:12px; margin-bottom:8px; border-left:2px solid var(--accent); padding-left:8px">
+        Voice inherited from <b>{{ voice_from }}</b>. Pick another to override it
+        for this production only.
+      </div>
+      {% endif %}
+      <script>
+        (function () {
+          var sel = document.getElementById('voice_select');
+          var status = document.getElementById('voice_status');
+          var preview = document.getElementById('voice_preview');
+          var search = document.getElementById('voice_search');
+          var favLink = document.getElementById('voice_fav');
+          var pid = {{ prod['id'] }};
+          var savedVoice = {{ (prod_voice or '')|tojson }};
+          var selectedVoice = savedVoice;
+          var voiceData = [];   // all voices from /studio/voices.json
+          var baseStatus = '';
+          var source = '';      // '' = shortlist/catalog, 'favorites' = starred + clones
+          function setPreview() {
+            var opt = sel.options[sel.selectedIndex];
+            var url = opt ? opt.dataset.preview : '';
+            if (url) { preview.href = url; preview.style.display = ''; }
+            else { preview.style.display = 'none'; }
+          }
+          // Rebuild the option list from voiceData keeping only matches -
+          // hiding <option>s via CSS is unreliable inside native popups.
+          function applyFilter() {
+            var q = search.value.trim().toLowerCase();
+            sel.querySelectorAll('optgroup').forEach(function (g) { g.remove(); });
+            var shown = 0;
+            var groups = {};
+            voiceData.forEach(function (v) {
+              var hay = (v.voice_id + ' ' + v.name + ' ' + (v.language || '')
+                + ' ' + (v.gender || '') + ' ' + v.provider).toLowerCase();
+              if (q && hay.indexOf(q) === -1) return;
+              shown++;
+              (groups[v.provider] = groups[v.provider] || []).push(v);
+            });
+            Object.keys(groups).sort().forEach(function (p) {
+              var og = document.createElement('optgroup');
+              og.label = p.charAt(0).toUpperCase() + p.slice(1);
+              groups[p].forEach(function (v) {
+                og.appendChild(v._el);
+              });
+              sel.appendChild(og);
+            });
+            // keep the chosen voice selected when it survived the filter
+            sel.value = (selectedVoice &&
+                         sel.querySelector('option[value="' + selectedVoice + '"]'))
+                        ? selectedVoice : '';
+            status.textContent = q
+              ? shown + ' voice(s) match "' + search.value.trim() + '"'
+              : baseStatus;
+            setPreview();
+          }
+          search.addEventListener('input', applyFilter);
+          sel.addEventListener('change', function () {
+            selectedVoice = sel.value;
+            setPreview();
+            status.textContent = 'Saving voice...';
+            fetch('/studio/' + pid + '/voice', {
+              method: 'POST',
+              headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+              body: new URLSearchParams({voice: sel.value}).toString()
+            }).then(function (r) { return r.ok ? r.text() : Promise.reject(r.status); })
+              .then(function () {
+                status.textContent = sel.value
+                  ? 'Voice saved: ' + sel.options[sel.selectedIndex].textContent
+                  : 'Voice saved: default';
+                baseStatus = status.textContent;
+              })
+              .catch(function (e) { status.textContent = 'Could not save voice (' + e + ')'; });
+          });
+          function setFavState() {
+            favLink.textContent = source === 'favorites' ? '★ Favorites' : '☆ Favorites';
+            favLink.style.fontWeight = source === 'favorites' ? 'bold' : '';
+          }
+          function loadVoices(src) {
+            source = src || '';
+            setFavState();
+            status.textContent = source === 'favorites'
+              ? 'Loading your OpenSpeaker favorites + cloned voices...' : 'Loading voices...';
+            fetch('/studio/voices.json' + (source ? '?source=' + source : ''))
+              .then(function (r) { return r.json(); })
+              .then(function (data) {
+                if (!data.ready) {
+                  status.textContent = 'No OpenSpeaker API key - set WR_AI33_API_KEY (or studio.ai33_api_key) and restart to browse voices.';
+                  return;
+                }
+                if (!data.voices.length) {
+                  status.textContent = (source === 'favorites' ? 'No starred voices or clones: ' : 'No voices: ')
+                    + (data.error || 'empty list');
+                  return;
+                }
+                voiceData = data.voices.map(function (v) {
+                  var o = document.createElement('option');
+                  o.value = v.voice_id;
+                  o.dataset.preview = v.preview_url || '';
+                  o.textContent = v.name + (v.language ? ' - ' + v.language : '')
+                    + (v.gender ? ' (' + v.gender + ')' : '');
+                  v._el = o;
+                  return v;
+                });
+                applyFilter();
+                baseStatus = voiceData.length
+                  + (source === 'favorites' ? ' favorite + cloned voice(s)' : ' voices loaded')
+                  + ' - type above to search, pick one, it is saved per production and used by Run till finish too.';
+                status.textContent = baseStatus;
+              })
+              .catch(function (e) {
+                status.textContent = 'Could not load voices (' + e + ')';
+              });
+          }
+          favLink.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            loadVoices(source === 'favorites' ? '' : 'favorites');
+          });
+          loadVoices('');
+        })();
+      </script>
+
+    {% elif stage == "srt" %}
+      {% if srt %}
+      <div class="artifact" style="max-height:260px; overflow-y:auto"><pre class="copyable" style="margin:0; font-size:12px; white-space:pre-wrap">{{ srt_text[:3000] }}{% if srt_text|length > 3000 %}
+
+... (full file: <a href="/studio/file/{{ prod['id'] }}/subtitles.srt">subtitles.srt</a>){% endif %}</pre></div>
+      {% else %}
+      <div class="muted" style="margin-bottom:8px">No subtitles yet. Generate them from your audio with Whisper (word-accurate), or upload your own.</div>
+      {% endif %}
+      <div class="actions">
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/srt/generate">
+          <button type="submit" class="green" {{ 'disabled' if job.running or not audio else '' }}
+                  title="{{ 'Align your audio with Whisper' if audio and not job.running else ('A job is already running' if job.running else 'Audio required first') }}">
+            {{ 'Working...' if job.running else 'Generate SRT from audio' }}
+          </button>
+        </form>
+      </div>
+      <form method="post" action="/studio/{{ prod['id'] }}/srt/save">
+        <textarea name="srt" placeholder="Paste SRT here...">{{ srt_text }}</textarea>
+        <div class="actions">
+          <button type="submit">Save subtitles</button>
+        </div>
+      </form>
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/srt/save" enctype="multipart/form-data" style="margin-top:10px">
+        <input type="file" name="srt_file" accept=".srt">
+        <button type="submit" class="secondary">Upload .srt file</button>
+      </form>
+
+    {% elif stage == "shots" and explainer_mode %}
+      <div class="help" style="margin-bottom:8px">Explainer video: instead of a shot list, the writer drafts a
+        <b>scene plan</b> (what is drawn while each part is spoken), the app checks it against the subtitles
+        (words, timing, icons), and the judge reviews the teaching. No images are needed.</div>
+      {% set ss = scene_state %}
+      <div style="margin-bottom:8px"><b>Scene plan:</b>
+        <span class="badge {{ 'done' if ss.state in ['approved', 'manually_accepted'] else '' }}">{{ ss.label }}</span>
+        {% if ss.state == 'manually_accepted' %}<span class="muted"> — accepted by you with the judge's findings unresolved; not judge-approved</span>
+        {% elif ss.state == 'approved' %}<span class="muted"> — approved from the compiled specification; a rendered preview still needs a visual review</span>
+        {% elif ss.state == 'transport_failed' %}<span class="muted"> — the chat/browser failed; this is not a verdict on the plan</span>
+        {% elif ss.state == 'stopped' %}<span class="muted"> — stopped by you or interrupted; the work so far is kept</span>{% endif %}
+        {% if scene_plan_exists %}&middot; <a href="/explainer?pid={{ prod['id'] }}">Validate / storyboard</a>
+        &middot; <a href="/studio/{{ prod['id'] }}?stage=merge">Render</a>{% endif %}</div>
+      {% if ss.run and ss.run.error and ss.state in ['transport_failed', 'stopped'] %}
+      <div class="warn" style="margin-bottom:8px"><b>Latest run {{ 'failed (transport)' if ss.state == 'transport_failed' else 'stopped' }}.</b>
+        {% if ss.run.role %}Role: {{ ss.run.role }}.{% endif %}<div>{{ ss.run.error }}</div></div>
+      {% endif %}
+      {% if ss.candidate.exists %}
+      <div class="warn" style="margin-bottom:8px">
+        <b>Draft {{ 'saved (needs revision)' if ss.candidate.status == 'needs_revision' else ('in progress' if ss.candidate.status == 'in_progress' else ss.candidate.status) }}</b>
+        {% if ss.candidate.review.score is not none and ss.candidate.review.score is defined %}— judge score {{ ss.candidate.review.score }}{% endif %}
+        {% if ss.candidate.stale %}<div><b>Stale:</b> {{ ss.candidate.reason }}. It cannot be continued or accepted; revise the active plan or start fresh.</div>{% endif %}
+        {% for f in ss.findings %}<div>{{ f if f is string else (f.problem or f.change or f) }}</div>{% endfor %}
+        {% for f in (ss.candidate.review.verdict_problems or []) %}<div>Judge verdict problem: {{ f }}</div>{% endfor %}
+        <details style="margin-top:6px"><summary>Preview the draft ({{ candidate_scenes|length }} scenes) &middot; <a href="/studio/{{ prod['id'] }}/scenes/candidate.json" target="_blank">raw JSON</a></summary>
+          <table class="mono" style="font-size:12px"><tr><th>scene</th><th>layout</th><th>cues</th><th>title</th></tr>
+          {% for x in candidate_scenes %}<tr><td>{{ x.id }}</td><td>{{ x.layout }}</td><td>{{ x.cues[0] ~ '–' ~ x.cues[1] if x.cues else '' }}</td><td>{{ x.title }}</td></tr>{% endfor %}</table>
+        </details>
+        {% if ss.can_accept %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/scenes/accept" style="margin-top:6px"
+              onsubmit="return wrConfirmSubmit(this, 'Accept this draft as the active plan? It is recorded as a manual acceptance, not a judge approval. The current plan is backed up.')">
+          <input type="hidden" name="digest" value="{{ ss.candidate.digest }}">
+          <label><input type="checkbox" name="ack" value="yes" required> I have read the unresolved findings above and accept this plan anyway</label>
+          <button type="submit" class="secondary">Accept candidate</button>
+        </form>
+        {% endif %}
+      </div>
+      {% endif %}
+      {% if not scene_plan_exists and not ss.candidate.exists %}
+      <div class="muted" style="margin-bottom:8px">No scene plan yet.</div>
+      {% endif %}
+      <div class="actions">
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/scenes/generate"
+              onsubmit="return wrConfirmSubmit(this, 'Write the scene plan in the web chat (writer, then judge)? The active plan.json is only replaced when the judge approves it or you accept a draft.')">
+          <input type="hidden" name="transport" value="webchat">
+          {% set start_picker %}<label>Next <select name="start" title="What the run starts from">
+            <option value="auto">Automatic (latest usable draft, else active plan, else new)</option>
+            <option value="continue" {{ 'disabled' if not ss.can_continue else '' }}>Continue latest draft</option>
+            <option value="revise_active" {{ 'disabled' if not ss.can_revise_active else '' }}>Revise active plan</option>
+            <option value="fresh">Start fresh (draft anew; old draft goes to backups)</option></select></label>{% endset %}
+          {{ start_picker }}
+          <span class="muted" style="font-size:12px">Drive the chat sites (blank = the pair chosen in Settings):</span>
+          <div style="flex-basis:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+            <label>Writer <select name="writer"><option value="">Settings default</option>{% for key, name in review_sites %}<option value="{{ key }}">{{ name }}</option>{% endfor %}</select></label>
+            <label>Model <select name="zai_model" title="z.ai model for this run (used when z.ai writes or judges)"><option value="flash">GLM-5.3-Flash</option><option value="5.3">GLM-5.3</option><option value="5.2">GLM-5.2</option></select></label>
+            <label>Deep Think <select name="zai_thinking" title="z.ai's Deep Think level for this run. Low is fastest; Max can think for many minutes"><option value="Low">Low</option><option value="High">High</option><option value="Max">Max</option></select></label>
+          </div>
+          <div style="flex-basis:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+            <label>Judge <select name="judge"><option value="">Settings default</option>{% for key, name in review_sites %}<option value="{{ key }}">{{ name }}</option>{% endfor %}</select></label>
+            <label>DeepThink <select name="deepseek_deepthink" title="DeepSeek's DeepThink switch for this run"><option value="on">On</option><option value="off">Off</option></select></label>
+          </div>
+          <button type="submit" class="green" {{ 'disabled' if job.running or not srt else '' }}>
+            {{ 'Working...' if job.running else ('Redo scene plan (web chat)' if scene_plan_exists else 'Write scene plan (web chat)') }}
+          </button>
+        </form>
+        {% if job.running and (job.kind or '').startswith('explainer') %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/explainer/stop"
+              onsubmit="return wrConfirmSubmit(this, '{{ 'Stop the scene plan? It stops after the current reply and plan.json is not changed.' if 'scene plan' in (job.kind or '') else 'Stop the render? Scenes already drawn are kept for the next render.' }}')">
+          <button type="submit" class="secondary" title="{{ 'Stops after the current chat reply; the saved plan.json is not changed' if 'scene plan' in (job.kind or '') else 'Abandons the scene being drawn; finished scenes are kept' }}">&#9632; Stop {{ 'scene plan' if 'scene plan' in (job.kind or '') else 'render' }}</button>
+        </form>
+        {% endif %}
+      </div>
+      {% if scene_plan_exists %}
+      <form method="post" action="/studio/{{ prod['id'] }}/scenes/save" style="margin-top:14px">
+        <div style="font-weight:600; margin-bottom:4px">Plan <span class="muted" style="font-weight:400">(plan.json - edit it by hand if you like; it is checked before it is saved)</span></div>
+        <textarea name="plan" style="min-height:200px" placeholder="plan.json - write the scene plan above, or paste one here">{{ plan_text }}</textarea>
+        <div class="muted" data-counter-for="plan" style="font-size:12px;margin-top:4px"></div>
+        <script>(function(){var t=document.currentScript.parentNode.querySelector('textarea[name="plan"]'),o=document.querySelector('[data-counter-for="plan"]');if(!t||!o)return;function u(){var v=t.value||'',w=(v.trim().match(/\S+/g)||[]).length;o.textContent=w.toLocaleString()+' words · '+v.length.toLocaleString()+' characters';}t.addEventListener('input',u);u();})();</script>
+        <div class="actions">
+          <button type="submit" {{ 'disabled' if job.running else '' }}>Save plan</button>
+          <a class="btn secondary" style="font-size:12px" href="/explainer/{{ prod['id'] }}/plan">Edit scene by scene</a>
+        </div>
+      </form>
+      {% endif %}
+
+    {% elif stage == "shots" %}
+      {% if coverage_gap %}
+      <div class="banner err" id="coveragegap">&#9888; Narration not fully covered: {{ coverage_gap }}</div>
+      {% endif %}
+      <div class="muted" style="font-size:12px; margin-bottom:8px">
+        Plan the shots with ImgToVideo's manifest-authoring brief: the LLM reads
+        your full subtitles (narration is the source of truth - no image-count
+        targets) and returns shotlist.json plus per-image prompts, and a batch
+        sheet for reference. Note: Renderly does generation + upscale per image,
+        so N images = ~2N operations in its history.
+        {% if cue_count %} This production has <b>{{ cue_count }}</b> subtitle cues.{% endif %}
+        {% if shotlist_count %} Current shotlist: <b>{{ shotlist_count }}</b> images. <a href="/studio/{{ prod['id'] }}/storyboard" target="_blank">Open the storyboard</a>{% endif %}
+        <br>Planning brief: <b>{{ brief_profile.label }}</b>{% if brief_profile.max_hold %} (holds {% if brief_profile.min_hold %}{{ '%g' % brief_profile.min_hold }}-{% else %}up to {% endif %}{{ '%g' % brief_profile.max_hold }}s){% endif %}{% if brief_presentation %}, with a presentation note{% endif %}
+        (set per channel on <a href="/my-channels">My Channels</a>).
+      </div>
+      {% macro stop_run(job, prod) %}
+      {% if job.running and 'web chat' in (job.kind or '') %}
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/webchat-stop" style="margin:6px 0 0">
+        {% if 'shotlist' in (job.kind or '') %}
+        <button type="submit" class="ghost" title="Finish the current round, save the best result so far, and stop. There is no round limit: otherwise it runs until the judge passes the work.">&#9632; Stop web-chat run</button>
+        <span class="muted" style="font-size:12px">Runs until the judge passes it; stop it here.</span>
+        {% else %}
+        <button type="submit" class="ghost" title="Stop after the chat reply that is being waited for. Nothing is saved over your current shotlist.">&#9632; Stop web-chat run</button>
+        <span class="muted" style="font-size:12px">Running: {{ job.kind }}. Stops after the current chat reply; your saved shotlist is not changed.</span>
+        {% endif %}
+      </form>
+      {% endif %}
+      {% endmacro %}
+      <style>details.substep > summary::before{content:"\25B8"; color:var(--muted)} details.substep[open] > summary::before{content:"\25BE"} details.substep > summary::-webkit-details-marker{display:none}</style>
+      <details class="substep" data-key="storyboard" {{ 'open' if simple_mode else '' }} style="border:1px solid var(--border); background:var(--panel2); border-radius:8px; padding:12px 14px; margin:12px 0">
+        <summary style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px; cursor:pointer">
+          <b>Storyboard &middot; decide what each shot shows first</b>
+          <span class="muted" style="font-size:11px; border:1px solid var(--border); border-radius:10px; padding:1px 8px">optional</span>
+          {% if storyboard_state %}
+            {% if storyboard_state.approved %}<span style="font-size:11px; color:var(--green); border:1px solid var(--green); border-radius:10px; padding:1px 8px">{{ storyboard_state.rows }} rows approved</span>
+            {% else %}<span style="font-size:11px; color:var(--yellow, #b54708); border:1px solid var(--border); border-radius:10px; padding:1px 8px">{{ storyboard_state.rows }} rows &middot; not approved{% if storyboard_state.faults %} &middot; {{ storyboard_state.faults }} fault(s){% endif %}</span>{% endif %}
+            {% if storyboard_state.stale %}<span style="font-size:11px; color:var(--red); border:1px solid var(--red); border-radius:10px; padding:1px 8px">{{ storyboard_state.stale }} shot(s) changed after their prompt</span>{% endif %}
+          {% else %}<span class="muted" style="font-size:11px; border:1px solid var(--border); border-radius:10px; padding:1px 8px">none yet &middot; the shotlist is planned the old way</span>{% endif %}
+        </summary>
+        <div class="muted" style="font-size:12px; margin-bottom:8px">
+          1) A chat reads the subtitles and writes one row per shot: who, where, whether it really happens, and one action. No prompts yet.
+          2) You read and edit the rows, then approve them. 3) Only then are the image prompts written, from the approved rows, and shotlist.json is saved. Skip this box to plan exactly as before.
+        </div>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/webchat/storyboard" style="gap:8px; align-items:center; flex-wrap:wrap"
+              onsubmit="return wrConfirmSubmit(this, 'Write the storyboard rows in a web chat? A browser window opens. shotlist.json is not changed.')">
+          <label>Writer <select name="writer"><option value="deepseek_writer">DeepSeek</option><option value="zai">z.ai</option><option value="chatgpt">ChatGPT</option></select></label>
+          <label title="Continue in the chats the script stage used"><input type="checkbox" name="same_chats"> Same chats as the script</label>
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>{{ 'Write the storyboard again' if storyboard_state else 'Write the storyboard in web chat' }}</button>
+          {% if storyboard_state %}<a class="btn secondary" style="font-size:12px" href="/studio/{{ prod['id'] }}/storyboard/edit" target="_blank">Review and edit the storyboard</a>{% endif %}
+        </form>
+        <div class="extbox" style="margin-top:8px">
+          <div class="actions">
+            <button type="button" class="secondary" onclick="wrExt(this,'storyboard')" title="The exact prompt the app sends to the web chat, with this channel's min/max hold, style, bible and narration. Nothing is run.">Copy storyboard prompt for an external LLM</button>
+            <span class="extmsg muted" style="font-size:12px"></span>
+          </div>
+          <div class="extfiles" style="display:none"></div>
+          <textarea class="extout" readonly style="min-height:120px; margin-top:6px" placeholder="The storyboard prompt appears here - use Copy."></textarea>
+        </div>
+        <form method="post" action="/studio/{{ prod['id'] }}/storyboard/import" style="margin-top:8px"
+              onsubmit="return wrConfirmSubmit(this, 'Import these rows as the storyboard? It is saved as NOT approved{% if storyboard_state %}; the current storyboard is kept as storyboard_before.json{% endif %}. shotlist.json is not changed.')">
+          <label style="display:block; font-size:12px" class="muted">Paste the external LLM's reply here (the JSON with "rows"; several replies, e.g. after "continue", can be pasted one after another)</label>
+          <textarea name="reply" style="min-height:90px; width:100%" placeholder='{"rows": [...]}'></textarea>
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Import rows as the storyboard</button>
+        </form>
+        {% if storyboard_state and storyboard_state.approved %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/webchat/storyboard-prompts" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px"
+              onsubmit="return wrConfirmSubmit(this, 'Write the image prompts from the approved storyboard? This replaces shotlist.json when the checks pass (the old one is kept as shotlist_before_storyboard.json).')">
+          <label>Writer <select name="writer"><option value="deepseek_writer">DeepSeek</option><option value="zai">z.ai</option><option value="chatgpt">ChatGPT</option></select></label>
+          <label title="Continue in the same chat as the storyboard"><input type="checkbox" name="same_chats" checked> Same chats</label>
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Write prompts from the approved storyboard</button>
+        </form>
+        {% endif %}
+        {{ stop_run(job, prod) }}
+      </details>
+      {% if not simple_mode %}
+      <details class="substep" data-key="elements" style="border:1px solid var(--border); background:var(--panel2); border-radius:8px; padding:12px 14px; margin:12px 0">
+        <summary style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px; cursor:pointer">
+          <b>Step 1 &middot; Elements</b>
+          <span class="muted" style="font-size:11px; border:1px solid var(--border); border-radius:10px; padding:1px 8px">optional</span>
+          {% if elements_text %}<span style="font-size:11px; color:var(--green); border:1px solid var(--green); border-radius:10px; padding:1px 8px">{{ elements_count }} elements ready &middot; the planner will use them</span>
+          {% else %}<span class="muted" style="font-size:11px; border:1px solid var(--border); border-radius:10px; padding:1px 8px">none yet &middot; the planner works the old way</span>{% endif %}
+        </summary>
+        <div class="muted" style="font-size:12px; margin-bottom:8px">
+          A chat reads the script and lists the recurring characters, places and objects, each with one fixed look, so every image describes them the same way. Skip this step to plan exactly as before.
+        </div>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/webchat/elements" style="gap:8px; align-items:center; flex-wrap:wrap"
+              onsubmit="return wrConfirmSubmit(this, 'List the recurring characters, places and objects of the script in a web chat? A browser window opens.')">
+          <div style="flex-basis:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+            <label>Writer <select name="writer"><option value="deepseek_writer">DeepSeek</option><option value="zai">z.ai</option><option value="chatgpt">ChatGPT</option></select></label>
+          </div>
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>{{ 'List elements again' if elements_text else 'List elements in web chat' }}</button>
+        </form>
+        {{ stop_run(job, prod) }}
+      </details>
+      <details class="substep" data-key="beats" style="border:1px solid var(--border); background:var(--panel2); border-radius:8px; padding:12px 14px; margin:12px 0">
+        <summary style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px; cursor:pointer">
+          <b>Step 2 &middot; Plan from the script (beats)</b>
+          <span class="muted" style="font-size:11px; border:1px solid var(--border); border-radius:10px; padding:1px 8px">new way</span>
+        </summary>
+        {% for warning in source_warnings %}
+        <p role="alert" class="muted">{{ warning }}</p>
+        {% endfor %}
+        <div class="muted" style="font-size:12px; margin-bottom:8px">
+          The writer reads the narration (no cue numbers) and returns beats: one image each, with the first words of the narration where it begins. The app finds those words in the subtitles, checks the plan, and saves shotlist.json when it passes (the old one is kept as shotlist_before_beats.json). Enable the optional quality review for a second look at visual detail after the code checks pass. Uses elements.md when it exists.
+        </div>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/webchat/beats" style="gap:8px; align-items:center; flex-wrap:wrap"
+              onsubmit="return wrConfirmSubmit(this, 'Plan the shots from the script (beats) in a web chat? This replaces shotlist.json when it passes. A browser window opens.')">
+          <div style="flex-basis:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+            <label>Writer <select name="writer"><option value="deepseek_writer">DeepSeek</option><option value="zai">z.ai</option><option value="chatgpt">ChatGPT</option></select></label>
+          </div>
+          <label style="flex-basis:100%" title="A second chat reviews the plan (specific images, fit to the narration) after the code checks pass, and its feedback goes back to the writer. Untick to accept a plan that only passes the code checks."><input type="checkbox" name="quality_judge" checked> Judge visual quality after code checks</label>
+          <label style="flex-basis:100%" title="Continue in the chats the script stage used (the writer chat, and the judge chat when it is the same site), so they already know the story. A chat that cannot be reopened is replaced by a new one."><input type="checkbox" name="same_chats"> Same chats as the script</label>
+          <div style="flex-basis:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+            <label>Judge <select name="judge"><option value="deepseek_judge">DeepSeek judge account</option><option value="zai">z.ai</option><option value="chatgpt">ChatGPT</option></select></label>
+          </div>
+          {% if storyboard_state %}<label style="flex-basis:100%" title="This production has a storyboard. By default this button writes the shotlist from the approved storyboard (and asks you to approve it first). Tick to run the old way and ignore it."><input type="checkbox" name="ignore_storyboard"> Ignore the storyboard ({{ 'approved' if storyboard_state.approved else 'not approved' }})</label>{% endif %}
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Plan beats in web chat</button>
+        </form>
+        {{ stop_run(job, prod) }}
+      </details>
+      <script>
+        (function () {
+          // remember which planning boxes were opened (this browser, all productions)
+          document.querySelectorAll('details.substep[data-key]').forEach(function (d) {
+            var k = 'wr_substep_' + d.dataset.key;
+            try { if (localStorage.getItem(k) === '1') d.open = true; } catch (e) {}
+            d.addEventListener('toggle', function () {
+              try { localStorage.setItem(k, d.open ? '1' : '0'); } catch (e) {}
+            });
+          });
+        })();
+      </script>
+      {% endif %}
+      <div style="font-weight:600; margin:14px 0 4px">{% if not simple_mode %}Or the old way &middot; {% endif %}Shotlist with a judge</div>
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/webchat/shots" style="margin-top:8px; gap:8px; align-items:center; flex-wrap:wrap"
+            onsubmit="return wrConfirmSubmit(this, 'Run the shotlist in web chats? A browser window opens and the chats are driven for you.')">
+        <span class="muted" style="font-size:12px">No API - drive chat sites:</span>
+        <div style="flex-basis:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+          <label>Writer <select name="writer"><option value="zai">z.ai</option><option value="deepseek">DeepSeek</option></select></label>
+          <label>Model <select name="zai_model" title="z.ai model for this run"><option value="flash">GLM-5.3-Flash</option><option value="5.3">GLM-5.3</option><option value="5.2">GLM-5.2</option></select></label>
+          <label>Deep Think <select name="zai_thinking" title="z.ai's Deep Think level for this run. Low is fastest; Max can think for many minutes (and once spent a whole turn thinking)"><option value="Low">Low</option><option value="High">High</option><option value="Max">Max</option></select></label>
+        </div>
+        <div style="flex-basis:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+          <label>Judge <select name="judge"><option value="deepseek">DeepSeek</option><option value="zai">z.ai</option></select></label>
+          <label>DeepThink <select name="deepseek_deepthink" title="DeepSeek's DeepThink switch for this run"><option value="on">On</option><option value="off">Off</option></select></label>
+        </div>
+        <label title="Continue in the same z.ai / DeepSeek chats the script stage used, so both already know the script - as when you do it by hand. A chat that cannot be reopened is replaced by a new one."><input type="checkbox" name="same_chats" checked> Same chats as the script</label>
+        <label title="Skip the writer's first answer: read the plan from the replies a previous run saved (webchat_debug), go straight to the judge, and keep using the writer chat that is still open."><input type="checkbox" name="resume_plan"> Reuse the saved plan</label>
+        {% if storyboard_state %}<label style="flex-basis:100%" title="This production has a storyboard. By default this button writes the shotlist from the approved storyboard (and asks you to approve it first). Tick to run the old way and ignore it."><input type="checkbox" name="ignore_storyboard"> Ignore the storyboard ({{ 'approved' if storyboard_state.approved else 'not approved' }})</label>{% endif %}
+        <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}
+                title="Uses the external-LLM writer and judge prompts; the judge's feedback goes back to the writer. First time: python -m whisperradar.webchat login zai / deepseek">Run shotlist in web chat</button>
+      </form>
+      {{ stop_run(job, prod) }}
+      <details class="extbox" style="margin:14px 0">
+        <summary style="cursor:pointer; font-weight:600">Use an external LLM (ChatGPT / Claude) for the shotlist</summary>
+        <div class="muted" style="font-size:12px; margin:8px 0">
+          The planner prompt carries this channel's planning brief (motion profile, hold range, presentation), the narration, the visual style, the bible and the reference rules. Paste the JSON it returns into the shotlist box above and save. The judge prompt carries the channel's hard rules and audits the shotlist in the box above (with the box empty, it asks the LLM for a shotlist.json you attach yourself); the app's own code checks on it are shown here too.
+        </div>
+        <div class="inline" style="gap:8px; align-items:flex-end; margin-bottom:8px">
+          <label>Prompt as <select data-f="mode" title="Auto puts everything in the prompt, and switches to attached files when the prompt is over ~30,000 characters">
+            <option value="auto">Auto</option><option value="inline">Everything in the prompt</option><option value="files">Attach files</option></select></label>
+        </div>
+        <div class="actions">
+          <button type="button" class="secondary" onclick="wrExt(this,'shot_planner')">Planner prompt</button>
+          <button type="button" class="secondary" onclick="wrExt(this,'shot_judge')">Judge prompt</button>
+          <span class="extmsg muted" style="font-size:12px"></span>
+        </div>
+        <div class="extfiles" style="display:none; margin-top:8px"></div>
+        <textarea class="extout" readonly style="min-height:200px; margin-top:6px" placeholder="The prompt appears here - use Copy."></textarea>
+        <pre class="extfaults warn" style="display:none; white-space:pre-wrap; font-size:12px; margin-top:6px"></pre>
+      </details>
+      {% if not simple_mode %}
+      <details class="extbox" style="margin:14px 0">
+        <summary style="cursor:pointer; font-weight:600">Use an API LLM for the shotlist</summary>
+        <div style="margin-top:8px">
+      <div class="actions">
+        {% if providers %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/shotlist/generate">
+          {{ provider_select('shots') }}
+          <button type="submit" class="secondary" {{ 'disabled' if job.running or not (llm_ready and srt) else '' }}
+                  title="{{ 'Plan shots from the subtitles with ' + (stage_labels.get('shots') or llm_label) if llm_ready and srt and not job.running else ('A job is already running' if job.running else 'Needs subtitles done and a configured LLM') }}">
+            {{ 'Working...' if job.running else 'Plan shotlist with ' + (stage_labels.get('shots') or llm_label) }}
+          </button>
+        </form>
+        {% else %}
+        <span class="muted">No LLM providers configured (Settings > LLM providers) - write the shotlist by hand below.</span>
+        {% endif %}
+      </div>
+        </div>
+      </details>
+      {% endif %}
+      <form method="post" action="/studio/{{ prod['id'] }}/shotlist/save">
+        <textarea name="shotlist" style="min-height:200px" placeholder="shotlist.json - plan it with the LLM or write it by hand">{{ shotlist_text }}</textarea>
+        <div class="muted" data-counter-for="shotlist" style="font-size:12px;margin-top:4px"></div>
+        <script>(function(){var t=document.currentScript.parentNode.querySelector('textarea[name="shotlist"]'),o=document.querySelector('[data-counter-for="shotlist"]');if(!t||!o)return;function u(){var v=t.value||'',w=(v.trim().match(/\S+/g)||[]).length;o.textContent=w.toLocaleString()+' words · '+v.length.toLocaleString()+' characters';}t.addEventListener('input',u);u();})();</script>
+        <div id="shotcount" class="muted" style="font-size:12px; margin-top:3px"></div>
+        <div class="actions">
+          <button type="submit" {{ 'disabled' if job.running else '' }}>Save shotlist</button>
+          {% if batch_sheet %}
+          <a class="btn secondary" style="font-size:12px" href="/studio/file/{{ prod['id'] }}/batch_sheet.txt" target="_blank">View batch sheet</a>
+          {% endif %}
+          {% if shotlist_text %}
+          <a class="btn secondary" style="font-size:12px" href="/studio/{{ prod['id'] }}/storyboard" target="_blank" title="Read-only table: narration, who, action, prompt length, image">Storyboard</a>
+          <a class="btn secondary" style="font-size:12px" href="/studio/{{ prod['id'] }}/storyboard?export=1" title="Download the storyboard as one HTML file">Export storyboard</a>
+          {% endif %}
+        </div>
+      </form>
+      {% if not simple_mode %}
+      <h2>Visual style (how the images look)</h2>
+      <div class="muted" style="font-size:12px; margin-bottom:6px">
+        The art direction passed to the shotlist planner and applied to every image. It is not the writing style (how the script sounds).
+        {% if style_src == 'production' %}<b>Production override</b> - this production's own style.md is in force.{% elif style_src == 'channel' %}Taken live from the channel - edit it on <a href="/my-channels">My Channels</a> &gt; Style, bible &amp; references.{% else %}None set - the planner is asked to write a concise one itself; set one on the channel.{% endif %}
+      </div>
+      {% if visual_style_text %}<pre class="copyable" id="vstyletext" style="margin:0 0 4px; font-size:12px; white-space:pre-wrap; max-height:220px; overflow-y:auto">{{ visual_style_text }}</pre>
+      <div id="vstylecount" class="muted" style="font-size:12px; margin-bottom:12px"></div>{% endif %}
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/visual-density" style="margin:0 0 12px; gap:6px; align-items:center">
+        <label style="font-size:13px">Frame density
+          <select name="visual_density" onchange="this.form.submit()" title="How crowded the images may be. The planner is told the limit and the shotlist review marks prompts that go past it as too busy. Inherit uses the channel's choice.">
+            <option value="">inherit (now: {{ dict(densities).get(density_eff) }})</option>
+            {% for k, label in densities %}
+            <option value="{{ k }}" {{ 'selected' if prod['visual_density'] == k else '' }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </form>
+      <h2>Character / reference bible (optional)</h2>
+      <div class="muted" style="font-size:12px; margin-bottom:6px">Recurring characters, environments, wardrobe, objects - kept consistent across all generated images. Passed to the shotlist planner as its reference bible.</div>
+      <div class="muted" style="font-size:12px; margin-bottom:6px">
+        {% if bible_src == 'production' %}<b>Production override ✓</b> — this
+          production's own bible is used, not the channel's.
+          <form method="post" action="/studio/{{ prod['id'] }}/style-bible/use-channel" style="display:inline"><input type="hidden" name="which" value="bible"><button type="submit" class="secondary" style="padding:2px 8px;font-size:12px">use channel instead</button></form>
+        {% elif bible_src == 'channel' %}Using the <b>channel</b> bible — editing here overrides it for this production only.
+        {% else %}No bible yet — set one on the channel or here.
+        {% endif %}
+      </div>
+      <form method="post" action="/studio/{{ prod['id'] }}/bible/save">
+        <textarea name="bible" style="min-height:90px" placeholder="e.g. MAYA - woman in her 30s, shoulder-length black hair, olive skin, mustard scarf... The forest god appears as a white stag with antlers of branches.">{{ bible_text }}</textarea>
+        <div class="actions">
+          <button type="submit" {{ 'disabled' if job.running else '' }}>Save bible</button>
+        </div>
+      </form>
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/bible/save" enctype="multipart/form-data" style="margin-top:8px">
+        <input type="file" name="bible_file" accept=".txt,.md">
+        <button type="submit" class="secondary">Upload bible file</button>
+      </form>
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/seed" style="margin-top:8px">
+        <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}
+                title="Copy bible.md + refs\ from this production's channel (or the per-genre seed folder in Settings)">Seed bible + refs from channel</button>
+        <span class="muted" style="font-size:12px">Existing files are kept.</span>
+      </form>
+      <h2>Image prompts</h2>
+      <div class="muted" style="font-size:12px; margin-bottom:8px">One prompt per line, in shot order - used by the Renderly / imagegen hook. Extract them straight from the shotlist (no LLM call), or edit by hand.</div>
+      <div class="actions">
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/prompts/extract">
+          <button type="submit" class="secondary" {{ 'disabled' if job.running or not shotlist_count else '' }}
+                  title="{{ 'Write prompts.txt from the shotlist' if shotlist_count and not job.running else 'Needs a shotlist first' }}">
+            Extract prompts from shotlist
+          </button>
+        </form>
+      </div>
+      <form method="post" action="/studio/{{ prod['id'] }}/prompts/save">
+        <textarea name="prompts" style="min-height:160px" placeholder="One image prompt per line...">{{ prompts_text }}</textarea>
+        <div class="actions">
+          <button type="submit" {{ 'disabled' if job.running else '' }}>Save prompts</button>
+        </div>
+      </form>
+      {% endif %}
+    {% elif stage == "refs" %}
+      <div class="muted" style="font-size:12px; margin-bottom:8px">
+        Reference images the shotlist attaches, generated <b>before</b> the
+        image batch so every shot can attach them by name (no uploads during
+        the batch, no duplicate Flow project assets). A ref you supplied is used
+        as-is; a ref with no file is generated from its own prompt and saved to
+        this production's <span class="mono">refs\</span> folder.
+        {% if not generate_references %}
+        <b>Reference generation is off for this channel</b> - the stage is
+        skipped and missing refs are simply not attached.
+        {% endif %}
+      </div>
+      {% if refs %}
+      <table>
+        <tr><th>Ref</th><th>State</th><th>Prompt (used when generating)</th></tr>
+        {% for name, r in refs.items() %}
+        <tr>
+          <td class="mono">{{ name }}</td>
+          <td>
+            {% if r.provided %}<span class="badge on">supplied</span>
+            {% elif r.disk %}<span class="badge on">image on disk</span>
+            {% elif r.prompt %}<span class="badge warn">will be generated</span>
+            {% else %}<span class="badge off">no file, no prompt</span>{% endif %}
+              {% if r.disk %}
+              <form class="row" method="post" action="/studio/{{ prod['id'] }}/refs/delete" style="display:inline; margin-left:6px"
+                    onsubmit="return wrConfirmSubmit(this, 'Remove the image for {{ name }}? It will be generated from its prompt instead (if it has one).')">
+                <input type="hidden" name="name" value="{{ r.disk.stem }}">
+                <button type="submit" class="ghost" style="padding:1px 8px; font-size:12px" title="Delete the supplied image so this reference is generated from its prompt">Remove image</button>
+              </form>
+              {% endif %}
+          </td>
+          <td class="muted" style="font-size:12px">
+            {{ (r.prompt or '-')[:140] }}{% if r.prompt and r.prompt|length > 140 %}...{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </table>
+      <div class="actions" style="margin-top:10px">
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/refs/run"
+              onsubmit="return wrConfirmSubmit(this, 'Run the refs stage now? Supplied refs are left alone; refs with no file are generated from their prompts. It stops there - image generation is started separately.')">
+          <button type="submit" class="green" {{ 'disabled' if job.running else '' }}>
+            Run refs stage
+          </button>
+        </form>
+      </div>
+      {% else %}
+      <div class="muted">This shotlist declares no references - nothing to do here; continue to the images stage.</div>
+      {% endif %}
+
+    {% elif stage == "images" %}
+      {% if images %}
+      <script>
+      // click a thumbnail's file name to copy it (the clipboard API needs https or
+      // localhost - on the phone/Tailscale address it falls back to select + copy)
+      function wrCopyName(el) {
+        const text = el.textContent.trim();
+        const select = () => {
+          const r = document.createRange(); r.selectNodeContents(el);
+          const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+        };
+        const done = () => {
+          const old = el.textContent; el.textContent = 'copied';
+          setTimeout(() => { el.textContent = old; }, 700);
+        };
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(text).then(done, () => { select(); });
+        } else {
+          select();
+          try { if (document.execCommand('copy')) done(); } catch (e) { /* selected: Ctrl+C */ }
+        }
+      }
+      </script>
+
+      <div class="thumbgrid" style="margin:10px 0">
+        {% for name in images %}
+        <div class="thumb" title="{{ name.rsplit('.', 1)[0] }}">
+          <img src="/studio/file/{{ prod['id'] }}/images/{{ name }}" alt="{{ name }}">
+          <span class="cap" title="Click to copy the name" onclick="wrCopyName(this)">{{ name.rsplit('.', 1)[0] }}</span>
+          <form method="post" action="/studio/{{ prod['id'] }}/images/delete">
+            <input type="hidden" name="name" value="{{ name }}">
+            <button type="submit" class="ghost">x</button>
+          </form>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="muted" style="margin-bottom:8px">No images yet. Render the shotlist through Renderly or upload your own (plan the shots at the shotlist stage first).</div>
+      {% endif %}
+      <div class="muted" style="font-size:12px; margin-bottom:8px">
+        Render the missing shotlist images with the <b>Renderly</b> engine
+        (every shot except PL/PR through FlowBatch first, then the PL/PR wide
+        shots through its API / Gemini last) or with <b>FlowBatch</b> alone (every shot on Google Flow,
+        in its own signed-in profile, upscaled on the way out). Your choice is
+        remembered per production. Existing images are
+        kept, only gaps are rendered. Upload your own images anytime.
+      </div>
+      <div class="actions" style="margin-top:10px">
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/images/render"
+              onsubmit="return confirmRender(this)">
+          <select name="engine" id="engine" title="Image engine">
+            <option value="renderly" {{ 'selected' if default_engine != 'flowbatch' else '' }}>Renderly (FlowBatch, then API for PL/PR)</option>
+            <option value="flowbatch" {{ 'selected' if default_engine == 'flowbatch' else '' }} {{ 'disabled' if not flowbatch_ready else '' }}>FlowBatch{{ '' if flowbatch_ready else ' - not installed' }}</option>
+          </select>
+          <input type="hidden" name="render_mode" value="api">
+          <span id="figwrap">
+            <input type="text" name="flow_project_url" value="{{ flow_project_url_default }}"
+                   placeholder="Google Flow project URL (optional)" style="width:300px"
+                   title="The Flow project FlowBatch should open. Empty = this channel's URL, else the global studio.flowbatch_project_url.">
+          </span>
+          <button type="submit" class="green" {{ 'disabled' if job.running or not shotlist_count or (not renderly_ready and not flowbatch_ready) else '' }}
+                  title="{{ 'Render the missing shotlist images' if shotlist_count and not job.running and (renderly_ready or flowbatch_ready) else ('A job is already running' if job.running else ('Needs a shotlist first (shotlist stage)' if not shotlist_count else 'No image source reachable - start the Renderly API or install FlowBatch (engines\\flowbatch)')) }}">
+            {{ 'Working...' if job.running else 'Render images' }}
+          </button>
+        </form>
+        {% if job.running and (job.kind.startswith('image') or job.kind.startswith('gallery') or job.kind.startswith('local upscale') or job.kind == 'auto-run') %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/images/stop"
+              onsubmit="return wrConfirmSubmit(this, 'Kill image generation? This ends the running process now (FlowBatch and its Chrome, or the Renderly API run) and does NOT retry. The image being generated is lost. Images already rendered are kept; Render images later only fills the gaps.')">
+          <button type="submit" class="secondary" style="background:var(--red); color:#fff"
+                  title="Kill the running image process now - no retry (rendered images are kept)">&#9632; Kill image generation</button>
+        </form>
+        {% endif %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/images/recover"
+              onsubmit="return wrConfirmSubmit(this, 'Pull the images the last Flow batch ALREADY generated in the project gallery into the images folder?\nOnly files still missing are adopted - nothing new is generated and nothing is uploaded.')">
+          <button type="submit" class="secondary" {{ 'disabled' if job.running or not shotlist_count else '' }}
+                  title="{{ 'Adopt a stopped batch&#39;s already-generated images from the Flow project gallery (uses the production&#39;s default engine; never generates)' if shotlist_count and not job.running else ('A job is already running' if job.running else 'Needs a shotlist first (shotlist stage)') }}">
+            {{ 'Working...' if job.running else 'Recover from Flow gallery' }}
+          </button>
+        </form>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/images/upscale"
+              onsubmit="return wrConfirmSubmit(this, 'Upscale the images already in the images folder with the LOCAL upscaler, in place?\nNothing is downloaded or re-rendered. Files already at the tier are skipped, so this is safe to re-run.')">
+          <button type="submit" class="ghost" {{ 'disabled' if job.running or not images or local_upscale_tier == 'off' else '' }}
+                  title="{{ 'Upscale the rendered stills locally with Real-ESRGAN, in place to ' ~ local_upscale_tier ~ ' (no Flow, no re-render; safe to re-run)' if images and not job.running and local_upscale_tier != 'off' else ('A job is already running' if job.running else ('No images rendered yet' if not images else 'No upscale level set - pick one next to Render resolution: Flow native (My Channels or Settings)')) }}">
+            {{ 'Working...' if job.running else 'Upscale images (local)' }}
+          </button>
+        </form>
+      </div>
+      {% if native_download %}
+      <div class="muted" style="font-size:12px; margin-top:8px">
+        Flow native: stills are downloaded at Flow's own size (1376x768){% if local_upscale_tier != 'off' %}, then ONE local Real-ESRGAN pass upscales them to <b>{{ local_upscale_tier }}</b> (no Renderly backend){% else %} and left as they are - pick an upscale level next to Render resolution on <a href="/my-channels">My Channels</a> or in <a href="/settings">Settings</a> to upscale them locally{% endif %}.
+      </div>
+      {% endif %}
+      <div id="enginenote" class="muted" style="display:none; font-size:12px; margin-top:8px; border-left:2px solid var(--accent); padding-left:8px"></div>
+      <div id="flowpanel" style="margin-top:10px; border:1px solid var(--border); border-radius:8px; padding:12px">
+        <div style="font-weight:600; margin-bottom:6px">Render options</div>
+        <div class="row" style="margin-bottom:6px">
+          <label style="min-width:130px; font-size:12px" class="muted">Upscale (0 = off)</label>
+          <input type="number" name="flow_upscale" min="0" max="4" value="{{ flow_upscale_default }}" style="width:80px">
+        </div>
+        <div style="font-weight:600; margin:10px 0 6px">Reference images <span class="muted" style="font-weight:400">(the production's ref library - per-image refs in the shotlist resolve against it; Flow allows up to 3 per generation)</span></div>
+        {% if flow_refs %}
+        <div class="actions" style="margin-bottom:6px; flex-wrap:wrap">
+          {% for name in flow_refs %}
+          <form class="row" method="post" action="/studio/{{ prod['id'] }}/refs/delete"
+                onsubmit="return wrConfirmSubmit(this, 'Remove reference {{ name }}?')">
+            <input type="hidden" name="name" value="{{ name.rsplit('.', 1)[0] }}">
+            <button type="submit" class="ghost" title="Remove this reference">{{ name }} x</button>
+          </form>
+          {% endfor %}
+        </div>
+        {% else %}
+        <div class="muted" style="font-size:12px; margin-bottom:6px">No reference images for this production yet - generations are pure text-to-image.</div>
+        {% endif %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/refs/upload" enctype="multipart/form-data">
+          <input type="file" name="ref_files" accept=".png,.jpg,.jpeg,.webp" multiple required>
+          <button type="submit" class="secondary">Add reference images</button>
+        </form>
+        <div class="muted" style="font-size:12px; margin-top:8px">With the Renderly engine, WhisperRadar starts the Renderly API (engines\\renderly-api) when it is not running, so PL/PR shots, imports and upscaling work.</div>
+      </div>
+      <script>
+        var ENGINE_NOTE = {
+          renderly: 'FlowBatch renders every shot except PL/PR on Google Flow first; the Renderly API (paid Gemini credits) then renders the PL/PR wide shots last. PL/PR the API cannot do are finished by FlowBatch as 16:9.',
+          flowbatch: 'FlowBatch drives Google Flow in its own signed-in Chrome profile and upscales the results itself. It waits out Flow rate limits, so a batch can take a long time.'
+        };
+        function currentEngine() {
+          var e = document.getElementById('engine');
+          return e ? e.value : 'renderly';
+        }
+        function syncEngine() {
+          var note = document.getElementById('enginenote');
+          if (note) {
+            note.textContent = ENGINE_NOTE[currentEngine()] || '';
+            note.style.display = note.textContent ? '' : 'none';
+          }
+        }
+        function confirmRender(form) {
+          if (form.dataset.wrConfirmed === '1') {
+            delete form.dataset.wrConfirmed;
+            return true;
+          }
+          var engine = currentEngine();
+          var what = engine === 'flowbatch'
+            ? 'FlowBatch will open Chrome, drive Google Flow with your account and upscale the results.\nKeep the machine running until the batch finishes.'
+            : 'FlowBatch opens Chrome and drives Google Flow for every shot except PL/PR first; the PL/PR shots then go through the Renderly API and consume your Gemini credits.\nKeep the machine running until the batch finishes.';
+          wrConfirm('Render the missing shotlist images now?\n\n' + what).then(function (ok) {
+            if (!ok) return;
+            form.dataset.wrConfirmed = '1';
+            if (form.requestSubmit) form.requestSubmit(); else form.submit();
+          });
+          return false;
+        }
+        (function () {
+          var engine = document.getElementById('engine');
+          if (engine) engine.addEventListener('change', syncEngine);
+          syncEngine();
+        })();
+      </script>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/images/generate"
+              onsubmit="return wrConfirmSubmit(this, 'Run the configured imagegen command now? It reads prompts.txt and fills the images folder.')">
+          <button type="submit" class="green" {{ 'disabled' if job.running or not hooks.imagegen else '' }}
+                  title="{{ 'Run studio.imagegen_command (uses prompts.txt)' if hooks.imagegen and not job.running else ('A job is already running' if job.running else 'Set studio.imagegen_command in config.yaml') }}">
+            {{ 'Working...' if job.running else 'Generate images (hook)' }}
+          </button>
+        </form>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/images/upload" enctype="multipart/form-data">
+          <input type="file" name="image_files" accept="image/*" multiple required>
+          <button type="submit" class="secondary">Upload images</button>
+        </form>
+      </div>
+
+    {% elif stage == "motion" %}
+      <div class="muted" style="margin-bottom:8px">
+        The animated opening: each still in the first part of the video becomes
+        an AI image-to-video clip (Flow, {{ motion_info.model or 'Veo 3.1 - Lite' }}, about 8 s each) from its
+        <span class="mono">ai_motion</span> line. Clips are saved in
+        <span class="mono">clips\</span>; ones already made are kept, so you can run this again
+        after a pause or when credits refresh. The renderer plays a clip in its shot
+        and uses the plain still everywhere else.
+        {% if not motion_info.enabled %}
+        <b>The animated opening is off for this channel</b> - this stage is skipped
+        (My Channels &rarr; Production defaults &rarr; animated opening).
+        {% endif %}
+      </div>
+      {% if motion_info.clips %}
+      <table>
+        <tr><th>Shot</th><th>State</th><th>Planned motion</th></tr>
+        {% for c in motion_info.clips %}
+        <tr>
+          <td class="mono">{{ c.asset }}</td>
+          <td>{% if c.done %}<span class="badge on">clip made</span>
+              {% elif not c.image %}<span class="badge off">image missing</span>
+              {% else %}<span class="badge warn">to generate</span>{% endif %}</td>
+          <td class="muted" style="font-size:12px">{{ c.prompt[:160] }}</td>
+        </tr>
+        {% endfor %}
+      </table>
+      <div class="actions" style="margin-top:10px">
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/motion/run"
+              onsubmit="return wrConfirmSubmit(this, 'Generate the missing opening clips now? This uses Flow credits (about 10 per Veo 3.1 Lite clip). Clips already made are kept.')">
+          <button type="submit" class="green" {{ 'disabled' if job.running else '' }}>
+            Generate motion clips
+          </button>
+        </form>
+      </div>
+      {% elif motion_info.enabled %}
+      <div class="muted">No shot in the opening has an <span class="mono">ai_motion</span> line - nothing to animate; continue to merge.</div>
+      {% else %}
+      <div class="muted">Nothing to do here - continue to merge.</div>
+      {% endif %}
+
+    {% elif stage == "merge" %}
+      {% if review_video %}
+      <div class="artifact"><video controls src="{{ review_video_url }}"></video>
+        {% include "_playback_speed.html" %}</div>
+      {% elif not nle_projects %}
+      <div class="muted" style="margin-bottom:8px">No video yet. Render the final video, export the {{ render_target_label }} project with ImgToVideo, or upload a final video.</div>
+      {% endif %}
+      {% if nle_projects %}
+      <div class="muted" style="margin:8px 0">
+        NLE export:
+        {% for n in nle_projects %}
+          {% if n.url %}<a href="{{ n.url }}">{{ n.label }} project</a>
+          {%- elif n.zip_url %}<a href="{{ n.zip_url }}">{{ n.label }} draft (.zip)</a>
+          {%- else %}<span class="mono">{{ n.rel }}</span>{% endif %}
+          {%- if not loop.last %} &middot; {% endif %}
+        {% endfor %}
+      </div>
+      {% if render_target == "capcut" %}
+      <div class="help" style="margin-bottom:8px">Unzip the draft into CapCut's draft root
+        (<span class="mono">%LOCALAPPDATA%\CapCut\User Data\Projects\com.lveditor.draft</span>) with CapCut closed, then open it in CapCut.</div>
+      {% endif %}
+      {% endif %}
+      {% if explainer_mode %}
+      <div class="help" style="margin-bottom:8px">Explainer video: the scenes are built from
+        <span class="mono">plan.json</span> + the subtitles, drawn one by one (scenes already
+        drawn are reused), joined and mixed with the narration into the finished video.
+        <a href="/explainer?pid={{ prod['id'] }}">Validate / storyboard</a>{% if scene_plan_exists %} &middot; <a href="/explainer/{{ prod['id'] }}/plan">Edit the scene plan</a>{% endif %}</div>
+      <div class="actions">
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/video/render"
+              onsubmit="return wrConfirmSubmit(this, 'Render the explainer video now? Every scene is drawn frame by frame; a long video takes a while. Watch the job log.')">
+          <button type="submit" class="green" {{ 'disabled' if job.running or not (audio and srt) else '' }}>
+            {{ 'Working...' if job.running else 'Render explainer video' }}
+          </button>
+        </form>
+        {% if job.running and (job.kind or '').startswith('explainer') %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/explainer/stop"
+              onsubmit="return wrConfirmSubmit(this, '{{ 'Stop the scene plan? It stops after the current reply and plan.json is not changed.' if 'scene plan' in (job.kind or '') else 'Stop the render? Scenes already drawn are kept for the next render.' }}')">
+          <button type="submit" class="secondary" title="{{ 'Stops after the current chat reply; the saved plan.json is not changed' if 'scene plan' in (job.kind or '') else 'Abandons the scene being drawn; finished scenes are kept' }}">&#9632; Stop {{ 'scene plan' if 'scene plan' in (job.kind or '') else 'render' }}</button>
+        </form>
+        {% endif %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/video/render">
+          <input type="hidden" name="draft" value="1">
+          <button type="submit" class="secondary" {{ 'disabled' if job.running or not (audio and srt) else '' }}
+                  title="Half size: about half the time. Saved as out/preview.mp4; the finished video is not touched.">
+            Render draft (half size)
+          </button>
+        </form>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/merge/upload" enctype="multipart/form-data">
+          <input type="file" name="video_file" accept="video/*" required>
+          <button type="submit" class="secondary">Upload final video</button>
+        </form>
+      </div>
+      {% else %}
+      <div class="actions">
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/video/render"
+              onsubmit="return wrConfirmSubmit(this, 'Export the {{ render_target_label }} project with ImgToVideo?')">
+          <button type="submit" class="green" {{ 'disabled' if job.running or not (hooks.merge and audio and srt and images) else '' }}
+                  title="{{ 'Headless: analyze -> plan -> ' ~ render_target_label ~ ' project' if hooks.merge and audio and srt and images and not job.running else ('A job is already running' if job.running else 'Needs audio, subtitles and images done (and studio.imgtovideo_repo set)') }}">
+            {{ 'Working...' if job.running else 'Export to ' ~ render_target_label }}
+          </button>
+        </form>
+        {% if motion_info.enabled and motion_info.clips %}
+        {% set clips_todo = motion_info.clips | rejectattr('done') | list %}
+        {% if clips_todo %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/video/render">
+          <input type="hidden" name="render_with_stills" value="1">
+          <button type="submit" class="secondary" {{ 'disabled' if job.running or not (hooks.merge and audio and srt and images) else '' }}
+                  title="Render now: the {{ motion_info.clips | selectattr('done') | list | length }} finished clip(s) are used, the stills stand in for the {{ clips_todo | length }} missing one(s). You can re-render later once the clips are made.">
+            Render with stills ({{ clips_todo | length }} clip(s) missing)
+          </button>
+        </form>
+        {% endif %}
+        {% endif %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/merge/upload" enctype="multipart/form-data">
+          <input type="file" name="video_file" accept="video/*" required>
+          <button type="submit" class="secondary">Upload final video</button>
+        </form>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/video/render_final"
+              onsubmit="return wrConfirmSubmit(this, 'Render the final video at {{ final_size_label }}? The project export is not changed.')">
+          <button type="submit" class="green" {{ 'disabled' if job.running or not (audio and srt and images) else '' }}
+                  title="The finished video at the channel's size, ready to upload without going through an editor. It is also the file you review.">
+            {{ 'Re-render final video' if final else 'Render final video' }}{% if final_size_label %} ({{ final_size_label }}){% endif %}
+          </button>
+        </form>
+      </div>
+      {% endif %}
+
+    {% elif stage == "review" %}
+      <ul style="margin:8px 0; padding-left:18px">
+        <li>Script: {% if steps.get("script") %}<span class="badge done">done</span> {% if steps["script"]["detail"] %}<span class="muted">{{ steps["script"]["detail"] }}</span>{% endif %}{% else %}<span class="badge pending">missing</span>{% endif %}</li>
+        <li>Audio: {% if steps.get("audio") %}<span class="badge done">done</span> {% if audio %}<a href="/studio/file/{{ prod['id'] }}/{{ audio.name }}">listen</a>{% endif %}{% else %}<span class="badge pending">missing</span>{% endif %}</li>
+        <li>Subtitles: {% if steps.get("srt") %}<span class="badge done">done</span> {% if srt %}<a href="/studio/file/{{ prod['id'] }}/subtitles.srt">file</a>{% endif %}{% else %}<span class="badge pending">missing</span>{% endif %}</li>
+        {% if not explainer_mode %}
+        <li>Shotlist: {% if steps.get("shots") %}<span class="badge done">done</span> {% if shotlist_count %}<span class="muted">{{ shotlist_count }} image(s) planned</span>{% endif %}{% else %}<span class="badge pending">missing</span>{% endif %}</li>
+        <li>Images: {% if steps.get("images") %}<span class="badge done">done</span> <span class="muted">{{ images|length }} file(s)</span>{% else %}<span class="badge pending">missing</span>{% endif %}</li>
+        {% endif %}
+        <li>Video: {% if steps.get("merge") %}<span class="badge done">done</span> {% if review_video %}<a href="{{ review_video_url }}">open</a>{% endif %}{% else %}<span class="badge pending">missing</span>{% endif %}</li>
+        <li>NLE export: {% if nle_projects %}{% for n in nle_projects %}{% if n.url %}<a href="{{ n.url }}">{{ n.label }}</a>{% elif n.zip_url %}<a href="{{ n.zip_url }}">{{ n.label }} (.zip)</a>{% else %}<span class="mono">{{ n.rel }}</span>{% endif %}{% if not loop.last %} &middot; {% endif %}{% endfor %}{% else %}<span class="badge pending">missing</span>{% endif %}</li>
+        <li>Publish kit: {% if kit_ready %}<span class="badge done">ready</span>{% else %}<span class="badge pending">missing</span>{% endif %} &middot; <a href="/studio/{{ prod['id'] }}/kit">open</a></li>
+        <li>Thumbnail: {% if thumb_count %}<span class="badge done">{{ thumb_count }} thumbnail(s)</span>{% else %}<span class="badge pending">none yet</span>{% endif %} &middot; <a href="/studio/{{ prod['id'] }}/thumbnails">thumbnails (GPT)</a></li>
+      </ul>
+      {% if not steps.get("merge") %}
+      <div class="warn" style="margin:8px 0">The merge stage is not in the system yet. Render the final video (or export the project), or upload a final video, before approving.</div>
+      {% endif %}
+      {% if not thumb_count %}
+      <div class="note" style="margin:8px 0">No thumbnail was generated for this production{% if not plan_exists %} (it was started before / without the packaging plan, which is what normally seeds one){% endif %}. Generate thumbnail concepts here &mdash; it runs in the web chat, like the other creative stages.</div>
+      {% endif %}
+      <div class="actions">
+        {% if not explainer_mode %}
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/video/render_final"
+              onsubmit="return wrConfirmSubmit(this, 'Render the final video at {{ final_size_label }}?')">
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>
+            {{ 'Re-render final video' if final else 'Render final video' }}{% if final_size_label %} ({{ final_size_label }}){% endif %}
+          </button>
+        </form>
+        {% endif %}
+        <a class="btn" href="/studio/{{ prod['id'] }}/thumbnails" title="Thumbnails, titles and the description from GPT Pro">
+          Thumbnails (GPT)</a>
+        <form method="post" action="/studio/{{ prod['id'] }}/review/approve">
+          <button type="submit" class="green">Approve &amp; mark ready to publish</button>
+        </form>
+      </div>
+    {% endif %}
+
+    {% if stage != "review" %}
+    <div class="actions" style="border-top:1px solid var(--border); padding-top:12px; margin-top:14px">
+      {% if stage == prod["stage"] and stage in steps %}
+      <form method="post" action="/studio/{{ prod['id'] }}/advance">
+        <button type="submit" class="green">Approve &amp; advance to {{ STAGE_DISPLAY.get(stages[stages.index(stage) + 1], stages[stages.index(stage) + 1]) if stages.index(stage) + 1 < stages|length else 'publish' }}</button>
+      </form>
+      {% elif stage != prod["stage"] %}
+      <span class="muted">Viewing a later stage. Current stage: <b>{{ STAGE_DISPLAY.get(prod["stage"], prod["stage"]) }}</b></span>
+      {% else %}
+      <span class="muted">Finish this stage to unlock &ldquo;approve &amp; advance&rdquo;.</span>
+      {% endif %}
+      {% if stage == prod["stage"] and stages.index(stage) > 0 %}
+      <form method="post" action="/studio/{{ prod['id'] }}/back">
+        <button type="submit" class="ghost">Send back to {{ STAGE_DISPLAY.get(stages[stages.index(stage) - 1], stages[stages.index(stage) - 1]) }}</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  {% if stage == "script" %}
+  <div class="panel">
+    <h2 style="margin-top:0">Target words &mdash; script stage</h2>
+    <div class="muted" style="font-size:12px; margin-bottom:6px">
+      A flexible word guide for the writer and judge, not a pass/fail requirement.
+      Judge completeness and pacing, not length alone. Empty = the configured target, or 4000 words by default.
+      A number here changes the guide,
+      even when it is longer than the original.</div>
+    <form class="inline" method="post" action="/studio/{{ prod['id'] }}/script-words">
+      <input type="number" name="script_words" min="100" max="20000" step="50"
+             value="{{ script_words or '' }}" placeholder="{{ script_default_words }}" style="width:140px">
+      <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Save target</button>
+    </form>
+  </div>
+  {% endif %}
+
+  <div class="panel">
+    <h2 style="margin-top:0">Additional direction for the LLM &mdash; {{ STAGE_DISPLAY.get(stage, stage) }} stage</h2>
+    {% if stage in ("style", "script", "shots") %}
+    <div class="muted" style="font-size:12px; margin-bottom:6px">Injected into the LLM prompt on this stage only. Every stage keeps its own direction - what you write here does not affect the other stages.</div>
+    {% else %}
+    <div class="muted" style="font-size:12px; margin-bottom:6px">This stage doesn't call the LLM, so your direction is stored per stage for reference only.</div>
+    {% endif %}
+    <form method="post" action="/studio/{{ prod['id'] }}/extra/save">
+      <input type="hidden" name="stage" value="{{ stage }}">
+      <textarea name="extra_prompt" style="min-height:70px" placeholder="Optional: specific angles, must-include points, tone overrides... Private to the {{ STAGE_DISPLAY.get(stage, stage) }} stage of this production.">{{ stage_direction }}</textarea>
+      <div class="actions">
+        <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Save direction</button>
+        <input type="text" name="name" placeholder="version name (e.g. mystery-angle)" style="width:200px"
+               title="Name used by 'Save as version'">
+        <button type="submit" class="ghost" formaction="/studio/{{ prod['id'] }}/versions/save"
+                title="Save this stage's direction as a named version">
+          Save as version
+        </button>
+      </div>
+      <input type="hidden" name="kind" value="direction">
+    </form>
+    {% if direction_versions %}
+    <div class="actions" style="margin-top:4px">
+      <span class="muted" style="font-size:12px">Saved versions for {{ STAGE_DISPLAY.get(stage, stage) }} (click to load):</span>
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/versions/clear"
+            onsubmit="return wrConfirmSubmit(this, 'Delete all {{ direction_versions|length }} saved {{ STAGE_DISPLAY.get(stage, stage) }} versions?')">
+        <input type="hidden" name="kind" value="direction">
+        <input type="hidden" name="stage" value="{{ stage }}">
+        <button type="submit" class="ghost" title="Delete every saved version for this stage">Clear all</button>
+      </form>
+      {% for v in direction_versions %}
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/versions/load"
+            onsubmit="return wrConfirmSubmit(this, 'Replace the {{ STAGE_DISPLAY.get(stage, stage) }} direction with version {{ v }}?')">
+        <input type="hidden" name="kind" value="direction">
+        <input type="hidden" name="stage" value="{{ stage }}">
+        <input type="hidden" name="name" value="{{ v }}">
+        <button type="submit" class="ghost" title="Load this version into the direction box">{{ v }}</button>
+      </form>
+      <form class="row" method="post" action="/studio/{{ prod['id'] }}/versions/delete">
+        <input type="hidden" name="kind" value="direction">
+        <input type="hidden" name="stage" value="{{ stage }}">
+        <input type="hidden" name="name" value="{{ v }}">
+        <button type="submit" class="ghost" title="Delete this version">x</button>
+      </form>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+
+  {% if not simple_mode %}
+  <div class="panel">
+    <h2 style="margin-top:0">Notes</h2>
+    <form method="post" action="/studio/{{ prod['id'] }}/notes">
+      <textarea name="notes" style="min-height:70px" placeholder="Ideas, reminders, what to change...">{{ prod["notes"] }}</textarea>
+      <div class="actions"><button type="submit" class="secondary">Save notes</button></div>
+    </form>
+  </div>
+  {% endif %}
+
+  <h2>History</h2>
+  <div class="panel">
+    <ul class="hist">
+      {% for h in history %}
+      <li>
+        <span class="badge done">{{ h["stage"] }}</span>
+        <span class="muted">{{ h["method"] }}</span>
+        <span class="detail">{{ h["detail"] }}</span>
+        <span class="muted" style="float:right">{% if h["duration_seconds"] %}took {{ h["duration_seconds"]|dur }} &middot; {% endif %}{{ h["created_at"] }}</span>
+      </li>
+      {% else %}
+      <li class="muted">No steps recorded yet.</li>
+      {% endfor %}
+    </ul>
+  </div>
+</div>
+
+<script>
+  let wasRunning = {{ 'true' if job.running else 'false' }};
+  let lastSeq = {{ job.seq }};
+  let shownStage = {{ (job.stage or '')|tojson }};   // stage this page was drawn at
+  // the stage buttons embed the LLM they will run ("Plan shotlist with X");
+  // keep them honest the moment the dropdown changes
+  document.addEventListener('change', function (e) {
+    const sel = e.target;
+    if (!sel.matches || !sel.matches('select[name="provider"]')) return;
+    const form = sel.closest('form');
+    const btn = form && form.querySelector('button[type="submit"]');
+    const old = sel.getAttribute('data-current');
+    if (!btn || !old) return;
+    const opt = sel.options[sel.selectedIndex];
+    const label = (opt ? opt.textContent : '').replace(/ \*$/, '').trim();
+    if (label && btn.textContent.indexOf(old) !== -1) {
+      btn.textContent = btn.textContent.replace(old, label);
+      sel.setAttribute('data-current', label);
+    }
+  });
+  // only boxes the USER typed or pasted into count as unsaved edits (values
+  // filled in by the page's own scripts are not real input events)
+  const userEdited = new Set();
+  document.addEventListener('input', function (e) {
+    if (e.isTrusted && e.target) userEdited.add(e.target);
+  }, true);
+  function reloadWhenSafe() {
+    const dirty = [...userEdited].some((el) => document.contains(el) &&
+      el.type !== 'checkbox' && el.type !== 'radio' &&
+      el.value !== el.defaultValue);
+    if (!dirty) { location.reload(); return; }
+    wrConfirm('A background job finished - reload the page? Unsaved edits will be lost.')
+      .then(function (ok) { if (ok) location.reload(); });
+  }
+  async function poll() {
+    try {
+      const s = await (await fetch('/studio/job?pid={{ prod["id"] }}')).json();
+      const box = document.getElementById('jobbox');
+      const bar = document.getElementById('jobbar');
+      // a job can start and finish between two polls - its seq bump gives
+      // it away even when we never saw it running
+      // (a LOWER seq is a restarted server, not a finished job)
+      // only THIS production's jobs count: the status is shared by the whole
+      // channel, so another production's job must not reload this page
+      const ours = !s.pid || s.pid === {{ prod['id'] }};
+      if (s.seq !== lastSeq) {
+        if (s.seq > lastSeq && !s.running && ours) wasRunning = true;
+        lastSeq = s.seq;
+      }
+      if (s.running && !ours) {
+        // someone else's job: leave this page alone
+        if (bar) bar.style.display = 'none';
+      } else if (s.running) {
+        wasRunning = true;     // a job that began after this page loaded
+        // auto-run is ONE long job: show each finished stage as it happens
+        // (only when nothing typed on the page would be lost)
+        if (bar) {
+          bar.style.display = '';
+          bar.textContent = 'Working: ' + s.kind +
+            (s.stage ? ' - stage: ' + s.stage : '') +
+            ' - this page updates when it finishes';
+        }
+        if (box) { box.style.display = ''; box.textContent = s.log.join('\n'); box.scrollTop = box.scrollHeight; }
+      } else if (wasRunning) {
+        wasRunning = false;
+        if (s.error) {
+          if (bar) bar.style.display = 'none';
+          if (box) { box.style.display = ''; box.textContent = s.log.join('\n'); box.scrollTop = box.scrollHeight; }
+          const err = document.createElement('div');
+          err.className = 'banner err';
+          err.textContent = 'Job failed: ' + s.error + ' - reloading...';
+          document.querySelector('.wrap').prepend(err);
+          setTimeout(reloadWhenSafe, 2500);
+        } else {
+          reloadWhenSafe();
+          return;
+        }
+      }
+    } catch (e) { /* ignore */ }
+  }
+  setInterval(poll, 2000);
+</script>
+<script>
+  // Ask the local server to open the OS folder chooser (a browser page cannot
+  // read a real filesystem path itself) and drop the result into the field.
+  async function pickFolder(inputId) {
+    const input = document.getElementById(inputId);
+    try {
+      const body = new FormData();
+      body.append('initial', input && input.value ? input.value : '');
+      const resp = await fetch('/studio/pick-folder', { method: 'POST', body });
+      const text = await resp.text();
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch (e) {
+        alert(resp.status === 404
+          ? 'The dashboard is running an older version without the folder picker - restart it (python wr.py serve) and try again.'
+          : 'Folder picker failed (HTTP ' + resp.status + '): ' + text.slice(0, 200));
+        return;
+      }
+      if (data.path) {
+        if (input) input.value = data.path;
+      } else if (data.error) {
+        alert(data.error);
+      }
+    } catch (e) {
+      alert('Folder picker failed: ' + e);
+    }
+  }
+</script>
+
+<script>
+  // External-LLM prompt builder (script + shotlist panels)
+  function wrExtFiles(box, files) {
+    var area = box.querySelector('.extfiles');
+    if (!area) return;
+    area.innerHTML = '';
+    area.style.display = files.length ? 'block' : 'none';
+    if (!files.length) return;
+    var note = document.createElement('div');
+    note.className = 'muted';
+    note.style.cssText = 'font-size:12px; margin-bottom:6px';
+    note.textContent = 'Attach these file(s) to the same chat message as the prompt (not to Project knowledge). The prompt tells the LLM to reply "Missing: ..." if any is not attached.';
+    area.appendChild(note);
+    files.forEach(function (f) {
+      var row = document.createElement('div');
+      row.className = 'inline';
+      row.style.cssText = 'gap:8px; align-items:center; margin-bottom:4px';
+      var label = document.createElement('span');
+      label.style.fontSize = '13px';
+      label.innerHTML = '<b></b> <span class="muted"></span>';
+      label.firstChild.textContent = f.name;
+      label.lastChild.textContent = '(' + f.text.length.toLocaleString() + ' chars) ' + f.about;
+      var dl = document.createElement('button');
+      dl.type = 'button'; dl.className = 'secondary'; dl.textContent = 'Download';
+      dl.onclick = function () {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([f.text], {type: 'text/plain'}));
+        a.download = f.name;
+        document.body.appendChild(a); a.click(); a.remove();
+      };
+      var cp = document.createElement('button');
+      cp.type = 'button'; cp.className = 'ghost'; cp.textContent = 'Copy';
+      cp.onclick = function () {
+        if (navigator.clipboard) navigator.clipboard.writeText(f.text);
+        cp.textContent = 'Copied'; setTimeout(function () { cp.textContent = 'Copy'; }, 1200);
+      };
+      row.appendChild(label); row.appendChild(dl); row.appendChild(cp);
+      area.appendChild(row);
+    });
+  }
+  function wrExt(btn, kind) {
+    var box = btn.closest('.extbox');
+    var fd = new FormData();
+    fd.append('kind', kind);
+    box.querySelectorAll('[data-f]').forEach(function (el) { fd.append(el.dataset.f, el.value); });
+    if (kind === 'script_judge') {
+      var sc = document.querySelector('textarea[name=script]');
+      fd.append('script', sc ? sc.value : '');
+    }
+    if (kind === 'shot_judge') {
+      var sl = document.querySelector('textarea[name=shotlist]');
+      fd.append('shotlist', sl ? sl.value : '');
+    }
+    var out = box.querySelector('.extout'), msg = box.querySelector('.extmsg');
+    var faults = box.querySelector('.extfaults');
+    wrExtFiles(box, []);
+    msg.textContent = 'Building...';
+    if (faults) faults.style.display = 'none';
+    fetch('/studio/{{ prod["id"] }}/external-prompt', {method: 'POST', body: fd})
+      .then(function (r) { return r.json().then(function (j) { return {ok: r.ok, j: j}; }); })
+      .then(function (res) {
+        if (!res.ok) { out.value = ''; msg.textContent = res.j.error || 'Could not build the prompt'; return; }
+        if (res.j.message) { msg.textContent = res.j.message; return; }
+        out.value = res.j.prompt;
+        wrExtFiles(box, res.j.files || []);
+        msg.textContent = res.j.chars.toLocaleString() + ' characters' +
+          ((res.j.files || []).length ? ' + ' + res.j.files.length + ' file(s) to attach' : (res.j.chars > 60000 ? ' - large; if the chat truncates it, choose "Attach files"' : ' - ready to copy'));
+        if (faults && res.j.local_faults !== undefined) {
+          faults.style.display = 'block';
+          var note = res.j.local_note ? ' (' + res.j.local_note + ')' : '';
+          faults.textContent = res.j.local_faults.length
+            ? 'The app\'s own checks found' + note + ':\n- ' + res.j.local_faults.join('\n- ')
+            : 'The app\'s own code checks found no faults' + note + '.';
+        }
+      })
+      .catch(function () { msg.textContent = 'Request failed'; });
+  }
+</script>
+<script>
+  // Copy button on every textarea and read-only text block
+  (function () {
+    var s = document.createElement('style');
+    s.textContent = '.copywrap{position:relative}' +
+      '.copybtn{position:absolute;top:6px;right:6px;z-index:5;background:#565d6b;' +
+      'color:#fff;border:none;border-radius:6px;padding:3px 10px;font-size:11px;' +
+      'cursor:pointer;opacity:.85}' +
+      '.copybtn:hover{opacity:1}';
+    document.head.appendChild(s);
+    function copyText(txt, btn) {
+      var done = function () { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = 'Copy'; }, 1200); };
+      var fallback = function () {
+        var ta = document.createElement('textarea');
+        ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); done(); } catch (e) { btn.textContent = 'Ctrl+C'; }
+        ta.remove();
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, fallback);
+      else fallback();
+    }
+    document.querySelectorAll('[data-copy-revision]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        btn.disabled = true;
+        btn.textContent = 'Loading…';
+        try {
+          var response = await fetch(btn.dataset.copyRevision);
+          if (!response.ok) throw new Error('Revision unavailable');
+          copyText(await response.text(), btn);
+        } catch (e) {
+          btn.textContent = 'Retry copy';
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+    document.querySelectorAll('textarea, pre.copyable').forEach(function (el) {
+      if (el.dataset.copyReady) return;
+      el.dataset.copyReady = '1';
+      var wrap = document.createElement('div');
+      wrap.className = 'copywrap';
+      el.parentNode.insertBefore(wrap, el);
+      wrap.appendChild(el);
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'copybtn';
+      btn.textContent = 'Copy';
+      btn.title = 'Copy contents to clipboard';
+      btn.addEventListener('click', function () {
+        copyText(('value' in el) ? el.value : el.innerText, btn);
+      });
+      wrap.appendChild(btn);
+    });
+  })();
+</script>
+<div id="autorunmodal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.65); z-index:60; align-items:center; justify-content:center">
+  <div style="background:var(--panel); border:1px solid var(--border); border-radius:10px; max-width:600px; width:94%; max-height:85vh; overflow-y:auto; padding:18px 20px">
+    <h2 style="margin-top:0" id="autoruntitle">Run till finish</h2>
+    <div id="autorunbody" style="font-size:13px"></div>
+    <div class="inline" style="justify-content:flex-end; margin-top:16px">
+      <button type="button" class="secondary" onclick="closeAutorunModal()">Cancel</button>
+      <button type="button" class="green" id="autorungo">Start</button>
+    </div>
+  </div>
+</div>
+<script>
+  const AR_PID = {{ prod['id'] }};
+  // Only the images stage has an engine picker (and its own helper); every
+  // other stage must not depend on it, so the popup resolves the engine itself.
+  const AR_ENGINE = {{ (default_engine or 'renderly')|tojson }};
+  function arEngine() {
+    const e = document.getElementById('engine');
+    return e ? e.value : AR_ENGINE;
+  }
+  function closeAutorunModal() {
+    document.getElementById('autorunmodal').style.display = 'none';
+  }
+  async function renderAutorunModal() {
+    let data;
+    try {
+      data = await (await fetch('/studio/' + AR_PID + '/auto-run/plan')).json();
+    } catch (e) { alert('Could not load the auto-run plan: ' + e); return; }
+    const body = document.getElementById('autorunbody');
+    const icons = { run: '▶', skip: '✓', pause: '⏸' };
+    const colors = { run: 'var(--accent)', skip: 'var(--green)', pause: 'var(--amber)' };
+    const STAGE_LABEL = { shots: '{{ 'plan' if explainer_mode else 'shotlist' }}' };
+    let html = '<div class="muted" style="margin-bottom:8px">Executes every remaining stage in order (done ones are skipped) and always stops before review:</div><ul style="margin:0 0 10px; padding-left:4px; list-style:none">';
+    let credits = 0, hasMerge = false;
+    for (const e of data.plan) {
+      html += '<li style="padding:5px 0; border-bottom:1px solid var(--border)">' +
+        '<span style="color:' + colors[e.action] + '; font-weight:700; display:inline-block; width:22px">' + icons[e.action] + '</span>' +
+        '<b>' + (STAGE_LABEL[e.stage] || e.stage) + '</b>' +
+        (e.action === 'pause' ? ' <span class="warn" style="display:inline">' + e.detail + '</span>'
+                              : ' <span class="muted">' + e.detail + '</span>') +
+        '</li>';
+      if (e.stage === 'audio' && e.action === 'pause') {
+        html += '<li style="padding:6px 0 10px 22px"><label>Upload the missing audio now:</label>' +
+          '<div class="row"><input type="file" id="ar_audio_file" accept="audio/*">' +
+          '<button type="button" class="secondary" onclick="arUploadAudio()">Upload audio</button></div></li>';
+      }
+      if (e.stage === 'shots' && e.action === 'pause' && e.detail.indexOf('bible') !== -1) {
+        html += '<li style="padding:6px 0 10px 22px"><label>Write the character/reference bible now (recurring characters, environments, wardrobe, objects):</label>' +
+          '<textarea id="ar_bible_text" style="min-height:70px" placeholder="e.g. MAYA - woman in her 30s, black hair, mustard scarf..."></textarea>' +
+          '<div class="row" style="margin-top:6px"><button type="button" class="secondary" onclick="arSaveBible()">Save bible</button>' +
+          '<a class="muted" style="font-size:12px; align-self:center" href="/studio/' + AR_PID + '?stage=shots" onclick="closeAutorunModal()">open the {{ 'plan' if explainer_mode else 'shotlist' }} stage instead</a></div></li>';
+      }
+      if (e.action === 'pause' && e.stage !== 'audio' &&
+          !(e.stage === 'shots' && e.detail.indexOf('bible') !== -1)) {
+        html += '<li style="padding:2px 0 8px 22px"><a class="muted" style="font-size:12px" href="/studio/' + AR_PID + '?stage=' + e.stage + '" onclick="closeAutorunModal()">open the ' + (STAGE_LABEL[e.stage] || e.stage) + ' stage to resolve this</a></li>';
+      }
+      if (e.stage === 'images' && e.action === 'run') {
+        const m = e.detail.match(/(\d+) missing image/);
+        if (m) credits = parseInt(m[1], 10);
+      }
+      if (e.stage === 'merge' && e.action === 'run') hasMerge = true;
+    }
+    html += '</ul>';
+    if (credits > 0) {
+        html += '<div class="warn">⚠ The images stage will render ' + credits + ' image(s) - ' +
+          (arEngine() === 'flowbatch'
+            ? 'FlowBatch drives Google Flow with your account and can take a long time.'
+            : 'this consumes your Renderly / Flow credits.') + '</div>';
+    }
+    if (hasMerge) {
+      html += '<div class="warn">⚠ The merge stage builds a preview draft + NLE export and can take a long time.</div>';
+    }
+    // The LLM box only matters while a text stage (style, script, shotlist /
+    // scene plan) still has to run; after that nothing uses an LLM.
+    const needsLlm = data.plan.some(function (e) {
+      return e.action === 'run' && (e.stage === 'style' || e.stage === 'script' || e.stage === 'shots');
+    });
+    if (needsLlm && data.providers && data.providers.length) {
+      // Default option keeps each stage on whatever it already resolves to -
+      // its own saved per-stage pick (Studio > that stage's dropdown), else
+      // the global Default LLM. Picking a provider here instead forces THAT
+      // one provider on every text stage for this run, ignoring their saved
+      // picks - a deliberate, explicit override, never the default action.
+      const opts = '<option value="">Use each stage\'s own pick (default: ' + data.provider + ')</option>' +
+        data.providers.map(function (p) {
+          return '<option value="' + p + '">' + p + ' (force for every text stage)</option>';
+        }).join('');
+      html += '<label style="display:block; margin:10px 0 0">LLM for the text stages (style, script, {{ 'plan' if explainer_mode else 'shotlist' }})' +
+        '<select id="ar_provider">' + opts + '</select>' +
+        '<span class="muted" style="font-size:12px">leave on "Use each stage\'s own pick" to keep whatever you chose per stage; only override here to force one LLM for the whole run</span></label>';
+    }
+    if (!needsLlm) {
+      html += '<div style="margin-top:10px"><b>Are you sure you want to continue?</b></div>';
+    }
+    html += '<div class="muted" style="font-size:12px; margin-top:8px">Fixes made here count immediately (the plan refreshes). Anything left over pauses the run mid-way - handle it, then click Resume. A server restart cancels a running auto-run.</div>';
+    body.innerHTML = html;
+    document.getElementById('autoruntitle').textContent = data.paused ? 'Resume auto-run' : 'Run till finish';
+    document.getElementById('autorungo').textContent = data.paused ? 'Resume' : 'Start';
+    document.getElementById('autorunmodal').style.display = 'flex';
+  }
+  function openAutorunModal() { renderAutorunModal(); }
+  async function arUploadAudio() {
+    const el = document.getElementById('ar_audio_file');
+    if (!el || !el.files.length) { alert('Choose an audio file first'); return; }
+    const fd = new FormData();
+    fd.append('audio_file', el.files[0]);
+    await fetch('/studio/' + AR_PID + '/audio/upload', { method: 'POST', body: fd });
+    renderAutorunModal();
+  }
+  async function arSaveBible() {
+    const el = document.getElementById('ar_bible_text');
+    if (!el || !el.value.trim()) { alert('Write the bible first'); return; }
+    const fd = new FormData();
+    fd.append('bible', el.value);
+    await fetch('/studio/' + AR_PID + '/bible/save', { method: 'POST', body: fd });
+    renderAutorunModal();
+  }
+  document.getElementById('autorungo').addEventListener('click', function () {
+    const f = document.createElement('form');
+    f.method = 'post';
+    f.action = '/studio/' + AR_PID + '/auto-run';
+    const sel = document.getElementById('ar_provider');
+    if (sel && sel.value) {
+      const i = document.createElement('input');
+      i.type = 'hidden';
+      i.name = 'provider';
+      i.value = sel.value;
+      f.appendChild(i);
+    }
+    document.body.appendChild(f);
+    f.submit();
+  });
+</script>
+<script src="{{ url_for('static', filename='confirm.js') }}"></script>
+<script src="{{ url_for('static', filename='style_counter.js') }}"></script>
+<script>
+  (function () {
+    var LIMIT = {{ flow_prompt_limit }};
+    var sl = document.querySelector('textarea[name=shotlist]');
+    var so = document.getElementById('shotcount');
+    if (sl && so) wrShotlistCount(sl, so, LIMIT);
+    var vt = document.getElementById('vstyletext');
+    var vo = document.getElementById('vstylecount');
+    if (vt && vo) wrStyleCount({ value: vt.textContent, addEventListener: function () {} }, vo, LIMIT);
+  })();
+</script>
+<script>
+// The page reloads itself when a background job finishes; the "external LLM" /
+// "API LLM" boxes (and a prompt already built in them) must survive that
+// instead of snapping shut.
+(function () {
+  var K = 'wr:extbox:{{ prod["id"] }}';
+  var boxes = [].slice.call(document.querySelectorAll('details.extbox'));
+  if (!boxes.length) return;
+  function read() {
+    try { return JSON.parse(sessionStorage.getItem(K) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function save() {
+    var o = {};
+    boxes.forEach(function (d, i) {
+      var out = d.querySelector('.extout');
+      o[i] = {open: d.open, out: out ? out.value : ''};
+    });
+    try { sessionStorage.setItem(K, JSON.stringify(o)); } catch (e) {}
+  }
+  var o = read();
+  boxes.forEach(function (d, i) {
+    var st = o[i];
+    if (st) {
+      if (st.open) d.open = true;
+      var out = d.querySelector('.extout');
+      if (out && st.out && !out.value) out.value = st.out;
+    }
+    d.addEventListener('toggle', save);
+  });
+  window.addEventListener('beforeunload', save);
+  window.addEventListener('pagehide', save);
+})();
+</script>
+{% include "_webchat_extra.html" %}
+</body>
+</html>

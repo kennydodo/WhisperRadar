@@ -1812,6 +1812,30 @@ def _clear_ref_style_warning(cfg, pid: int) -> None:
         pass
 
 
+def continuity_ref_name(path: Path) -> str:
+    """The reference name for an accepted image attached as a shot's `continues` anchor:
+    PREV_<S01_02> plus a short hash of its content, so a regenerated anchor is a new
+    reference and Flow's by-name reuse never attaches the old picture."""
+    import hashlib
+    digest = hashlib.sha1(Path(path).read_bytes()).hexdigest()[:8]
+    stem = re.sub(r"[^A-Za-z0-9]+", "_", Path(path).stem.upper()).strip("_")
+    return f"PREV_{stem}_{digest}"
+
+
+def _continuity_copy(pid_dir: Path, anchor_path: Path, ref_name: str) -> Path:
+    """A copy of the accepted anchor image named exactly like its reference. Flow titles an
+    uploaded asset after the FILE name and FlowBatch finds a reference by that title, so
+    the registry must point at <ref name>.<ext>: the first dependent uploads it once, every
+    later one (and every re-run) attaches the same project asset by name instead of
+    uploading again. The hash in the name makes a regenerated anchor a new reference."""
+    folder = prodfiles.wpath(pid_dir, "flowbatch.json").parent / "anchors"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{ref_name}{anchor_path.suffix.lower()}"
+    if not target.is_file() or target.stat().st_size != anchor_path.stat().st_size:
+        shutil.copyfile(anchor_path, target)
+    return target.resolve()
+
+
 def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
                               project_url: str | None = None,
                               skip_motion=None) -> tuple[Path, list[str]]:
@@ -1846,6 +1870,7 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
     img_dir.mkdir(exist_ok=True)
     existing = {p.name for p in img_dir.iterdir() if p.is_file()}
     todo = []
+    held = []
     vertical = production_frame(cfg, pid) == "9:16"
     skip = {m.upper() for m in skip_motion} if skip_motion else set()
     for item in data.get("images", []):
@@ -1854,6 +1879,18 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
             continue
         if skip and _shot_motion(item["file"]) in skip:
             continue    # left for another engine (PL/PR go to the API)
+        # "continues": an earlier image whose people/arrangement this one keeps. It is
+        # attached as one more reference, but only once that image is accepted in images\;
+        # until then the shot waits for a later batch (a missing file cannot be attached).
+        anchor_ref = None
+        anchor = str(item.get("continues") or "").strip()
+        if anchor:
+            anchor_path = img_dir / Path(anchor).name
+            if not anchor_path.is_file():
+                held.append((item["file"], anchor))
+                continue
+            anchor_ref = continuity_ref_name(anchor_path)
+            registry[anchor_ref] = str(_continuity_copy(pid_dir, anchor_path, anchor_ref))
         entry = {"file": item["file"], "prompt": item["prompt"]}
         stem = (item["file"][:-4] if item["file"].lower().endswith(".png")
                 else item["file"])
@@ -1870,8 +1907,18 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
             usable = [str(r) for r in item["refs"] if str(r) in registry]
             if usable:
                 entry["refs"] = usable
+        if anchor_ref:
+            entry["refs"] = [*entry.get("refs", []), anchor_ref]
         todo.append(entry)
+    for file, anchor in held:
+        log.warning("FlowBatch: %s continues %s, which is not accepted in images\\ yet - "
+                    "left for a later batch", file, anchor)
     if not todo:
+        if held:
+            raise RuntimeError(
+                f"{len(held)} image(s) continue an image that is not in images\\ yet "
+                f"({', '.join(a for _, a in held[:5])}): render and accept those first, "
+                f"then run the batch again")
         raise RuntimeError(
             "All shotlist images already exist - nothing to render")
 
@@ -2583,11 +2630,54 @@ def run_flowbatch_recover(cfg, pid_dir: Path, pid: int,
     return {"recovered": adopted, "still_missing": still_missing}
 
 
+def continuation_ready(pid_dir: Path, skip_motion=None) -> list[str]:
+    """Missing images that `continues` an image which is now accepted in images\\: the shots
+    prepare_flowbatch_job held back and a follow-up pass can render."""
+    try:
+        data = json.loads((pid_dir / "shotlist.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    img_dir = pid_dir / "images"
+    have = ({p.name for p in img_dir.iterdir() if p.is_file()}
+            if img_dir.exists() else set())
+    skip = {m.upper() for m in skip_motion} if skip_motion else set()
+    return [i["file"] for i in data.get("images", [])
+            if isinstance(i, dict) and i.get("file") and i.get("prompt")
+            and i["file"] not in have
+            and Path(str(i.get("continues") or "")).name in have
+            and _shot_motion(i["file"]) not in skip]
+
+
 @flow_accounts.isolated
 def run_imagegen_flowbatch(cfg, pid_dir: Path, pid: int,
                                upscale: int | None = None, log=None,
                                cancel=None, project_url: str | None = None,
                                skip_motion=None) -> int:
+    """Render the production's missing shotlist images with FlowBatch, then the shots that
+    `continues` an image the first pass produced (they wait until it is accepted, and
+    nothing else would come back for them). A batch limit (chunk) ends the call after one
+    pass, like every other shot it leaves for the next run."""
+    total = _run_imagegen_flowbatch_once(cfg, pid_dir, pid, upscale, log, cancel,
+                                         project_url, skip_motion)
+    chunk = image_batch_limits(cfg, pid)[0]
+    for _ in range(2):
+        waiting = continuation_ready(pid_dir, skip_motion)
+        if not waiting or chunk:
+            if waiting:
+                _safe_log(log, f"FlowBatch: {len(waiting)} continuing image(s) wait for the "
+                               f"next run (batch limit): {', '.join(waiting[:6])}")
+            break
+        _safe_log(log, f"FlowBatch: rendering {len(waiting)} image(s) that continue an "
+                       f"image from this run: {', '.join(waiting[:6])}")
+        total += _run_imagegen_flowbatch_once(cfg, pid_dir, pid, upscale, log, cancel,
+                                              project_url, skip_motion)
+    return total
+
+
+def _run_imagegen_flowbatch_once(cfg, pid_dir: Path, pid: int,
+                                 upscale: int | None = None, log=None,
+                                 cancel=None, project_url: str | None = None,
+                                 skip_motion=None) -> int:
     """Render the production's missing shotlist images with FlowBatch.
 
     Returns how many new images landed in images\\. Long-running by design:
@@ -6651,6 +6741,27 @@ def shotlist_overlay_faults(shots: list[dict]) -> list[str]:
     return faults
 
 
+def shotlist_continuity_faults(images: list[dict]) -> list[str]:
+    """`continues` on an image must name an EARLIER image of the same shotlist that does not
+    itself continue another one (the first image of the run, never a chain)."""
+    order = {str(i.get("file")): n for n, i in enumerate(images) if i.get("file")}
+    by_file = {str(i.get("file")): i for i in images if i.get("file")}
+    faults = []
+    for n, i in enumerate(images):
+        c = i.get("continues")
+        if c in (None, ""):
+            continue
+        c = str(c)
+        if c not in order:
+            faults.append(f"{i.get('file')}: continues {c}, which is not an image in this shotlist")
+        elif order[c] >= n:
+            faults.append(f"{i.get('file')}: continues {c}, which does not come earlier")
+        elif by_file[c].get("continues"):
+            faults.append(f"{i.get('file')}: continues {c}, which itself continues another image; "
+                          f"point at the first image of the run")
+    return faults
+
+
 def shotlist_structural_faults(data: dict, cue_count: int,
                                limit: int = 12) -> list[str]:
     """Objective faults in a shotlist - no LLM, so these must always be zero:
@@ -6674,6 +6785,8 @@ def shotlist_structural_faults(data: dict, cue_count: int,
     if orphans:
         faults.append(f"{len(orphans)} shot(s) reference an asset that is not "
                       f"in images: {', '.join(orphans[:5])}")
+
+    faults.extend(shotlist_continuity_faults(images))
 
     seen: dict[str, str] = {}
     dupes = []

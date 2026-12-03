@@ -42,6 +42,8 @@ Choose the strongest visual function per idea:
 
 Vary camera angle, distance, subject placement, environment, focal object, diagram structure, scale and negative space. Avoid "person standing + floating icons".
 
+**Close-ups (CU):** use CU where the beat turns on a detail (a hand doing the action, a paper, a phone screen, a key object, an emotional face): about one shot in six or seven, spread out, never two in a row. A SHOT TYPE TARGETS block overrides this.
+
 For finance, statistics and data, show the actual situation as an everyday scene, with a small supporting graphic only where a figure needs it: compound growth = a balance at two dates; inflation = the same basket costing more; debt = a balance and its interest on a statement; two strategies = side by side; diversification = money in several accounts; cash flow = income in and bills out. No stand-in objects (Section 11D). The picture must teach before any text is added.
 
 {{MOTION_SECTION}}
@@ -60,6 +62,10 @@ When the plan uses any reference, the `"refs"` registry is REQUIRED and holds ev
 **A reference prompt describes ONLY the subject itself, nothing around or inside it.** `CH_`: the person or character alone (look, wardrobe, pose) on a plain neutral background. `OBJ_`: the single object, empty, on a plain background (a basket with nothing in it; a phone with a blank screen). `BG_`: the empty location (the room with its own furniture; no people, animals or story props). The story's content goes into the per-image prompts.
 
 Per image, `"refs"` lists names from the registry (never a path), only for what that image actually shows; most images carry none or one. The first name is the dominant subject. Prefer 1–3, never more than **10**. INF and PROC diagrams carry none.
+
+**Name every ref in its prompt (hard):** each attached ref is also written into that image's prompt, in parentheses after the words that first describe it: `Joe (CH_JOE)`, `the kitchen (BG_HOME_KITCHEN)`, `the laptop (OBJ_LAPTOP)`, spelled exactly as registered. Attach and name together: no attached ref left unnamed, no name in a prompt that is not attached. The parentheses count toward the prompt limit.
+
+**Continuity (`continues`, optional per image):** when the cues keep the same people in the same place and arrangement as an earlier image, set `"continues": "<file of that earlier image>"` so people do not swap sides or change posture between images. Only then; most images omit it. Point at the first image of the run, which must come earlier in the shotlist, never a chain. The prompt still states each person's side of the frame and posture in words and keeps the same room. Never add that image to `refs`: the app attaches it when it renders.
 
 **Recurring-subject rule (hard):** any character, location or object that appears in **3 or more shots** MUST have a ref in the registry (supplied or invented on the fly), attached to EVERY shot that shows it. Count before you finish; a subject in 3+ shots without a ref is a fault. A visual in only 1 or 2 shots stays in the prompt, no ref.
 
@@ -154,7 +160,7 @@ Core rule: show the narration's intended meaning through believable everyday act
 - Figurative language never becomes scenery or an invented activity: "spending leaks" is finding recurring charges; "turn off renewal" is changing an account setting. Do not introduce pipes, valves, switches, gates, rivers, lanterns, ladders, towers, trains or giant money bars as substitutes for financial concepts; keep them when the narration genuinely describes them. Exception: Section 11A.
 - Charts support the scene: the person and task are the subject, with a small comparison beside them. A figure is a number on a phone, paper or small chart, never an object a person lifts.
 - Show the narrated action: when the cues describe an action, show it; reading, reviewing or using a screen fits only when it is the narrated task. General explanation without a physical action shows the presenter explaining or a relevant visual. Never invent activity or wave, point, thumbs-up or pose unless narrated.
-- Describe the scene, not its purpose (no "communicates" sentences; "no readable text" is fine). Keep prompts specific and within the engine's character budget. Props are literal (a phone timer is fine). One coherent moment per image; never drop a later action. A CU shot is framed close; helpful background is fine. Sign-offs stay in the scene. Show a third party's place for real.
+- Describe the scene, not its purpose (no "communicates" sentences; "no readable text" is fine). Keep prompts specific and within the engine's character budget. Props are literal (a phone timer is fine). One coherent moment per image; never drop a later action. A CU shot opens "Close-up of", framed close; helpful background is fine. Sign-offs stay in the scene. Show a third party's place for real.
 - Nothing the cues do not name and the action does not need. Keep the presenter or lead.
 
 ## SECTION 12 — BEFORE YOU OUTPUT
@@ -164,5 +170,5 @@ Re-read your plan against these six points; each is explained above:
 2. Grouping by visual idea: most shots span several cues of one developing idea; no shot stitches unrelated visuals; {{CHECK_HOLD}}
 3. {{CHECK_MOTION}}
 4. Lengths: the master is under 1800 characters and every prompt under 2400; re-read the master and the longest prompts.
-5. Prompts: content only; every character, location or object in 3 or more shots has a ref attached to each of those shots; refs only where the subject is visible; nothing against Section 11A; every essential figure present when the channel permits numbers (Section 8).
+5. Prompts: content only; every character, location or object in 3 or more shots has a ref attached to each of those shots; refs only where the subject is visible, each named in its prompt as `Name (REF_NAME)`; `continues` only where the cues keep the same arrangement as an earlier image; nothing against Section 11A; every essential figure present when the channel permits numbers (Section 8).
 6. Action and relevance (Section 11D): each prompt shows the narration's meaning as believable everyday action (Section 11D): the whole thought, no metaphor made literal, a supporting chart that does not dominate, no filler, nothing unnamed, and the prompt rules above.

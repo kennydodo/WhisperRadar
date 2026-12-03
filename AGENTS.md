@@ -5,6 +5,22 @@ Run: `python wr.py serve` (dashboard at http://127.0.0.1:8540). Tests: `python -
 Lint/typecheck: none. Backend: `whisperradar/` (stdlib Flask, SQLite at `data/whisperradar.db`).
 Docs: `README.md`. Key surfaces: dashboard/channels/transcripts (`webapp.py` + `dashboard.html`), Studio pipeline (`webapp.py` studio routes + `studio.py` + `templates/studio_detail.html`).
 
+## DONE (2026-12-03) - Single Videos page (`/single`, on master)
+
+Paste one or more video links (watch?v=, youtu.be, shorts, live, or a bare id) and get transcripts without watching the
+channel. `/single/add` validates links locally (`watch.parse_video_id`), then runs `webapp._add_single_videos` in the
+`make_job` slot (same slot as the dashboard's "Make it"): yt-dlp lookup without download (`watch.fetch_video_info`),
+file the video, set `videos.single = 1`, then the existing `_make_transcript`. One failed link does not stop the rest.
+- Channel: "auto" = the uploader's channel if it is watched, else the built-in **Unsorted** bucket; or pick a watched
+  channel / Unsorted explicitly. A video already in the DB keeps its channel and skips the lookup.
+- Unsorted is a real `channels` row (`db.UNSORTED_ID = "unsorted"`, kind `single`, `active = 0`) so every JOIN works;
+  `db.ensure_unsorted_channel` creates it and never reactivates it. `db.list_channels` leaves it out unless
+  `include_unsorted=True`, so the watched page, export, research and feed refresh never see it.
+- `/single/move` files a video under another channel; `pipeline.move_video_files` moves its audio/transcript into
+  that channel's genre folder. `/videos/make` and `/videos/delete` return to `/single` when the form sends `back=single`.
+- Nav link "Single Videos" added to every page with the top nav. Tests: `tests/test_single_videos.py` (no network).
+- NOT verified against live YouTube from the sandbox: try one real link after restarting the dashboard.
+
 ## DONE (2026-11-17) - prompt fidelity check for shotlists (branch feat/prompt-fidelity, OFF by default)
 
 Goal: every image prompt shows what ITS OWN cues say. With `studio.prompt_fidelity: true` in config.yaml the planning

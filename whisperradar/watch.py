@@ -18,6 +18,57 @@ _NS = {
 
 CHANNEL_ID_RE = re.compile(r"^UC[\w-]{22}$")
 
+# watch?v=, youtu.be/, /shorts/, /live/, /embed/ links, or a bare 11-char id
+_VIDEO_ID_RE = re.compile(
+    r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/|v/)"
+    r"|youtu\.be/)([\w-]{11})(?![\w-])"
+)
+_BARE_VIDEO_ID_RE = re.compile(r"^[\w-]{11}$")
+
+
+def parse_video_id(text: str) -> str | None:
+    """The YouTube video id in a link (or a bare id), else None."""
+    text = (text or "").strip()
+    if _BARE_VIDEO_ID_RE.match(text):
+        return text
+    match = _VIDEO_ID_RE.search(text)
+    return match.group(1) if match else None
+
+
+def fetch_video_info(video_url: str,
+                     cookies_from_browser: str | None = None) -> dict:
+    """Read ONE video's details with yt-dlp (no download).
+
+    Returns the same shape the feed paths store, plus the uploader's
+    channel: {video_id, title, url, published_at, view_count, duration,
+    channel_id, channel_name}."""
+    import yt_dlp
+
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": True,
+        "socket_timeout": 30,
+    }
+    if cookies_from_browser:
+        opts["cookiesfrombrowser"] = (cookies_from_browser,)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(video_url, download=False)
+    video_id = info.get("id")
+    if not video_id:
+        raise ValueError(f"Not a single video: {video_url}")
+    return {
+        "video_id": video_id,
+        "title": (info.get("title") or "").strip() or video_id,
+        "url": f"https://www.youtube.com/watch?v={video_id}",
+        "published_at": _published_at(info),
+        "view_count": info.get("view_count"),
+        "duration": info.get("duration"),
+        "channel_id": info.get("channel_id") or "",
+        "channel_name": info.get("channel") or info.get("uploader") or "",
+    }
+
 
 def fetch_channel_videos(channel_id: str, timeout: int = 30) -> list[dict]:
     req = urllib.request.Request(FEED_URL.format(channel_id=channel_id), headers=_HEADERS)

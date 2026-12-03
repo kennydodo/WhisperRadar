@@ -45,6 +45,26 @@ def move_channel_files(cfg, conn, channel_row, new_genre: str) -> int:
     return moved
 
 
+def move_video_files(cfg, conn, video_row, new_genre: str) -> int:
+    """Move ONE video's audio/transcript into `new_genre`'s folders (a single
+    video filed under another channel) and update the stored paths."""
+    new_genre = new_genre or "general"
+    moved = 0
+    for col, base_dir in (("audio_path", cfg.audio_dir),
+                          ("transcript_path", cfg.transcripts_dir)):
+        path = video_row[col]
+        if not path:
+            continue
+        src = Path(path)
+        dest = base_dir / new_genre / src.name
+        if src.exists() and src.resolve() != dest.resolve():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dest))
+            moved += 1
+            db.set_video(conn, video_row["video_id"], **{col: str(dest)})
+    return moved
+
+
 def import_history(cfg, conn, channel_row, limit: int | None = None) -> int:
     """Import a channel's full upload history into the backlog.
 
