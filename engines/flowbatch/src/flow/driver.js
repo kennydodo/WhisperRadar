@@ -455,8 +455,44 @@ export class FlowDriver {
       .catch(() => '');
   }
 
+  /**
+   * Flow replaced the "Aspect ratio" toggle group with a dropdown: a trigger
+   * button labelled "Aspect ratio: 16:9" that opens a menu of menuitemradio
+   * entries ("21:9 Cinematic", "16:9 Widescreen", ...). Open it, click the
+   * entry that starts with the wanted ratio and confirm the trigger now names
+   * it. A ratio that cannot be set throws instead of quietly keeping the old
+   * one, so a PL/PR shot is never saved at the wrong shape.
+   */
+  async chooseAspectFromMenu(trigger, ratio) {
+    const current = async () => ((await trigger.getAttribute('aria-label').catch(() => '')) ?? '').trim();
+    if ((await current()).endsWith(`: ${ratio}`)) return true;
+    const escaped = ratio.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wanted = new RegExp(`^\\s*${escaped}(\\s|$)`);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await trigger.click();
+      await sleep(500);
+      const item = this.page
+        .locator(".aspect-ratio-menu-panel [role='menuitemradio']")
+        .filter({ hasText: wanted })
+        .first();
+      if ((await item.count().catch(() => 0)) === 0) {
+        await this.page.keyboard.press('Escape').catch(() => {});
+        await sleep(300);
+        continue;
+      }
+      await item.click();
+      await sleep(500);
+      if ((await current()).endsWith(`: ${ratio}`)) return true;
+    }
+    throw new Error(`Aspect ratio "${ratio}" could not be selected in the Flow aspect-ratio menu (it shows "${await current()}").`);
+  }
+
   async setAspectRatio(ratio) {
     if (!ratio) return true;
+    const trigger = this.page.locator("button.aspect-ratio-menu-trigger, button[aria-label^='Aspect ratio']").first();
+    if ((await trigger.count().catch(() => 0)) > 0) {
+      return this.chooseAspectFromMenu(trigger, ratio);
+    }
     const group = await this.find('aspectRatioGroup', { timeout: 6000 });
     const option = await group.locator.locator(`button:has-text(${JSON.stringify(ratio)})`).first();
     if ((await option.count().catch(() => 0)) === 0) {
