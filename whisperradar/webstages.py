@@ -1816,7 +1816,7 @@ def run_storyboard(cfg, pid: int, transport, writer: str = "zai",
 
 def register_refs(plan_meta: dict, supplied: dict, used) -> None:
     """The shotlist's reference registry: only references some image attaches. A supplied
-    image the story merely suggests (OBJ_PHONE next to a generated OBJ_SMARTPHONE) stays out,
+    image the story merely suggests (OBJ_ITEM next to a generated OBJ_ITEM_ALT) stays out,
     and a leftover entry from an earlier plan that no row uses any more is dropped."""
     used = set(used)
     refs = plan_meta.setdefault("refs", {})

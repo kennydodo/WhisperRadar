@@ -327,7 +327,7 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         "OUTPUT: reply with ONE JSON object in ONE ```json block, as text in this chat (no "
         "file, no canvas, no download), and nothing after it:\n"
         '{"rows": [{"starts_with": "...", "scene": 1, "type": "SCN", "motion": "ZI", '
-        '"who": ["Joe"], "where": "kitchen", "objects": [], "status": "actual", "action": "..."}]}\n'
+        '"who": ["Name"], "where": "place", "objects": [], "status": "actual", "action": "..."}]}\n'
         "If you reach your output limit, stop after the last COMPLETE row. When I reply "
         '"continue", output ONLY the remaining rows in a new ```json block, no repetition, '
         "finishing the object.")
@@ -392,8 +392,8 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
         f"{budget_note}\n"
         "- Names every character in the row's `who` and shows the row's `where`.\n"
         "- When the row has `refs`, writes each ref's exact name in parentheses right after the "
-        "words that describe it, e.g. Joe (CH_JOE), the kitchen (BG_HOME_KITCHEN), the laptop "
-        "(OBJ_LAPTOP); a ref is never left unnamed and no other name is written.\n"
+        "words that describe it, e.g. Name (CH_NAME), the place (BG_PLACE), the item "
+        "(OBJ_ITEM); a ref is never left unnamed and no other name is written.\n"
         "- Optional `continues`: when the narration keeps the SAME people in the SAME place and "
         "arrangement as an earlier row (still seated at the same table, still standing at the "
         "same counter), give that earlier row's `n` so people do not swap sides or posture. Use "
@@ -527,8 +527,8 @@ def consistency_faults(rows, names, prompts_by_n: dict[int, dict],
 def name_refs(prompt: str, row: dict, refs, characters: dict | None = None,
               locations: dict | None = None, objects: dict | None = None) -> str:
     """The prompt with each of the row's refs written in parentheses after the first words
-    that describe it ("Joe (CH_JOE)", "the kitchen (BG_HOME_KITCHEN)", "the laptop
-    (OBJ_LAPTOP)"). A ref already named, or whose subject the prompt never mentions, is left
+    that describe it ("Name (CH_NAME)", "the place (BG_PLACE)", "the item
+    (OBJ_ITEM)"). A ref already named, or whose subject the prompt never mentions, is left
     as it is (consistency_faults then reports the missing ones)."""
     out = prompt
     todo = list(refs or [])
@@ -629,7 +629,7 @@ def library_refs(pdir) -> dict[str, list[str]]:
 
 
 def _norm_words(text: str) -> list[str]:
-    """Plain lower-case words, a possessive and a plural folded away: "Joe's apartments"
+    """Plain lower-case words, a possessive and a plural folded away: "Sam's apartments"
     and "joes apartment" give the same list."""
     text = re.sub(r"['\u2019]s\b", "s", str(text).lower())
     words = [w for w in re.findall(r"[a-z0-9]+", text) if w not in ("the", "a", "an")]
@@ -639,7 +639,7 @@ def _norm_words(text: str) -> list[str]:
 def match_library(kind: str, name: str, library) -> str:
     """The library stem (CH_/BG_/OBJ_ + kind) that IS this name, or "". Only unmistakable
     matches count: the same words in any order, an alias of the entry, or a single compound
-    word that ends in the entry's one word ("smartphone" is OBJ_PHONE). Two candidates are
+    word that ends in the entry's one word ("bookshelf" is OBJ_SHELF). Two candidates are
     no match at all - the person decides then."""
     words = _norm_words(name)
     if not words or not library:
@@ -796,8 +796,8 @@ _SYNONYMS = {"mother": ("mom", "mum", "mama"), "father": ("dad", "papa"),
 
 def required_words(name: str, refs=None) -> list[set]:
     """What the prompt must contain to show this character: a list of word groups, EVERY
-    group needing one of its words. A plain name needs the name; "Joe's mother" needs the
-    role (mother / mom), not "Joe"; "Joe's parents" needs both a mother and a father (or
+    group needing one of its words. A plain name needs the name; "Sam's mother" needs the
+    role (mother / mom), not "Sam"; "Sam's parents" needs both a mother and a father (or
     the word parents); "clinic receptionist" needs receptionist, not "clinic"."""
     n = " ".join(str(name).split())
     m = re.match(r"(?i)^(\w+)['\u2019]s\s+(.+)$", n)

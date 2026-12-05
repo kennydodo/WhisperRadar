@@ -375,7 +375,7 @@ def render_edit_html(sb: dict, title: str, pid: int, cues: dict[int, str],
     out.append(RESIZE_JS)
     out.append("<h2>Characters and their references</h2><div class='sum'>Each shot gets exactly the "
                "references of the people in its Who column. List one or more reference names "
-               "separated by commas (CH_JOE, CH_JOE_OLDER). Family members and age versions get "
+               "separated by commas (CH_NAME, CH_NAME_OLDER). Family members and age versions get "
                "their own names. Leave empty for a person who needs no reference.</div>"
                "<table><thead><tr><th>Who</th><th>Shots</th><th>Reference(s)</th></tr></thead><tbody>")
     for i, (w, refs) in enumerate(chars.items(), 1):
@@ -388,7 +388,7 @@ def render_edit_html(sb: dict, title: str, pid: int, cues: dict[int, str],
                "BG_ name is generated once, as the empty location, and attached to every shot set "
                f"there. Places shown in {sbmod.MIN_PLACE_ROWS} or more shots are suggested. Give two "
                "spellings of one place the same name to merge them; keep different places (Sam and "
-               "Beth's kitchen, Joe's bungalow kitchen) under different names. Empty = no "
+               "Ann's kitchen, Sam's cabin kitchen) under different names. Empty = no "
                "background reference.</div>"
                "<table><thead><tr><th>Where</th><th>Shots</th><th>Background reference</th></tr></thead><tbody>")
     for i, (w, bg) in enumerate(sorted(locs.items(), key=lambda kv: (-where_n.get(kv[0], 0), kv[0])), 1):
