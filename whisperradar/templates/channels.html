@@ -373,7 +373,7 @@
                 <select name="default_render_mode" class="rendermode-select">
                   <option value="">inherit</option>
                   {% for opt in ['flow', 'api'] %}
-                  <option value="{{ opt }}" {{ 'selected' if ch['default_render_mode'] == opt else '' }}>{{ 'flow (all shots on FlowBatch)' if opt == 'flow' else 'api (PL/PR via API, rest FlowBatch)' }}</option>
+                  <option value="{{ opt }}" {{ 'selected' if ch['default_render_mode'] == opt else '' }}>{{ 'flow (all shots on FlowBatch)' if opt == 'flow' else 'api (FlowBatch with API fallback)' }}</option>
                   {% endfor %}
                   {% if ch['default_render_mode'] and ch['default_render_mode'] not in ['flow', 'api'] %}
                   <option value="{{ ch['default_render_mode'] }}" selected>{{ ch['default_render_mode'] }} (saved)</option>

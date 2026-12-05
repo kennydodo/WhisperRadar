@@ -434,18 +434,19 @@ SPEC: list[dict] = [
         "key": "default_engine", "type": "choice", "default": "renderly",
         "choices": ["renderly", "flowbatch"],
         "label": "Image engine",
-        "help": "Which image pipeline new productions use. Renderly = its "
-                "API for PL/PR wide shots, FlowBatch for everything else; "
-                "FlowBatch = every shot on Google Flow.",
+        "help": "Which image pipeline new productions use. Renderly = every "
+                "shot on FlowBatch, with its API as a fallback for anything "
+                "FlowBatch could not render; FlowBatch = every shot on Google "
+                "Flow (same pipeline, API never started).",
     },
     {
         "key": "default_render_mode", "type": "choice", "default": "auto",
         "choices": ["auto", "flow", "api"],
         "label": "Render mode",
         "help": "flow = every shot on Google Flow through FlowBatch (same as "
-                "the FlowBatch engine); api = the Renderly engine (PL/PR "
-                "through the API (Gemini), the rest through FlowBatch); "
-                "auto = api.",
+                "the FlowBatch engine); api = the Renderly engine (every shot "
+                "through FlowBatch too, with the Renderly API kept as a "
+                "fallback); auto = api.",
     },
     {
         "key": "default_upscale", "type": "int", "default": 2, "min": 0, "max": 4,

@@ -1400,9 +1400,10 @@
       {% endif %}
       <div class="muted" style="font-size:12px; margin-bottom:8px">
         Render the missing shotlist images with the <b>Renderly</b> engine
-        (every shot except PL/PR through FlowBatch first, then the PL/PR wide
-        shots through its API / Gemini last) or with <b>FlowBatch</b> alone (every shot on Google Flow,
-        in its own signed-in profile, upscaled on the way out). Your choice is
+        (every shot through FlowBatch on Google Flow, with the Renderly API as
+        a fallback for any shot FlowBatch could not render) or with
+        <b>FlowBatch</b> alone (every shot on Google Flow, in its own signed-in
+        profile, upscaled on the way out). Your choice is
         remembered per production. Existing images are
         kept, only gaps are rendered. Upload your own images anytime.
       </div>
@@ -1410,10 +1411,13 @@
         <form class="row" method="post" action="/studio/{{ prod['id'] }}/images/render"
               onsubmit="return confirmRender(this)">
           <select name="engine" id="engine" title="Image engine">
-            <option value="renderly" {{ 'selected' if default_engine != 'flowbatch' else '' }}>Renderly (FlowBatch, then API for PL/PR)</option>
+            <option value="renderly" {{ 'selected' if default_engine != 'flowbatch' else '' }}>Renderly (FlowBatch, API fallback)</option>
             <option value="flowbatch" {{ 'selected' if default_engine == 'flowbatch' else '' }} {{ 'disabled' if not flowbatch_ready else '' }}>FlowBatch{{ '' if flowbatch_ready else ' - not installed' }}</option>
           </select>
-          <input type="hidden" name="render_mode" value="api">
+          <select name="render_mode" title="Render mode">
+            <option value="api" {{ 'selected' if (default_render_mode or 'api') == 'api' else '' }}>API (FlowBatch with API fallback)</option>
+            <option value="flow" {{ 'selected' if default_render_mode == 'flow' else '' }}>Flow (all shots on FlowBatch)</option>
+          </select>
           <span id="figwrap">
             <input type="text" name="flow_project_url" value="{{ flow_project_url_default }}"
                    placeholder="Google Flow project URL (optional)" style="width:300px"
@@ -1476,11 +1480,11 @@
           <input type="file" name="ref_files" accept=".png,.jpg,.jpeg,.webp" multiple required>
           <button type="submit" class="secondary">Add reference images</button>
         </form>
-        <div class="muted" style="font-size:12px; margin-top:8px">With the Renderly engine, WhisperRadar starts the Renderly API (engines\\renderly-api) when it is not running, so PL/PR shots, imports and upscaling work.</div>
+        <div class="muted" style="font-size:12px; margin-top:8px">With the Renderly engine, WhisperRadar starts the Renderly API (engines\\renderly-api) when it is not running, so it is available as the FlowBatch fallback and for imports and upscaling. Flow now renders 21:9, so PL/PR/PV pans go through Flow too.</div>
       </div>
       <script>
         var ENGINE_NOTE = {
-          renderly: 'FlowBatch renders every shot except PL/PR on Google Flow first; the Renderly API (paid Gemini credits) then renders the PL/PR wide shots last. PL/PR the API cannot do are finished by FlowBatch as 16:9.',
+          renderly: 'FlowBatch renders every shot on Google Flow (including 21:9 PL/PR/PV pans) first; the Renderly API (paid Gemini credits) is only the fallback for shots FlowBatch could not render.',
           flowbatch: 'FlowBatch drives Google Flow in its own signed-in Chrome profile and upscales the results itself. It waits out Flow rate limits, so a batch can take a long time.'
         };
         function currentEngine() {
@@ -1502,7 +1506,7 @@
           var engine = currentEngine();
           var what = engine === 'flowbatch'
             ? 'FlowBatch will open Chrome, drive Google Flow with your account and upscale the results.\nKeep the machine running until the batch finishes.'
-            : 'FlowBatch opens Chrome and drives Google Flow for every shot except PL/PR first; the PL/PR shots then go through the Renderly API and consume your Gemini credits.\nKeep the machine running until the batch finishes.';
+            : 'FlowBatch opens Chrome and drives Google Flow for every shot first; only shots it cannot render fall through to the Renderly API (paid Gemini credits).\nKeep the machine running until the batch finishes.';
           wrConfirm('Render the missing shotlist images now?\n\n' + what).then(function (ok) {
             if (!ok) return;
             form.dataset.wrConfirmed = '1';

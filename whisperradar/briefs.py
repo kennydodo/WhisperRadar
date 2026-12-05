@@ -332,16 +332,17 @@ _FLOW_SAFE_TABLE = """\
 FLOW_SAFE = MotionProfile(
     key="flow_safe",
     label="Flow-safe - zooms and vertical tilts only",
-    description="ST, ZI, ZO, PU, PD. No horizontal pans or panoramas: Google "
-                "Flow cannot render the wide canvases PL/PR/PV need, so "
-                "they would only render as push-ins.",
+    description="ST, ZI, ZO, PU, PD. No horizontal pans or panoramas: a calm, "
+                "front-on style that keeps every shot to the standard 16:9 "
+                "canvas (Flow does render 21:9 now, but this profile does not "
+                "use it).",
     allowed=("ST", "ZI", "ZO", "PU", "PD"),
     code_share_overrides={},
     slots={
         "MOTION_SECTION": f"""\
 ### Motion is assigned with composition, not after it
 
-This channel uses only these motion codes: ST, ZI, ZO, PU and PD. Never use PL, PR or PV - the image generator cannot render the extra-wide canvas a horizontal pan or a panorama needs, and a plan that uses them fails review. Ignore every rule elsewhere in this brief that asks for PL, PR or PV.
+This channel uses only these motion codes: ST, ZI, ZO, PU and PD. Never use PL, PR or PV - this channel stays front-on with no horizontal pans or panoramas, and a plan that uses them fails review. Ignore every rule elsewhere in this brief that asks for PL, PR or PV.
 
 ST (static) is the exception, not the default. Every other shot carries motion chosen while designing the image - the motion code determines the canvas and the subject placement, so it can never be stamped on afterward. Motion and composition must agree.
 

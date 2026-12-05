@@ -6,8 +6,10 @@ Covers the 2026-09 aspect work in WhisperRadar without any network or spend:
                  ImageGen --renderly requests the per-file "aspect" (21:9 for
                  PL/PR/PV; PU/PD deliberately stay 16:9 - the paid path never
                  spends a generation on a shape Flow gives away for free).
-  FlowBatch      prepare_flowbatch_job writes per-item aspectRatio (PU/PD =
-                 1:1); every other motion keeps the job default 16:9.
+                 The API is only a fallback now that Flow renders 21:9.
+  FlowBatch      prepare_flowbatch_job writes per-item aspectRatio (PL/PR/PV =
+                 21:9, PU/PD = 1:1); every other motion keeps the job default
+                 16:9.
   Quota fallback run_imagegen's exit 3 becomes RenderlyQuotaExhausted, and
                  autorun._run_images finishes the rest through FlowBatch.
 
@@ -42,10 +44,10 @@ RENDERLY_API_ASPECT = {
     "PV": "21:9",
 }
 # whisperradar/studio.py FLOWBATCH_ASPECT_BY_MOTION (job default 16:9 otherwise).
-# PV is listed explicitly even though it maps to the same 16:9 the job
-# default would give it anyway - Flow has no preset above 16:9, so PV
-# (like PL/PR) can't do better there. Explicit beats implicit.
-FLOWBATCH_ASPECT = {"PU": "1:1", "PD": "1:1", "PV": "16:9"}
+# Flow now offers 21:9, so the wide PL/PR/PV pans render on Flow at 21:9;
+# PU/PD keep 1:1.
+FLOWBATCH_ASPECT = {"PL": "21:9", "PR": "21:9", "PV": "21:9",
+                    "PU": "1:1", "PD": "1:1"}
 FLOWBATCH_DEFAULT = "16:9"
 
 
@@ -71,12 +73,13 @@ def _motion_of(file_name: str) -> str:
 
 
 class FlowbatchAspectTests(unittest.TestCase):
-    """prepare_flowbatch_job: PU/PD ask for 1:1, everything else inherits 16:9."""
+    """prepare_flowbatch_job: PL/PR/PV ask for 21:9, PU/PD for 1:1, the rest
+    inherit the 16:9 job default."""
 
-    def test_the_motion_table_matches_pu_pd_and_pv(self):
+    def test_the_motion_table_matches_the_wide_pans_and_tilts(self):
         self.assertEqual(studio.FLOWBATCH_ASPECT_BY_MOTION, FLOWBATCH_ASPECT)
 
-    def test_pu_pd_get_1_1_and_others_have_no_override(self):
+    def test_wide_pans_get_21_9_tilts_1_1_and_others_have_no_override(self):
         with wr_tmp.tempdir() as d:
             pid_dir = Path(d)
             data = _shotlist(MOTIONS)
@@ -94,9 +97,8 @@ class FlowbatchAspectTests(unittest.TestCase):
             for item in data["images"]:
                 motion = _motion_of(item["file"])
                 entry = by_file[item["file"]]
-                # PV's mapped value equals the job default (16:9), so an
-                # explicit-vs-absent aspectRatio key is an implementation
-                # detail; only check the value actually resolved matches.
+                # PV's mapped value is now 21:9; like PL/PR it no longer
+                # matches the job default, so it must be present.
                 if motion in FLOWBATCH_ASPECT:
                     self.assertEqual(
                         entry.get("aspectRatio", FLOWBATCH_DEFAULT),
@@ -189,11 +191,12 @@ class RenderlyExportBatchTests(unittest.TestCase):
 
 
 class RenderlySplitTests(unittest.TestCase):
-    """autorun._run_images, engine=renderly/mode=api: FlowBatch renders the
-    bulk FIRST (skipping PL/PR), then the paid API renders only PL/PR; what the
-    API could not do is finished by FlowBatch as 16:9 push-ins."""
+    """autorun._run_images, engine=renderly/mode=api: FlowBatch now renders the
+    whole shotlist FIRST (Flow offers 21:9, so PL/PR/PV go through Flow too).
+    The paid API is only the fallback for shots FlowBatch could not produce;
+    anything the API also misses gets a final FlowBatch pass."""
 
-    WIDE = ("PL", "PR")
+    WIDE = ("PL", "PR", "PV")
 
     def _run(self, motions, fake_api, fake_flow, label, preexisting=()):
         """Run _run_images with fakes that really write files, so the
@@ -270,68 +273,104 @@ class RenderlySplitTests(unittest.TestCase):
         return write(pdir, lambda m: m not in skip)
 
     @staticmethod
-    def _api_wide(pdir, write):
-        return write(pdir, lambda m: m in ("PL", "PR"))
+    def _flow_without_wide(pdir, write, skip):
+        return write(pdir, lambda m: m not in ("PL", "PR", "PV"))
 
-    def test_flow_renders_the_bulk_first_then_the_api_does_pl_pr(self):
-        detail, calls = self._run(MOTIONS, self._api_wide, self._flow_all,
-                                  "TEST order - normal")
-        self.assertEqual(calls, [("flow", self.WIDE), ("api", self.WIDE)])
+    @staticmethod
+    def _flow_misses_wide_on_first_pass():
+        """Flow renders the non-wide shots on its first pass and everything on
+        any later pass - the realistic 'FlowBatch left the wide shots for the
+        fallback, then finishes them' shape."""
+        state = {"passes": 0}
+
+        def flow(pdir, write, skip):
+            state["passes"] += 1
+            if state["passes"] == 1:
+                return write(pdir, lambda m: m not in ("PL", "PR", "PV"))
+            return write(pdir, lambda m: True)
+
+        return flow
+
+    @staticmethod
+    def _api_wide(pdir, write):
+        return write(pdir, lambda m: m in ("PL", "PR", "PV"))
+
+    def test_flow_renders_every_shot_so_the_api_is_not_used(self):
+        detail, calls = self._run(
+            MOTIONS,
+            lambda pdir, write: self.fail("the API must not run when Flow succeeds"),
+            self._flow_all, "TEST order - normal")
+        self.assertEqual(calls, [("flow", ())])
         self.assertIn("8 image(s)", detail)
-        self.assertIn("FlowBatch (rest) + Renderly API (PL/PR)", detail)
+        self.assertIn("FlowBatch", detail)
+        self.assertNotIn("quota-limited", detail)
+        self.assertNotIn("fallback", detail)
+
+    def test_api_is_the_fallback_for_what_flow_missed(self):
+        detail, calls = self._run(MOTIONS, self._api_wide,
+                                  self._flow_misses_wide_on_first_pass(),
+                                  "TEST order - flow missed wide")
+        self.assertEqual(calls, [("flow", ()), ("api", ())])
+        self.assertIn("8 image(s)", detail)
+        self.assertIn("fallback", detail)
         self.assertNotIn("quota-limited", detail)
 
-    def test_quota_wall_on_pl_pr_is_finished_by_flow_afterwards(self):
+    def test_quota_wall_on_the_fallback_is_finished_by_flow_afterwards(self):
         def api(pdir, write):
             # got one PL through, then the wall
             (pdir / "images" / "A04_PL.png").write_bytes(b"x")
             raise studio.RenderlyQuotaExhausted(1, "quota exceeded")
 
-        detail, calls = self._run(MOTIONS, api, self._flow_all,
+        detail, calls = self._run(MOTIONS, api,
+                                  self._flow_misses_wide_on_first_pass(),
                                   "TEST order - quota")
-        self.assertEqual(calls, [("flow", self.WIDE), ("api", self.WIDE),
-                                 ("flow", ())])
+        self.assertEqual(calls, [("flow", ()), ("api", ()), ("flow", ())])
         self.assertIn("8 image(s)", detail)
         self.assertIn("quota-limited", detail)
 
     def test_api_that_silently_misses_shots_is_topped_up_by_flow(self):
         def api(pdir, write):
             (pdir / "images" / "A04_PL.png").write_bytes(b"x")
-            return 1          # PR never made it
+            return 1          # PR/PV never made it
 
-        detail, calls = self._run(MOTIONS, api, self._flow_all,
+        detail, calls = self._run(MOTIONS, api,
+                                  self._flow_misses_wide_on_first_pass(),
                                   "TEST order - partial api")
         self.assertEqual([c[0] for c in calls], ["flow", "api", "flow"])
-        self.assertIn("PL/PR it missed", detail)
+        self.assertIn("8 image(s)", detail)
+        self.assertIn("missed", detail)
 
     def test_a_plain_api_failure_does_not_fall_back(self):
         def api(pdir, write):
             raise RuntimeError("ImageGen failed (exit 1): boom")
 
         with self.assertRaises(RuntimeError):
-            self._run(MOTIONS, api, self._flow_all, "TEST order - api failure")
+            self._run(MOTIONS, api, self._flow_without_wide,
+                      "TEST order - api failure")
 
     def test_the_api_is_never_called_when_flow_fails(self):
         def flow(pdir, write, skip):
             raise RuntimeError("FlowBatch failed (exit 1): boom")
 
         def api(pdir, write):
-            self.fail("PL/PR must not be paid for while the bulk is unfinished")
+            self.fail("the API must not run while the FlowBatch pass failed")
 
         with self.assertRaises(RuntimeError):
             self._run(MOTIONS, api, flow, "TEST order - flow failure")
 
-    def test_a_resume_skips_flow_when_only_pl_pr_are_left(self):
+    def test_a_resume_runs_flow_for_the_wide_shots_too(self):
         done = [f"A{i:02d}_{m}.png" for i, m in enumerate(MOTIONS, 1)
                 if m not in self.WIDE]
         detail, calls = self._run(MOTIONS, self._api_wide, self._flow_all,
                                   "TEST order - resume", preexisting=done)
-        self.assertEqual(calls, [("api", self.WIDE)])
+        self.assertEqual(calls, [("flow", ())])
 
-    def test_no_pl_pr_in_the_plan_means_flow_only(self):
-        detail, calls = self._run(["ST", "ZI", "ZO"], self._api_wide,
-                                  self._flow_all, "TEST order - no wide")
-        self.assertEqual(calls, [("flow", self.WIDE)])
+    def test_no_wide_in_the_plan_means_flow_only(self):
+        detail, calls = self._run(
+            ["ST", "ZI", "ZO"],
+            lambda pdir, write: self.fail("no API needed"),
+            self._flow_all, "TEST order - no wide")
+        self.assertEqual(calls, [("flow", ())])
         self.assertIn("FlowBatch", detail)
 
 
@@ -389,7 +428,9 @@ class AspectMatrixDocumentation(unittest.TestCase):
                           "PU": "16:9", "PD": "16:9", "PV": "21:9"})
 
     def test_flowbatch_matrix(self):
-        self.assertEqual(FLOWBATCH_ASPECT, {"PU": "1:1", "PD": "1:1", "PV": "16:9"})
+        self.assertEqual(FLOWBATCH_ASPECT,
+                         {"PL": "21:9", "PR": "21:9", "PV": "21:9",
+                          "PU": "1:1", "PD": "1:1"})
 
     def test_every_motion_is_covered(self):
         for motion in MOTIONS:

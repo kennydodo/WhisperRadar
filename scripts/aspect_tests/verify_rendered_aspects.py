@@ -27,8 +27,8 @@ from whisperradar.config import load_config  # noqa: E402
 from whisperradar import db, settings as settings_mod, studio  # noqa: E402
 
 from aspect_matrix import (  # noqa: E402
-    DEFAULT_ASPECT, RATIO_TOLERANCE, RENDERLY_API_MOTIONS,
-    flowbatch_aspect, motion_of, ratios_match, renderly_api_aspect,
+    DEFAULT_ASPECT, RATIO_TOLERANCE,
+    flowbatch_aspect, motion_of, ratios_match,
     renderly_engine_aspect,
 )
 
@@ -62,23 +62,13 @@ def _path_kind(eff) -> str:
 def _expected(kind: str, motion: str) -> str:
     if kind == "flowbatch":
         return flowbatch_aspect(motion)
-    # engine=renderly/mode=api: only PL/PR go to the paid API; the rest of the
-    # shotlist is rendered by the FlowBatch half of the same batch.
+    # engine=renderly/mode=api: FlowBatch renders every shot now (Flow offers
+    # 21:9); the paid API is only the fallback and honours the same ratio table.
     return renderly_engine_aspect(motion)
 
 
 def _requested_from_batch(pdir: Path, kind: str) -> dict:
     """file -> requested aspect, as recorded by the path itself."""
-    if kind == "renderly":
-        p = pdir / "out" / "image-batch.json"
-        if p.exists():
-            data = json.loads(p.read_text(encoding="utf-8"))
-            # export-batch writes an aspect for every missing file, but only the
-            # PL/PR slice actually reaches the API; FlowBatch's own ratio
-            # for the rest is read from flowbatch.json when present.
-            return {i["file"]: i.get("aspect") for i in data.get("images", [])
-                    if motion_of(i["file"]) in RENDERLY_API_MOTIONS}
-        return {}
     if kind == "flowbatch":
         p = pdir / "flowbatch.json"
         if p.exists():
@@ -87,7 +77,22 @@ def _requested_from_batch(pdir: Path, kind: str) -> dict:
             return {i["file"]: i.get("aspectRatio", default)
                     for i in data.get("images", [])}
         return {}
-    return {}
+    # renderly mode: FlowBatch renders every shot (21:9 included) and the paid
+    # API is only the fallback, so read the FlowBatch job first, then merge any
+    # per-file aspect export-batch recorded for the API's own files.
+    out = {}
+    p = pdir / "flowbatch.json"
+    if p.exists():
+        data = json.loads(p.read_text(encoding="utf-8"))
+        default = (data.get("defaults") or {}).get("aspectRatio", DEFAULT_ASPECT)
+        out.update({i["file"]: i.get("aspectRatio", default)
+                    for i in data.get("images", [])})
+    p = pdir / "out" / "image-batch.json"
+    if p.exists():
+        data = json.loads(p.read_text(encoding="utf-8"))
+        for i in data.get("images", []):
+            out.setdefault(i["file"], i.get("aspect"))
+    return out
 
 
 def main() -> int:

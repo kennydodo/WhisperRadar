@@ -1,7 +1,8 @@
 """Per-stage service management for the images stage.
 
 The only external service the images stage needs is the Renderly API (it now
-lives in engines\\renderly-api: PL/PR wide shots, imports and upscaling).
+lives in engines\\renderly-api: the FlowBatch fallback, imports and
+upscaling).
 FlowBatch is a CLI that starts and stops its own browser, so it is not a
 service. Once a batch finishes the API process is dead weight, so Auto Run
 should stop what it started.
@@ -256,4 +257,4 @@ def services_for(engine: str, mode: str) -> list[str]:
         return []          # a CLI: it starts and stops its own browser
     if mode == "flow":
         return []          # all shots on FlowBatch: no API involved
-    return ["renderly"]    # PL/PR go through the API (Gemini)
+    return ["renderly"]    # keep the API up as the FlowBatch fallback

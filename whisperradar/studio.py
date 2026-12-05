@@ -1043,8 +1043,10 @@ def run_imagegen(cfg, pid_dir: Path, channel=None, upscale=None,
 
 def effective_engine(engine: str | None, mode: str | None) -> str:
     """The image engine a production really uses. Render mode "flow" means
-    every shot on Google Flow through FlowBatch, whichever engine was picked; the Renderly engine otherwise renders
-    PL/PR through its API and everything else through FlowBatch."""
+    every shot on Google Flow through FlowBatch, whichever engine was picked;
+    the Renderly engine otherwise renders every shot on FlowBatch too, with
+    its API kept only as a fallback for shots FlowBatch could not produce
+    (Flow now offers 21:9, so PL/PR/PV no longer need the API)."""
     if engine == "flowbatch" or mode == "flow":
         return "flowbatch"
     return "renderly"
@@ -1086,11 +1088,11 @@ STYLE_TOO_LONG_BUDGET = 300
 # Per-shot aspect-ratio override for FlowBatch jobs (src/jobs/load.js already
 # reads item.aspectRatio, this just needed to be sent). Keyed by the motion
 # code suffix on the shot's file name (matches ImgToVideo.Cli export-batch's
-# own canvas/aspect table). Only motion codes Flow's own UI actually offers a
-# toggle for belong here - Flow's aspectRatioGroup is 16:9/4:3/1:1/3:4/9:16
-# with no 21:9, so PL/PR/PV pans stay on the job-wide "16:9" default and stay
-# push-ins after MotionEngine's overscan fallback; only PU/PD (1:1) benefit.
-FLOWBATCH_ASPECT_BY_MOTION = {"PU": "1:1", "PD": "1:1", "PV": "16:9"}
+# own canvas/aspect table). Flow now offers 21:9 alongside
+# 16:9/4:3/1:1/3:4/9:16, so the wide pan/panorama shots (PL/PR/PV) render on
+# Flow at 21:9 instead of falling back to 16:9 push-ins; PU/PD keep 1:1.
+FLOWBATCH_ASPECT_BY_MOTION = {"PL": "21:9", "PR": "21:9", "PV": "21:9",
+                              "PU": "1:1", "PD": "1:1"}
 
 
 def flowbatch_dir(cfg) -> Path | None:
@@ -1878,7 +1880,7 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
                 and item.get("prompt") and item["file"] not in existing):
             continue
         if skip and _shot_motion(item["file"]) in skip:
-            continue    # left for another engine (PL/PR go to the API)
+            continue    # left for another engine (the API fallback pass)
         # "continues": an earlier image whose people/arrangement this one keeps. It is
         # attached as one more reference, but only once that image is accepted in images\;
         # until then the shot waits for a later batch (a missing file cannot be attached).

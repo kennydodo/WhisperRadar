@@ -1813,66 +1813,62 @@ def _run_images(cfg, pid: int, mode: str | None = None,
                         cancel=cancel, project_url=flow_project_url)
                     source = "FlowBatch"
                 else:
-                    # Renderly engine: FlowBatch renders the bulk of the
-                    # shotlist FIRST (it is the slow, throttle-prone part and
-                    # most images come from it), skipping PL/PR. Only then does
-                    # the paid API render PL/PR (they need a canvas wider than
-                    # 16:9, and the API is the only path that can request
-                    # 21:9) - so a stalled, cancelled or re-planned production
-                    # has not spent money on them yet, and a resume round
-                    # never repeats the API pass. Whatever PL/PR the API could
-                    # not do (quota, outage) is finished by FlowBatch as 16:9
-                    # push-ins, same tradeoff as always.
-                    wide = ("PL", "PR")
-                    if round_no == 1 and studio.missing_shot_files(
-                            pdir, motions=wide):
-                        # the API pass comes last, so find out now, not hours
-                        # from now, that Renderly is not answering
+                    # Renderly engine. Flow now offers 21:9, so the wide
+                    # PL/PR/PV pans render on Flow with everything else
+                    # instead of being handed to the paid API. FlowBatch
+                    # runs the whole shotlist first; the Renderly API (paid
+                    # Gemini credits) is only the fallback for shots
+                    # FlowBatch could not produce (quota, outage, throttle),
+                    # so a healthy run spends nothing there. Whatever is
+                    # still missing after the API gets a final FlowBatch
+                    # pass, as always.
+                    if round_no == 1 and studio.missing_shot_files(pdir):
+                        # the API is now only a fallback, so a dead API
+                        # costs the safety net - warn early, do not block
                         try:
                             _chs, chan_err, _known = studio.renderly_channel_list(cfg)
                         except Exception as exc:  # noqa: BLE001
                             chan_err = str(exc)
                         if chan_err:
                             log(f"[auto-run] images: Renderly is not "
-                                f"answering ({chan_err}) - PL/PR will be "
-                                "rendered by FlowBatch as 16:9 if it is "
-                                "still down after the main batch")
+                                f"answering ({chan_err}) - the API fallback "
+                                "is unavailable; FlowBatch must finish every "
+                                "shot")
                     flow_count = 0
-                    if studio.missing_shot_files(pdir, exclude=wide):
+                    if studio.missing_shot_files(pdir):
                         flow_count = studio.run_imagegen_flowbatch(
                             cfg, pdir, pid, upscale=flow_upscale, log=log,
-                            cancel=cancel, project_url=flow_project_url,
-                            skip_motion=wide)
+                            cancel=cancel, project_url=flow_project_url)
                     if cancel and cancel():
                         raise studio.BatchCancelled(
-                            "stop requested - the PL/PR pass was not started")
+                            "stop requested - the API fallback pass was not started")
                     api_count = 0
                     quota_hit = False
                     api_note = False
-                    if studio.missing_shot_files(pdir, motions=wide):
+                    if studio.missing_shot_files(pdir):
                         try:
                             api_count = studio.run_imagegen(
                                 cfg, pdir, channel=renderly_channel,
-                                upscale=flow_upscale, motion_filter=wide)
+                                upscale=flow_upscale)
                         except studio.RenderlyQuotaExhausted as exc:
                             api_count = exc.generated
                             quota_hit = True
                             log(f"[auto-run] images: {exc} - the remaining "
-                                "PL/PR shots will go to FlowBatch too")
-                        if studio.missing_shot_files(pdir, motions=wide):
+                                "shots will go to FlowBatch too")
+                        if studio.missing_shot_files(pdir):
                             api_note = True
                             flow_count += studio.run_imagegen_flowbatch(
                                 cfg, pdir, pid, upscale=flow_upscale, log=log,
                                 cancel=cancel, project_url=flow_project_url)
                     count = api_count + flow_count
                     if quota_hit:
-                        source = ("FlowBatch (rest) + Renderly API "
-                                  "(PL/PR, quota-limited)")
+                        source = ("FlowBatch + Renderly API "
+                                  "(fallback, quota-limited)")
                     elif api_count and api_note:
-                        source = ("FlowBatch (rest) + Renderly API (PL/PR) + "
-                                  "FlowBatch (PL/PR it missed)")
+                        source = ("FlowBatch + Renderly API (fallback) + "
+                                  "FlowBatch (missed)")
                     elif api_count:
-                        source = "FlowBatch (rest) + Renderly API (PL/PR)"
+                        source = "FlowBatch + Renderly API (fallback)"
                     else:
                         source = "FlowBatch"
                 break
@@ -2545,9 +2541,9 @@ def stage_action(cfg, pid: int, stage: str) -> dict:
                       f"({_upscale_text(eff)}"
                       + (f", {refs} ref image(s)" if refs else "") + ")")
         else:
-            detail = (f"{len(missing)} missing image(s): PL/PR via Renderly "
-                      f"API (channel {eff['renderly_channel_name']}), the "
-                      f"rest via FlowBatch ({_upscale_text(eff)}"
+            detail = (f"{len(missing)} missing image(s) via FlowBatch "
+                      f"(Renderly API is only the fallback; channel "
+                      f"{eff['renderly_channel_name']}) ({_upscale_text(eff)}"
                       + (f", {refs} ref image(s)" if refs else "") + ")")
         return {"stage": stage, "action": "run", "detail": detail}
     if stage == "motion":
@@ -2630,7 +2626,7 @@ def _stage_params(cfg, pid: int, stage: str, log, cancel=None,
                   "cancel": cancel}
         if engine != "flowbatch":
             # FlowBatch drives Flow itself (no Renderly channel involved);
-            # the Renderly engine sends PL/PR to the API through a channel.
+            # the Renderly engine keeps its API channel as the fallback.
             params["renderly_channel"] = studio.resolve_renderly_channel(
                 cfg, eff["own_channel"], create=True)
         return params

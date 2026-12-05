@@ -7,14 +7,14 @@ Renderly test all assert against one table:
   motion code   the last "_" token of "<name>_<MOTION>.png"
 
   Renderly API  ImgToVideo.Cli export-batch writes out\\image-batch.json with
-                an "aspect" per file. Only PL/PR are ever sent to the API
-                (21:9); see RENDERLY_API_MOTIONS + renderly_engine_aspect().
-  engine split  the renderly engine splits one batch across its two halves:
-                PL/PR -> the paid API (21:9); everything else (ST/ZI/ZO,
-                PU/PD, PV) -> FlowBatch (16:9, or 1:1 for PU/PD). A quota
-                wall on the PL/PR slice falls those through to FlowBatch too.
-  FlowBatch     whisperradar/studio.py FLOWBATCH_ASPECT_BY_MOTION: PU/PD = 1:1,
-                PV = 16:9, every other motion the job default 16:9.
+                an "aspect" per file. Every motion is now rendered on Flow
+                (Flow offers 21:9), so the paid API is only a fallback; when
+                it is used it still honours the same per-motion aspect table.
+  engine split  the renderly engine runs the whole shotlist through FlowBatch
+                first (21:9 for PL/PR/PV, 1:1 for PU/PD, 16:9 otherwise); the
+                paid API only picks up whatever FlowBatch could not produce.
+  FlowBatch     whisperradar/studio.py FLOWBATCH_ASPECT_BY_MOTION: PL/PR/PV =
+                21:9, PU/PD = 1:1, every other motion the job default 16:9.
 
 Import this from anything under scripts\\aspect_tests. No dependencies.
 """
@@ -22,9 +22,9 @@ Import this from anything under scripts\\aspect_tests. No dependencies.
 MOTIONS = ["ST", "ZI", "ZO", "PL", "PR", "PU", "PD", "PV"]
 
 # --- the tables -------------------------------------------------------
-# The paid API is only ever asked for the wide pans; every other motion code is
-# served by FlowBatch on the same renderly engine.
-RENDERLY_API_MOTIONS = ("PL", "PR")
+# Flow renders every motion now (21:9 for the wide pans). The paid API is only
+# a fallback and is never systematically asked for the wide shots any more.
+RENDERLY_API_MOTIONS = ()
 
 RENDERLY_API_ASPECT = {
     "ST": "16:9", "ZI": "16:9", "ZO": "16:9",
@@ -33,7 +33,8 @@ RENDERLY_API_ASPECT = {
     "PV": "21:9",
 }
 
-FLOWBATCH_ASPECT_BY_MOTION = {"PU": "1:1", "PD": "1:1", "PV": "16:9"}
+FLOWBATCH_ASPECT_BY_MOTION = {"PL": "21:9", "PR": "21:9", "PV": "21:9",
+                              "PU": "1:1", "PD": "1:1"}
 
 DEFAULT_ASPECT = "16:9"
 
