@@ -916,6 +916,9 @@ def rules_text(profile, allow_refs: bool, supplied_refs: list[str],
         "adjectives) - the channel style is added by the app. Each prompt "
         f"stays under {limit} characters. No two prompts may be identical."
         + studio.density_planner_block(density),
+        _section("6C", template_text),
+        (briefs.device_overlay_block(getattr(profile, "text_overlays", False))
+         if getattr(profile, "device_overlay", False) else ""),
         _section("8", template_text),
         _section("11A", template_text),
         _section("11B", template_text),
@@ -944,7 +947,8 @@ def rules_text(profile, allow_refs: bool, supplied_refs: list[str],
             "diagrams (INF/PROC) carry none). The first ref is the dominant "
             "subject. A shot that shows a recurring character IS that "
             "character - cast them and attach their ref, never on anyone "
-            "else; each supplied character must appear somewhere. The "
+            "else; a supplied character or version the story never shows stays "
+            "unused; a version (age, outfit) is used only where the narration shows it. The "
             "on-screen presenter, if any, is the default person; she shares a story "
             "character's scene only when the narration supports it. "
             "Supplied references (use these names exactly, never write "

@@ -160,6 +160,9 @@ class MotionProfile:
     static_hold_tol: float = STATIC_LONG_TOLERANCE
     # the renderer draws text itself (shotlist "overlays"): no text in the images
     text_overlays: bool = False
+    # phone / laptop / tablet screens face away from the viewer and what they
+    # show floats beside them as a small neutral overlay (see device_overlay_block)
+    device_overlay: bool = False
 
     def slot_values(self) -> dict[str, str]:
         values = dict(STANDARD_SLOTS)
@@ -1033,7 +1036,7 @@ def _resolve_motion(key, min_hold=None, max_hold=None,
 def resolve_profile(key, min_hold=None, max_hold=None,
                     default_max: float | None = None,
                     custom=None, types=None, reveal=None,
-                    sfx=None, text_overlays=None,
+                    sfx=None, text_overlays=None, device_overlay=None,
                     vertical=False) -> MotionProfile:
     """The channel's effective profile: its motion preset, the channel's own
     hold range (seconds), its shot-type spec (`types`, see
@@ -1067,6 +1070,8 @@ def resolve_profile(key, min_hold=None, max_hold=None,
         prof = replace(prof, sfx=str(sfx).strip())
     if text_overlays:
         prof = replace(prof, text_overlays=True)
+    if device_overlay:
+        prof = replace(prof, device_overlay=True)
     if vertical:
         # a 9:16 picture: no sideways pans or tilts, only push in / pull back
         # / still (frames.VERTICAL_MOTIONS)
@@ -1302,6 +1307,47 @@ def text_overlay_block() -> str:
         "overlay words in the image prompt.\n")
 
 
+def device_overlay_block(text_drawn: bool = False) -> str:
+    """How a phone, laptop or tablet carries information on this channel.
+
+    A screen the viewer can SEE may show the figure or short message the narration
+    gives; a screen that is hidden shows nothing, and its figure floats beside the
+    device as a small neutral overlay. `text_drawn`: the renderer also draws the
+    text (Section 7C) - the pictures then carry no readable text at all, and the
+    narrated numbers come from the renderer, not from the writer."""
+    head = ("## SECTION 7D \u2014 PHONE, LAPTOP AND TABLET SCREENS "
+            "(overrides any other way of showing a screen)\n\n")
+    if text_drawn:
+        return head + (
+            "Section 7C applies to every screen: a device is drawn with NO readable text or numbers on it.\n"
+            "- The device shows a blank or softly glowing screen, or has its screen turned away from the "
+            "viewer (the plain back of a phone or tablet, a laptop seen from behind or from the side).\n"
+            "- A figure, amount or date the narration gives while a device is in the picture is drawn by "
+            "the renderer, as Section 7C says; write no `overlays` entry for it and put no figure in the picture. "
+            "Keep the frame position it needs empty, as 7C requires.\n"
+            "- Figures appear nowhere else in the picture: never on paper, receipts, statements, "
+            "notebooks, whiteboards or wall signs, which are drawn with no readable text.\n")
+    return head + (
+        "Whenever the narration puts a figure, amount, date or short message on a phone, laptop or tablet:\n"
+        "- The screen is VISIBLE to the viewer (the usual choice when the screen is the point of the shot): "
+        "it shows exactly what the narration says at that moment, with the same figures and currency signs, "
+        "and nothing it has not said yet. Keep it short: numerals, signs and simple icons, not sentences or "
+        "long text. Calm, neutral screen colors (white or light numerals on a soft dark slate screen).\n"
+        "- The screen is HIDDEN (the viewer sees only the plain back of the phone or tablet, or the laptop "
+        "from behind or from the side; use this when the person or the scene is the point of the shot): "
+        "describe nothing on the screen. The figure floats beside the device as a small-to-medium clean "
+        "overlay graphic, separate from the device and the person, for example: `the phone's screen faces "
+        "away from the viewer, who sees only its plain back; beside it a small, clean floating overlay "
+        "graphic (white numerals on a soft dark slate translucent panel) shows: $400`. Never large; it "
+        "stays clear of faces and the scene stays the main subject. Same figures, same currency signs, "
+        "nothing the narration has not said yet.\n"
+        "- A figure is shown ONLY in one of those two ways. Never on paper, receipts, statements, invoices, "
+        "notebooks, whiteboards, wall signs or any other prop: those are drawn with no readable text or "
+        "numbers, and handwriting is small and illegible. If no device fits the moment, leave the figure "
+        "out of the picture.\n"
+        "- A phone held to the ear on a call shows nothing and carries no overlay.\n")
+
+
 def sfx_block(sfx: str) -> str:
     """For a channel that has its own sound but no reveal shots: the plan may
     still name it on a shot (\"sfx\") and must use it instead of pop."""
@@ -1318,7 +1364,7 @@ def sfx_block(sfx: str) -> str:
 # by idea, explanatory visuals and motion, who is on screen, text in images, the
 # image content policy, showing the narrated action. Everything about shotlist.json,
 # references, filenames, cue timing, output safety and the final checklist is left out.
-STORYBOARD_SECTIONS = ("2", "5", "6B", "7C", "8", "11A", "11B", "11C", "11D")
+STORYBOARD_SECTIONS = ("2", "5", "6B", "6C", "7C", "7D", "8", "11A", "11B", "11C", "11D")
 _SECTION_RE = re.compile(r"^## SECTION (\d+[A-Z]?)\b", re.M)
 
 
@@ -1377,6 +1423,14 @@ def render_brief(template: str, profile: MotionProfile | None = None,
             text = text[:at] + text_overlay_block() + "\n" + text[at:]
         else:
             text = text.rstrip() + "\n\n" + text_overlay_block()
+    if profile.device_overlay:
+        marker = "## SECTION 8 "
+        at = text.find(marker)
+        block = device_overlay_block(profile.text_overlays)
+        if at >= 0:
+            text = text[:at] + block + "\n" + text[at:]
+        else:
+            text = text.rstrip() + "\n\n" + block
     if profile.sfx and not profile.reveal:
         text = text.rstrip() + "\n\n" + sfx_block(profile.sfx)
     if profile.reveal:

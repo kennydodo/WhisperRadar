@@ -246,7 +246,7 @@ h.addEventListener('dblclick',function(){cols[i].style.width=DEF[i]+'px';save()}
 
 def render_edit_html(sb: dict, title: str, pid: int, cues: dict[int, str],
                      statuses, types, stale=(), msg: str = "", error: str = "",
-                     provided=(), cap: int = 20) -> str:
+                     provided=(), cap: int = 20, library=None) -> str:
     """The storyboard as one editable form. Saving checks it again and clears
     the approval; Approve is a separate button."""
     rows = sb.get("rows") or []
@@ -356,9 +356,9 @@ def render_edit_html(sb: dict, title: str, pid: int, cues: dict[int, str],
             f"<td style='white-space:nowrap'><input class='c' style='width:34px;padding:4px 2px;text-align:center' name='scene_{n}' value='{_e(r.get('scene'))}'> "
             f"<select name='type_{n}' style='width:62px;padding:4px 0'>{tsel}</select> "
             f"<input class='c' style='width:38px;padding:4px 2px;text-align:center' name='motion_{n}' value='{_e(r.get('motion'))}'></td></tr>")
-    chars = sbmod.sync_characters(rows, sb.get("characters"))
-    locs = sbmod.sync_locations(rows, sb.get("locations"))
-    objs = sbmod.sync_objects(rows, sb.get("objects"))
+    chars = sbmod.sync_characters(rows, sb.get("characters"), library=library)
+    locs = sbmod.sync_locations(rows, sb.get("locations"), library=library)
+    objs = sbmod.sync_objects(rows, sb.get("objects"), library=library)
     obj_n: dict = {}
     for r in rows:
         for o in r.get("objects") or []:

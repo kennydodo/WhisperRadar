@@ -6909,8 +6909,13 @@ def shotlist_structural_faults(data: dict, cue_count: int,
     sb_chars = data.get("characters")
     sb_places = data.get("locations") if isinstance(data.get("locations"), dict) else {}
     sb_objects = data.get("objects") if isinstance(data.get("objects"), dict) else {}
+    # A shot with nobody in it may carry no "who" (older shotlists dropped an
+    # empty list): that is "nobody pictured", not "not built from a storyboard".
+    # One empty scene must not turn the reviewed-ref check off for every shot.
     sb_built = (isinstance(sb_chars, dict) and bool(shots)
-                and all(isinstance(sh.get("who"), list) for sh in shots))
+                and any(isinstance(sh.get("who"), list) for sh in shots)
+                and all(sh.get("who") is None or isinstance(sh.get("who"), list)
+                        for sh in shots))
     if sb_built:
         people = {}
         by_asset = {str(sh.get("asset")): sh for sh in shots}
@@ -6955,13 +6960,24 @@ def shotlist_structural_faults(data: dict, cue_count: int,
         attached = {ref_name(r) for r in (i.get("refs") or [])}
         named = {n for n, p in people.items()
                  if re.search(rf"\b{re.escape(p)}(?:'s)?\b", text)}
-        wrong = {n for n in named if not (group[n] & attached)}
-        if named:
+        # "his father (CH_FATHER)" does name Father: a lowercase use counts as
+        # naming for the ref that is attached, but never demands a ref by itself
+        # (a name like May or Will is also an ordinary word).
+        spelled = {n for n, p in people.items()
+                   if re.search(rf"\b{re.escape(p)}(?:'s)?\b", text, re.I)}
+        missing = {n for n in named if not (group[n] & attached)}
+        extra = set()
+        if named | spelled:
             for n in people:
-                if n not in named and group[n] & attached:
-                    wrong.add(n)
-        if wrong:
-            mixups.append(f"{i.get('file')}: {', '.join(sorted(wrong))}")
+                if n not in (named | spelled) and group[n] & attached:
+                    extra.add(n)
+        if missing or extra:
+            bits = [f"{n} (the prompt names {people[n]} but this ref is not attached)"
+                    for n in sorted(missing)]
+            bits += [f"{n} (attached, but the prompt never writes the name {people[n]}; "
+                     f"write it exactly as {people[n]} next to the tag)"
+                     for n in sorted(extra)]
+            mixups.append(f"{i.get('file')}: {'; '.join(bits)}")
     if mixups:
         faults.append(f"{len(mixups)} image(s) name a character without that "
                       f"character's ref, or attach a character ref the prompt "

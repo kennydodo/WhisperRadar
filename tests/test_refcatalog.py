@@ -97,9 +97,22 @@ class MatchTests(unittest.TestCase):
         self.assertNotIn("OBJ_SMARTPHONE", a)          # "phone" is not "smartphone" without an alias
         self.assertNotIn("BG_KITCHEN", a)
 
-    def test_a_variant_of_a_character_follows_the_name(self):
+    def test_a_variant_of_a_character_needs_its_own_word(self):
         a = self.active("Joe walks in.")
-        self.assertEqual({s for s in a if s.startswith("CH_")}, {"CH_JOE", "CH_JOE_OFFICE"})
+        self.assertEqual({s for s in a if s.startswith("CH_")}, {"CH_JOE"})     # not every outfit
+        b = self.active("Joe walks into the office.")
+        self.assertEqual({s for s in b if s.startswith("CH_")}, {"CH_JOE", "CH_JOE_OFFICE"})
+
+    def test_a_variant_can_be_brought_in_by_an_alias(self):
+        idx = {"refs": {"CH_JOE_OFFICE": {"aliases": ["the suit"]}}}
+        a = self.active("Joe puts on the suit.", library_index=idx)
+        self.assertIn("CH_JOE_OFFICE", a)
+
+    def test_a_name_without_a_plain_ref_keeps_its_variants(self):
+        with tempfile.TemporaryDirectory() as d:
+            files = [f for f in LIBRARY if f != "CH_JOE.png"]
+            _, pdir = make_production(d, "Joe walks in.", files=files)
+            self.assertIn("CH_JOE_OFFICE", rc.active_stems(pdir))
 
     def test_aliases_and_plurals(self):
         idx = {"refs": {"OBJ_SMARTPHONE": {"aliases": ["phone", "mobile"]},
@@ -154,7 +167,32 @@ class ActiveListTests(unittest.TestCase):
             rc.active_stems(pdir)
             (pdir / "script.md").write_text("Joe opens the laptop.", encoding="utf-8")
             a = rc.active_stems(pdir)
-            self.assertEqual(a, {"CH_MAYA", "OBJ_PAYSLIP", "CH_JOE", "CH_JOE_OFFICE", "OBJ_LAPTOP", "david_face"})
+            self.assertEqual(a, {"CH_MAYA", "OBJ_PAYSLIP", "CH_JOE", "OBJ_LAPTOP", "david_face"})
+
+    def test_a_list_saved_under_older_rules_is_rebuilt_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, pdir = make_production(d, "Joe walks in.")
+            # saved by the old rules: every variant of Joe was picked; the user also ticked a payslip
+            (pdir / "refs_active.json").write_text(json.dumps(
+                {"version": 1, "text_hash": "old", "auto": ["CH_JOE", "CH_JOE_OFFICE"],
+                 "added": ["OBJ_PAYSLIP"], "removed": []}), encoding="utf-8")
+            a = rc.active_stems(pdir)
+            self.assertIn("CH_JOE", a)
+            self.assertNotIn("CH_JOE_OFFICE", a)
+            self.assertIn("OBJ_PAYSLIP", a)                  # the user's own choice stays
+            saved = json.loads((pdir / "refs_active.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["rules"], rc.RULES)
+            rc.set_manual(pdir, add=["CH_JOE_OFFICE"])       # a later manual add is never rebuilt away
+            self.assertIn("CH_JOE_OFFICE", rc.active_stems(pdir))
+
+    def test_a_current_list_only_adds_when_the_script_changes(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, pdir = make_production(d, "Maya reads the payslip.")
+            rc.active_stems(pdir)
+            (pdir / "script.md").write_text("Maya reads the payslip. Joe walks in.", encoding="utf-8")
+            a = rc.active_stems(pdir)
+            self.assertIn("CH_MAYA", a)
+            self.assertIn("CH_JOE", a)
 
     def test_manual_choices_win_and_stay(self):
         with tempfile.TemporaryDirectory() as d:
@@ -172,11 +210,19 @@ class ActiveListTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             _, pdir = make_production(d, "A story about nothing.")
             (pdir / "shotlist.json").write_text(json.dumps(
-                {"refs": {"OBJ_LAPTOP": "refs/OBJ_LAPTOP.png"},
+                {"refs": {"OBJ_LAPTOP": "refs/OBJ_LAPTOP.png", "BG_KITCHEN": "refs/BG_KITCHEN.png"},
                  "images": [{"refs": ["BG_KITCHEN"]}]}), encoding="utf-8")
             a = rc.active_stems(pdir)
-            self.assertIn("OBJ_LAPTOP", a)
-            self.assertIn("BG_KITCHEN", a)
+            self.assertIn("BG_KITCHEN", a)                 # a shot attaches it
+
+    def test_a_ref_only_listed_in_the_registry_is_not_locked_in(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, pdir = make_production(d, "A story about nothing.")
+            (pdir / "shotlist.json").write_text(json.dumps(
+                {"refs": {"OBJ_LAPTOP": "refs/OBJ_LAPTOP.png", "BG_KITCHEN": "refs/BG_KITCHEN.png"},
+                 "images": [{"refs": ["BG_KITCHEN"]}]}), encoding="utf-8")
+            self.assertEqual(rc.used_stems(pdir), {"BG_KITCHEN"})
+            self.assertNotIn("OBJ_LAPTOP", rc.active_stems(pdir))
 
     def test_generated_refs_are_never_listed_as_supplied(self):
         with tempfile.TemporaryDirectory() as d:

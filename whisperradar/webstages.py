@@ -1814,6 +1814,21 @@ def run_storyboard(cfg, pid: int, transport, writer: str = "zai",
     return data
 
 
+def register_refs(plan_meta: dict, supplied: dict, used) -> None:
+    """The shotlist's reference registry: only references some image attaches. A supplied
+    image the story merely suggests (OBJ_PHONE next to a generated OBJ_SMARTPHONE) stays out,
+    and a leftover entry from an earlier plan that no row uses any more is dropped."""
+    used = set(used)
+    refs = plan_meta.setdefault("refs", {})
+    for name, path in supplied.items():
+        if name in used:
+            refs[name] = path
+            plan_meta.get("refPrompts", {}).pop(name, None)
+    for name in [n for n in refs if n not in used]:
+        refs.pop(name, None)
+        plan_meta.get("refPrompts", {}).pop(name, None)
+
+
 def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
                            log: Callable[[str], None] = print,
                            should_stop: Callable[[], bool] = lambda: False,
@@ -1858,9 +1873,10 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
     refs_note, ref_budget = "", 0
     disk_needed: dict = {}
     have = sorted(set(plan_meta.get("refs", {})) | set(supplied))
-    characters = sbmod.sync_characters(rows, sb.get("characters"), known=have)
-    locations = sbmod.sync_locations(rows, sb.get("locations"))
-    objects = sbmod.sync_objects(rows, sb.get("objects"))
+    library = sbmod.library_refs(pdir) if plan["allow_refs"] else {}
+    characters = sbmod.sync_characters(rows, sb.get("characters"), known=have, library=library)
+    locations = sbmod.sync_locations(rows, sb.get("locations"), library=library)
+    objects = sbmod.sync_objects(rows, sb.get("objects"), library=library)
     # the references of every row are decided by the reviewed maps, not by the writer
     row_refs = [sbmod.expected_refs(r, characters, locations, objects) if plan["allow_refs"] else []
                 for r in rows]
@@ -1949,10 +1965,9 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
     for rnd in range(1, STORYBOARD_PROMPT_ROUNDS + 2):
         if should_stop():
             raise StageFailed("Stopped by you.")
-        if supplied or disk_needed:
-            plan_meta.setdefault("refs", {}).update({**supplied, **disk_needed})
-            for nm in (*supplied, *disk_needed):
-                plan_meta.get("refPrompts", {}).pop(nm, None)
+        if plan["allow_refs"]:
+            register_refs(plan_meta, {**supplied, **disk_needed},
+                          {x for n in range(1, len(rows) + 1) for x in final_refs(by_n, n)})
         if plan["allow_refs"]:
             for n, r in enumerate(rows, 1):         # write each ref's name after its subject
                 if (by_n.get(n) or {}).get("prompt"):

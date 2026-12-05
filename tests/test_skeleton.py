@@ -254,7 +254,7 @@ class PromptTests(unittest.TestCase):
     def test_rules_are_short_and_carry_the_creative_rules(self):
         prof = briefs.get_profile("standard")
         rules = sk.rules_text(prof, True, ["MAYA.png"])
-        self.assertLess(len(rules), 15000)
+        self.assertLess(len(rules), 15500)
         self.assertIn("IMAGE CONTENT POLICY", rules)
         self.assertIn("EMOTIONAL REACTION", rules)
         self.assertIn("MAYA", rules)

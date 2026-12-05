@@ -2734,6 +2734,10 @@ def create_app(cfg) -> Flask:
             fields["brief_text_overlays"] = (
                 1 if (form.get("brief_text_overlays") or "").strip().lower()
                 in ("1", "on", "true") else None)
+        if "brief_device_overlay" in form:
+            fields["brief_device_overlay"] = (
+                1 if (form.get("brief_device_overlay") or "").strip().lower()
+                in ("1", "on", "true") else None)
         if "brief_sfx" in form:
             name = (form.get("brief_sfx") or "").strip()
             fields["brief_sfx"] = (
@@ -4231,6 +4235,7 @@ def create_app(cfg) -> Flask:
                 reveal=eff.get("brief_reveal"),
                 sfx=eff.get("brief_sfx"),
                 text_overlays=eff.get("brief_text_overlays"),
+                device_overlay=eff.get("brief_device_overlay"),
                 vertical=eff.get("frame") == "9:16"),
             brief_presentation=eff.get("brief_presentation") or "",
             render_target=eff["render_target"],
@@ -6396,7 +6401,8 @@ def create_app(cfg) -> Flask:
             storyboard_mod.beatsmod.TYPE_CODES,
             stale=storyboard_mod.out_of_date(sb),
             msg=request.args.get("msg", ""), error=request.args.get("error", ""),
-            provided=_storyboard_provided_refs(pdir), cap=studio.REFS_ON_THE_FLY_CAP)
+            provided=_storyboard_provided_refs(pdir), cap=studio.REFS_ON_THE_FLY_CAP,
+            library=storyboard_mod.library_refs(pdir))
         resp = make_response(page)
         resp.headers["Content-Type"] = "text/html; charset=utf-8"
         return resp

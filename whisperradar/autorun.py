@@ -1180,6 +1180,7 @@ def _run_shots(cfg, pid: int, provider: str | None = None,
             custom=eff.get("brief_custom"), types=eff.get("brief_types"),
             reveal=eff.get("brief_reveal"), sfx=eff.get("brief_sfx"),
             text_overlays=eff.get("brief_text_overlays"),
+            device_overlay=eff.get("brief_device_overlay"),
             vertical=eff.get("frame") == "9:16")
         presentation = eff.get("brief_presentation") or ""
         max_hold = profile.max_hold or eff["shotlist_max_hold_seconds"]

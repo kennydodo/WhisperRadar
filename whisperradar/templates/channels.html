@@ -756,6 +756,13 @@
                   <option value="1" {{ 'selected' if ch['brief_text_overlays'] else '' }}>on - images have no text; the renderer writes it</option>
                 </select>
               </label>
+              <label>phone / laptop screens
+                <select name="brief_device_overlay" style="width:290px"
+                        title="Off: no special rule for phone, laptop and tablet screens. On: a device whose screen the viewer can see shows only the figure or short message the narration gives, in calm neutral colors; a device with its screen turned away shows nothing and its figure floats beside it as a small, clean overlay. Figures appear nowhere else in the picture (never on paper, notes or signs). With 'text drawn by the renderer' also on, screens carry no readable text and the renderer draws the numbers. Applies to the planning brief, the storyboard writer and the shotlist judge.">
+                  <option value="">off - no special screen rule</option>
+                  <option value="1" {{ 'selected' if ch['brief_device_overlay'] else '' }}>on - visible screen shows the narrated figure; hidden screen gets a small overlay beside it</option>
+                </select>
+              </label>
               <label>sound effect
                 <input name="brief_sfx" list="sfx-names-{{ ch['id'] }}" style="width:200px"
                        value="{{ ch['brief_sfx'] or '' }}" placeholder="pop (default)"

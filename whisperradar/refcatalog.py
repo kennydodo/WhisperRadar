@@ -21,15 +21,18 @@ an image):
 
 Matching is deliberately plain words, never a model call:
   CH_   active when the character's name (first word of the name) or an alias
-        appears in the script or the subtitles. Characters are per story.
+        appears in the script or the subtitles. Characters are per story. A variant
+        (CH_JOE_OFFICE) also needs its own words ("office") in the story, unless the name has
+        no plain CH_JOE; put an alias on it to bring it in by another word.
   OBJ_/BG_/other  active when an alias appears or every word of the name does
         (OBJ_COIN_JAR needs "coin" and "jar"). Objects and places are reusable.
   always: true  active in every story (a presenter, a style anchor). Files that do
         not follow the CH_/BG_/OBJ_ naming default to always, so a channel's presenter
         is never dropped just because the narration does not say its name. A
         CH_ presenter needs "always": true set by hand.
-Anything the production already uses (shotlist registry, storyboard maps) stays
-active, so switching the filter on never breaks a plan.
+Anything a shot of the production actually attaches (shotlist images, storyboard
+compiled refs) stays active, so switching the filter on never breaks a plan. A reference
+that is only listed in the shotlist registry, with no shot using it, does not.
 
 A missing or broken JSON file never stops a run: the name still works, the
 description is derived from the file name, and a warning is returned.
@@ -50,6 +53,9 @@ CATALOG = "refs_catalog.json"
 ACTIVE = "refs_active.json"
 KINDS = ("CH", "BG", "OBJ")
 VERSION = 1
+# Bump when the matching rules change: a saved list made under older rules rebuilds its
+# automatic part once (the user's own added / removed choices are kept).
+RULES = 2
 
 
 # ---- names -------------------------------------------------------------------------------
@@ -224,7 +230,14 @@ def _has(joined: str, phrase: str) -> bool:
     return any(f" {c} " in joined for c in (p, p + "s", p + "es", p[:-1] if p.endswith("s") else p))
 
 
-def matches(stem: str, entry: dict, text: str) -> bool:
+def matches(stem: str, entry: dict, text: str, base_names: frozenset = frozenset()) -> bool:
+    """Is this reference suggested for the story text?
+
+    A character follows its first name. A VARIANT of that character (CH_JOE_OFFICE,
+    CH_JOE_OLDER) needs its own words too, so a story that only says "Joe" gets the plain
+    CH_JOE and not every age or outfit the channel ever made. `base_names` holds the first
+    names that have a plain, single-word reference; a name without one keeps matching
+    its variants on the first name alone, so a story is never left with no look for him."""
     joined = " " + " ".join(_words(text)) + " "
     if any(_has(joined, a) for a in entry.get("aliases") or []):
         return True
@@ -232,8 +245,23 @@ def matches(stem: str, entry: dict, text: str) -> bool:
     if not toks:
         return False
     if kind_of(stem) == "CH":
-        return _has(joined, toks[0])          # the person's name; later words are the variant
+        if not _has(joined, toks[0]):
+            return False                       # the person's name is not in the story
+        if len(toks) == 1 or toks[0] not in base_names:
+            return True
+        return all(_has(joined, t) for t in toks[1:])      # a variant: its own words too
     return all(_has(joined, t) for t in toks)
+
+
+def _base_names(cat: dict) -> frozenset:
+    """First names that have a plain one-word CH_ reference in the catalog."""
+    out = set()
+    for stem in cat:
+        if kind_of(stem) == "CH":
+            toks = name_tokens(stem)
+            if len(toks) == 1:
+                out.add(toks[0])
+    return frozenset(out)
 
 
 def used_stems(pdir) -> set[str]:
@@ -243,8 +271,8 @@ def used_stems(pdir) -> set[str]:
     out: set[str] = set()
     data, _ = _read_json(pdir / "shotlist.json")
     if isinstance(data, dict):
-        if isinstance(data.get("refs"), dict):
-            out.update(str(k) for k in data["refs"])
+        # The registry (data["refs"]) is NOT read: it also lists references no shot attaches,
+        # and counting those would lock every unused reference into the next plan for good.
         for im in data.get("images") or []:
             if isinstance(im, dict):
                 for r in im.get("refs") or []:
@@ -268,8 +296,12 @@ def _state(pdir) -> dict | None:
     if not isinstance(raw, dict):
         return None
     lst = lambda k: [str(x) for x in raw.get(k) or []]
+    try:
+        rules = int(raw.get("rules") or 0)
+    except (TypeError, ValueError):
+        rules = 0
     return {"text_hash": str(raw.get("text_hash") or ""), "auto": lst("auto"),
-            "added": lst("added"), "removed": lst("removed")}
+            "added": lst("added"), "removed": lst("removed"), "rules": rules}
 
 
 def _save_state(pdir, st: dict) -> None:
@@ -278,7 +310,8 @@ def _save_state(pdir, st: dict) -> None:
 
 
 def _suggest(pdir, cat: dict, text: str) -> list[str]:
-    return sorted({s for s, e in cat.items() if matches(s, e, text)} | used_stems(pdir))
+    bases = _base_names(cat)
+    return sorted({s for s, e in cat.items() if matches(s, e, text, bases)} | used_stems(pdir))
 
 
 def active_stems(pdir) -> set[str] | None:
@@ -294,11 +327,18 @@ def active_stems(pdir) -> set[str] | None:
         if not text.strip():
             return None
         st = {"text_hash": hashlib.sha1(text.encode("utf-8")).hexdigest(),
-              "auto": _suggest(pdir, cat, text), "added": [], "removed": []}
+              "auto": _suggest(pdir, cat, text), "added": [], "removed": [], "rules": RULES}
         _save_state(pdir, st)
     elif text.strip():
         h = hashlib.sha1(text.encode("utf-8")).hexdigest()
-        if h != st["text_hash"]:
+        if st.get("rules") != RULES:
+            # saved under older matching rules: a stale automatic pick (every variant of a
+            # character, say) would stay on for good, so rebuild the automatic part once
+            st["auto"] = _suggest(pdir, cat, text)
+            st["text_hash"] = h
+            st["rules"] = RULES
+            _save_state(pdir, st)
+        elif h != st["text_hash"]:
             st["auto"] = sorted(set(st["auto"]) | set(_suggest(pdir, cat, text)))
             st["text_hash"] = h
             _save_state(pdir, st)
@@ -333,7 +373,7 @@ def notes(pdir, names: list[str] | None = None) -> dict[str, str]:
 
 def set_manual(pdir, add=(), remove=()) -> dict:
     """The user's checkboxes: stems to force on / off. Kept across script changes."""
-    st = _state(pdir) or {"text_hash": "", "auto": [], "added": [], "removed": []}
+    st = _state(pdir) or {"text_hash": "", "auto": [], "added": [], "removed": [], "rules": RULES}
     added, removed = set(st["added"]), set(st["removed"])
     for s in add:
         added.add(s)

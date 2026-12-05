@@ -434,6 +434,12 @@ def build_shotlist(beats: list[dict], ranges: list[tuple[int, int]], style: str,
         for k in ("action", "note", "who", "where", "objects"):      # set by the storyboard flow only
             if b.get(k):
                 shot[k] = b[k]
+        # An empty "who" is information too (an establishing shot with nobody in
+        # it): keep it as [] so "every shot carries who" stays true for the whole
+        # production. Dropping it made one empty scene disable the reviewed-ref
+        # check for every shot.
+        if isinstance(b.get("who"), list) and "who" not in shot:
+            shot["who"] = []
         reveal = b.get("reveal")
         reveal_images = []
         if (isinstance(reveal, dict) and isinstance(reveal.get("starts_with"), list)

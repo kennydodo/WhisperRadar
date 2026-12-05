@@ -932,6 +932,8 @@ def for_production(conn, prod) -> dict:
         "brief_sfx": row_get(own, "brief_sfx") or "",
         # the renderer draws text (shotlist "overlays"): no text inside images
         "brief_text_overlays": 1 if row_get(own, "brief_text_overlays") else 0,
+        # device screens turned away, their figures as a small overlay beside them
+        "brief_device_overlay": 1 if row_get(own, "brief_device_overlay") else 0,
         # hold range (s) over the preset; None = the preset's / the global max
         "brief_min_hold": row_get(own, "brief_min_hold"),
         "brief_max_hold": row_get(own, "brief_max_hold"),

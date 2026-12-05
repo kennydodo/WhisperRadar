@@ -497,6 +497,7 @@ def _plan_inputs(cfg, pid: int, ctx: dict) -> dict:
         custom=eff.get("brief_custom"), types=eff.get("brief_types"),
         reveal=eff.get("brief_reveal"), sfx=eff.get("brief_sfx"),
         text_overlays=eff.get("brief_text_overlays"),
+        device_overlay=eff.get("brief_device_overlay"),
         vertical=eff.get("frame") == "9:16")
     max_hold = profile.max_hold or eff["shotlist_max_hold_seconds"]
     total_s = studio._srt_seconds(cues[-1]["end"])
@@ -644,6 +645,26 @@ def _hard_rules(plan: dict, eff: dict, ctx: dict, n_cues: int) -> str:
             "fault - it belongs in the shot's \"overlays\" (text, style, "
             "position, optional start/end seconds from the shot start, anim). "
             "An overlay must have a position the image prompt keeps empty.")
+    if getattr(profile, "device_overlay", False):
+        if profile.text_overlays:
+            lines.append(
+                "DEVICE SCREENS: a phone, laptop or tablet in an image prompt must show no readable "
+                "text or numbers on its screen (blank screen, or turned away from the viewer), and no "
+                "\"overlays\" entry may repeat a figure the narration says (the renderer shows those). "
+                "A figure written on any other prop (paper, notebook, sign, whiteboard) is a fault.")
+        else:
+            lines.append(
+                "DEVICE SCREENS: a figure, amount, date or message from the narration may appear in "
+                "only two ways. (a) On a phone, laptop or tablet screen the viewer can see, showing "
+                "exactly what the narration says at that moment (same figures and currency signs, "
+                "nothing not yet said), short and in calm neutral colors. (b) Beside a device whose "
+                "screen is turned away from the viewer, as a SMALL or MEDIUM floating overlay "
+                "described in the image prompt, in white or light numerals on a soft dark panel; a "
+                "large overlay, or one covering a face, is a fault. A figure on a paper, receipt, "
+                "notebook, whiteboard, sign or any other prop is a fault. A phone held to the ear "
+                "shows and carries nothing. A device screen showing a figure the narration does not "
+                "say is a fault. A shot with no device in it may leave a narrated figure out of "
+                "the picture: that is NOT a fault, and a device invented only to carry the figure is.")
     if profile.min_hold:
         lines.append(
             f"MINIMUM HOLD: this is a slow-paced channel - shots are meant "

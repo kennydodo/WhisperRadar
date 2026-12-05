@@ -611,22 +611,77 @@ def default_character_refs(name: str, known=()) -> list[str]:
     return [exact]
 
 
-def sync_characters(rows, current=None, known=()) -> dict:
+def library_refs(pdir) -> dict[str, list[str]]:
+    """{stem: [aliases]} of the reference images this production can use as they are: every
+    supplied image in its refs\\ folder (not only the ones the story text suggests) with the
+    aliases its catalog entry carries. {} when there is none or it cannot be read."""
+    try:
+        from . import refcatalog, studio
+        names = studio.find_supplied_refs(Path(pdir), active_only=False)
+        cat = refcatalog.catalog(pdir) if refcatalog.has_catalog(pdir) else {}
+    except Exception:
+        return {}
+    out = {Path(f).stem: [] for f in names}
+    for stem, entry in cat.items():
+        if stem in out:
+            out[stem] = [str(a) for a in (entry.get("aliases") or [])]
+    return out
+
+
+def _norm_words(text: str) -> list[str]:
+    """Plain lower-case words, a possessive and a plural folded away: "Joe's apartments"
+    and "joes apartment" give the same list."""
+    text = re.sub(r"['\u2019]s\b", "s", str(text).lower())
+    words = [w for w in re.findall(r"[a-z0-9]+", text) if w not in ("the", "a", "an")]
+    return [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words]
+
+
+def match_library(kind: str, name: str, library) -> str:
+    """The library stem (CH_/BG_/OBJ_ + kind) that IS this name, or "". Only unmistakable
+    matches count: the same words in any order, an alias of the entry, or a single compound
+    word that ends in the entry's one word ("smartphone" is OBJ_PHONE). Two candidates are
+    no match at all - the person decides then."""
+    words = _norm_words(name)
+    if not words or not library:
+        return ""
+    prefix = kind.upper() + "_"
+    found: list[str] = []
+    for stem, aliases in library.items():
+        if not stem.startswith(prefix):
+            continue
+        toks = _norm_words(stem[len(prefix):].replace("_", " "))
+        hit = sorted(toks) == sorted(words) or any(
+            sorted(_norm_words(a)) == sorted(words) for a in aliases or [])
+        if not hit and len(words) == 1 and len(toks) == 1 and len(toks[0]) >= 4 \
+                and words[0].endswith(toks[0]):
+            hit = True
+        if hit:
+            found.append(stem)
+    return found[0] if len(found) == 1 else ""
+
+
+def sync_characters(rows, current=None, known=(), library=None) -> dict:
     """{who-name: [CH_ref, ...]} for every name in the rows. Entries the person already
-    set are kept as they are (an empty list means: no reference for that character)."""
+    set are kept as they are (an empty list means: no reference for that character). A name
+    that is a supplied library character (or one of its aliases) gets that image."""
     cur = {k: list(v) for k, v in (current or {}).items() if isinstance(v, (list, tuple))}
     out: dict = {}
     for r in rows:
         for w in r.get("who") or []:
             if w not in out:
-                out[w] = cur[w] if w in cur else default_character_refs(w, known)
+                if w in cur:
+                    out[w] = cur[w]
+                else:
+                    lib = match_library("CH", w, library)
+                    out[w] = [lib] if lib else default_character_refs(w, known)
     return out
 
 
-def sync_locations(rows, current=None) -> dict:
+def sync_locations(rows, current=None, library=None) -> dict:
     """{where: BG_id or ""} for every place in the rows. A place shown in at least
-    MIN_PLACE_ROWS rows gets a suggested id; the person edits, merges (same id for two
-    spellings) or clears it."""
+    MIN_PLACE_ROWS rows gets a suggested id, and a place that is a supplied library
+    background gets that image however few rows show it; the person edits, merges (same id
+    for two spellings) or clears it."""
     cur = dict(current or {})
     count: dict = {}
     for r in rows:
@@ -638,14 +693,16 @@ def sync_locations(rows, current=None) -> dict:
         if w in cur:
             out[w] = str(cur[w] or "")
         else:
-            out[w] = f"BG_{_slug(w)}" if n >= MIN_PLACE_ROWS else ""
+            out[w] = match_library("BG", w, library) or (
+                f"BG_{_slug(w)}" if n >= MIN_PLACE_ROWS else "")
     return out
 
 
-def sync_objects(rows, current=None) -> dict:
+def sync_objects(rows, current=None, library=None) -> dict:
     """{object name: OBJ_id or ""} for every object listed in the rows. An object shown
     in MIN_OBJECT_ROWS or more rows gets an OBJ_ reference (so it looks the same each
-    time); fewer rows get none unless the person set one. The person edits, merges or
+    time), and an object that is a supplied library image gets that image however few rows
+    show it; the rest get none unless the person set one. The person edits, merges or
     clears entries; what they set is kept."""
     cur = dict(current or {})
     count: dict = {}
@@ -656,6 +713,8 @@ def sync_objects(rows, current=None) -> dict:
     for o, n in count.items():
         if o in cur:
             out[o] = str(cur[o] or "")
+        elif match_library("OBJ", o, library):
+            out[o] = match_library("OBJ", o, library)
         elif n >= MIN_OBJECT_ROWS:
             slug = _slug(o)
             out[o] = slug if slug.startswith("OBJ_") else f"OBJ_{slug}"
@@ -826,9 +885,10 @@ def save(pdir, rows, ranges, style="", faults=(), warnings=(), approved=False,
         objects = prev.get("objects")
     if compiled_refs is None:
         compiled_refs = prev.get("compiled_refs")
-    characters = sync_characters(rows, characters)
-    locations = sync_locations(rows, locations)
-    objects = sync_objects(rows, objects)
+    lib = library_refs(pdir)
+    characters = sync_characters(rows, characters, library=lib)
+    locations = sync_locations(rows, locations, library=lib)
+    objects = sync_objects(rows, objects, library=lib)
     out_rows = []
     for r, (a, z) in zip(rows, ranges):
         d = dict(r)

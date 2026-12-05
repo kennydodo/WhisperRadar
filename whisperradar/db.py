@@ -306,6 +306,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
                          # 1 = the renderer draws text itself (shotlist "overlays"):
                          # images are made WITHOUT readable text
                          ("brief_text_overlays", "INTEGER"),
+                         # 1 = a phone / laptop / tablet that carries figures or
+                         # messages is drawn with its screen turned away and the
+                         # information as a small floating overlay beside it
+                         ("brief_device_overlay", "INTEGER"),
                          # hold range (seconds) laid over the motion preset
                          ("brief_min_hold", "REAL"),
                          ("brief_max_hold", "REAL"),
@@ -1410,7 +1414,7 @@ _OWN_CHANNEL_FIELDS = {
     "shotlist_judge_provider", "render_target", "render_resolution",
     "generate_references", "flow_native_upscale", "brief_motion", "brief_presentation",
     "animate_enabled", "animate_seconds", "animate_model",
-    "brief_reveal", "brief_sfx", "brief_text_overlays", "brief_min_hold", "brief_max_hold", "brief_custom", "brief_types",
+    "brief_reveal", "brief_sfx", "brief_text_overlays", "brief_device_overlay", "brief_min_hold", "brief_max_hold", "brief_custom", "brief_types",
     "watched_channels",
     "renderly_channel_id", "renderly_channel_name",
 }
