@@ -1,0 +1,50 @@
+{# Settings > Google accounts: one-time Google setup and the sign-in of each own channel. #}
+{% set ga = google_accounts_view() %}
+<div class="panel">
+  <h2>Google accounts (YouTube Analytics)</h2>
+  <p class="muted">Sign in to Google once per channel so Research &rarr; Insights can read that channel's live numbers (click-through rate, watch time, traffic sources). Access is read-only. The sign-in happens on Google's own page; this app never sees your password.</p>
+
+  <h3 style="margin:14px 0 6px;font-size:14px">1. Google setup (once for all channels)</h3>
+  {% if not ga.ready %}
+  <ol class="muted" style="margin:0 0 10px 18px">
+    <li>In <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a> create a project and enable <b>YouTube Analytics API</b> and <b>YouTube Data API v3</b>.</li>
+    <li>Under <i>Google Auth platform &rarr; Audience</i> set the app to External and add every Google account that owns one of your channels as a <b>test user</b>.</li>
+    <li>Under <i>Clients</i> create a client of type <b>Desktop app</b> and paste its client id and secret below.</li>
+  </ol>
+  {% endif %}
+  <form method="post" action="/oauth/google/client" style="display:flex;gap:8px;flex-wrap:wrap">
+    <input type="hidden" name="back" value="settings">
+    <input type="text" name="client_id" value="{{ ga.client_id }}" placeholder="Client id (...apps.googleusercontent.com)" aria-label="Client id" style="flex:2;min-width:240px" autocomplete="off">
+    <input type="password" name="client_secret" placeholder="{{ 'Client secret (saved; leave empty to keep)' if ga.ready else 'Client secret' }}" aria-label="Client secret" style="flex:1;min-width:180px" autocomplete="off">
+    <button type="submit">Save</button>
+  </form>
+  <p class="muted" style="font-size:12px">The secret is stored only on this computer. Apps in Google's "Testing" status make you sign in again every 7 days. Sign-in returns to <code>{{ ga.redirect }}</code> (client type must be <b>Desktop app</b>).</p>
+
+  <h3 style="margin:14px 0 6px;font-size:14px">2. Your channels</h3>
+  {% if not ga.channels %}<p class="muted">Add your channels on the <a href="/my-channels">My Channels</a> page first.</p>{% endif %}
+  <style>
+    .ga-row { display: grid; grid-template-columns: minmax(180px, 1.2fr) minmax(200px, 2fr) 170px 120px;
+              gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+    .ga-row form { margin: 0; }
+    .ga-row button { width: 100%; box-sizing: border-box; height: 34px; padding: 0 10px; }
+    .ga-row .ga-name { font-weight: 700; }
+    @media (max-width: 760px) { .ga-row { grid-template-columns: 1fr 1fr; } }
+  </style>
+  {% for c in ga.channels %}
+  <div class="ga-row">
+    <span class="ga-name">{{ c.name }}</span>
+    {% if c.conn %}
+      <span class="muted">Connected as <b>{{ c.conn.title or c.conn.channel_id }}</b></span>
+      <a href="/research?tab=insights&scope={{ c.id }}" style="text-align:center">Open Insights &rarr;</a>
+      <form method="post" action="/oauth/google/disconnect"><input type="hidden" name="own" value="{{ c.id }}"><input type="hidden" name="back" value="settings"><button type="submit">Disconnect</button></form>
+    {% elif ga.ready %}
+      <span class="muted">Not connected</span>
+      <span></span>
+      <form method="post" action="/oauth/google/start"><input type="hidden" name="own" value="{{ c.id }}"><input type="hidden" name="back" value="settings"><button type="submit">Connect</button></form>
+    {% else %}
+      <span class="muted">Save the client id and secret first.</span><span></span><span></span>
+    {% endif %}
+  </div>
+  {% endfor %}
+  <p class="muted" style="font-size:12px">Use a browser where the right Google account is signed in (or choose "Use another account" on Google's page). If a channel is a brand account, Google then asks which channel to allow.</p>
+</div>

@@ -28,3 +28,33 @@ def velocity(snaps: list[dict]) -> dict | None:
         return None
     return {"per_day": (s1 - s0) / span, "delta": s1 - s0,
             "span_days": span, "latest": s1}
+
+
+def _when(text):
+    import datetime as _dt
+    try:
+        w = _dt.datetime.fromisoformat(str(text))
+    except (TypeError, ValueError):
+        return None
+    return w if w.tzinfo else w.replace(tzinfo=_dt.timezone.utc)
+
+
+def windows(snaps: list[dict], days=(7, 30)) -> dict | None:
+    """Subscriber change over the last 7 and 30 days from daily snapshots:
+    {"d7": +12, "d30": None, ...}. A window is None until the snapshots reach
+    back that far (a day of slack, since snapshots are taken about 22 hours
+    apart at the earliest). None when there are fewer than two snapshots."""
+    import datetime as _dt
+    pts = sorted(((_when(s.get("taken_at")), s.get("subscribers"))
+                  for s in snaps or []
+                  if s.get("subscribers") is not None
+                  and _when(s.get("taken_at"))), key=lambda p: p[0])
+    if len(pts) < 2:
+        return None
+    t1, s1 = pts[-1]
+    out = {}
+    for d in days:
+        target = t1 - _dt.timedelta(days=d) + _dt.timedelta(days=1)
+        older = [p for p in pts[:-1] if p[0] <= target]
+        out[f"d{d}"] = (s1 - older[-1][1]) if older else None
+    return out

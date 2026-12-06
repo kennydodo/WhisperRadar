@@ -442,5 +442,44 @@ class FoundTests(unittest.TestCase):
         self.assertEqual(got[2], "like: Rust vs Python")
 
 
+class KeywordTests(unittest.TestCase):
+    def test_default_window_is_thirty_days(self):
+        self.assertEqual(exploding.DEFAULTS["days"], 30)
+
+    def test_next_keywords_use_one_lookup_and_drop_the_phrase_itself(self):
+        asked = []
+
+        def suggest(q):
+            asked.append(q)
+            return ["stealth wealth", "Stealth Wealth habits", "stealth wealth meaning",
+                    "stealth wealth habits"]
+
+        got = exploding.keyword_ideas("  stealth   wealth ", suggest)
+        self.assertEqual(asked, ["stealth wealth"])
+        self.assertEqual(got, ["Stealth Wealth habits", "stealth wealth meaning"])
+
+    def test_wider_keywords_try_letters_and_modifiers_in_order(self):
+        asked = []
+
+        def suggest(q):
+            asked.append(q)
+            return [q + " one"]
+
+        got = exploding.keyword_ideas("coin jar", suggest, mode="more", limit=100)
+        self.assertEqual(len(asked), 26 + len(exploding.KEYWORD_MODIFIERS))
+        self.assertIn("coin jar a", asked)
+        self.assertIn("how to coin jar", asked)
+        self.assertEqual(got[0], "coin jar a one")             # letters keep their order
+        self.assertEqual(got[25], "coin jar z one")
+        self.assertEqual(len(got), len(set(w.lower() for w in got)))
+
+    def test_keywords_are_capped_and_failures_are_soft(self):
+        many = exploding.keyword_ideas("x", lambda q: [f"{q} {i}" for i in range(50)], mode="more")
+        self.assertEqual(len(many), exploding.KEYWORD_LIMIT)
+        self.assertEqual(exploding.keyword_ideas("x", lambda q: None, mode="more"), [])
+        self.assertEqual(exploding.keyword_ideas("   ", lambda q: ["a"]), [])
+        self.assertEqual(len(exploding.clean_phrase("y" * 200)), 80)
+
+
 if __name__ == "__main__":
     unittest.main()

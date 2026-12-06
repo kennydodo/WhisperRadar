@@ -2,6 +2,7 @@
 their own norm (see exploding.py). New file so webapp.py needs two lines."""
 from __future__ import annotations
 
+import time
 from urllib.parse import quote
 
 from flask import jsonify, redirect, request
@@ -9,12 +10,25 @@ from flask import jsonify, redirect, request
 from . import db, demand, exploding, outliers, youtube_api
 
 
-def register(app, cfg, research_job) -> None:
+def register(app, base_cfg, research_job) -> None:
+    cfg = base_cfg
     def _watched() -> set[str]:
         conn = db.connect(cfg.db_path)
         try:
             db.init_db(conn)
             return {c["channel_id"] for c in db.list_channels(conn)}
+        finally:
+            conn.close()
+
+    def _scope_name(c) -> str:
+        sid = getattr(c, "exploding_scope", "")
+        if not sid:
+            return ""
+        conn = db.connect(c.db_path)
+        try:
+            db.init_db(conn)
+            row = db.get_own_channel(conn, sid)
+            return row["name"] if row else ""
         finally:
             conn.close()
 
@@ -66,6 +80,7 @@ def register(app, cfg, research_job) -> None:
 
     def view() -> dict:
         """Everything the _exploding.html partial shows."""
+        cfg = exploding.for_request(base_cfg)
         args = request.args
         data = exploding.load(cfg)
         watched = _watched()
@@ -108,12 +123,14 @@ def register(app, cfg, research_job) -> None:
                   "xsubs": args.get("xsubs", ""),
                   "xnew": args.get("xnew") == "1", "xq": xq},
             "phrases": found_by,
+            "scope_name": _scope_name(cfg),
         }
 
     app.jinja_env.globals["exploding_view"] = view
 
     @app.post("/research/exploding/run")
     def exploding_run():
+        cfg = exploding.for_request(base_cfg)
         if research_job.running:
             return _back(error="A research job is already running")
         queries = exploding.clean_queries(request.form.get("queries") or "")
@@ -147,6 +164,7 @@ def register(app, cfg, research_job) -> None:
 
     @app.post("/research/exploding/snowball")
     def exploding_snowball():
+        cfg = exploding.for_request(base_cfg)
         if research_job.running:
             return _back(error="A research job is already running")
         data = exploding.load(cfg)
@@ -185,6 +203,7 @@ def register(app, cfg, research_job) -> None:
     @app.post("/research/exploding/rescore")
     def exploding_rescore():
         """Judge the saved upload histories again with new thresholds: no API."""
+        cfg = exploding.for_request(base_cfg)
         opts = _opts(request.form)
         res = exploding.rescore(cfg, opts, watched=_watched())
         return _back(msg=f"Re-scored {res['channels']} saved channel(s) with "
@@ -192,6 +211,7 @@ def register(app, cfg, research_job) -> None:
 
     @app.post("/research/exploding/dismiss")
     def exploding_dismiss():
+        cfg = exploding.for_request(base_cfg)
         cid = (request.form.get("channel_id") or "").strip()
         if cid:
             exploding.dismiss(cfg, cid)
@@ -203,3 +223,27 @@ def register(app, cfg, research_job) -> None:
         seeds = exploding.clean_queries(request.args.get("q") or "", 4)
         out = exploding.expand_queries(seeds, demand.suggestions, per_seed=3)
         return jsonify(queries=out)
+
+    keyword_cache: dict = {}      # (phrase, mode) -> (time, keywords); in memory
+
+    @app.get("/research/exploding/keywords")
+    def exploding_keywords():
+        """Related keywords for one phrase, for the clickable keyword
+        explorer. YouTube autocomplete only: free, no API units, and not a
+        search volume. mode=more also tries phrase + each letter and the
+        phrase after how to / why / what / best / vs."""
+        phrase = exploding.clean_phrase(request.args.get("q"))
+        mode = "more" if request.args.get("mode") == "more" else "next"
+        if not phrase:
+            return jsonify(phrase="", mode=mode, keywords=[])
+        key = (phrase.lower(), mode)
+        hit = keyword_cache.get(key)
+        if hit and time.time() - hit[0] < 86400:
+            words = hit[1]
+        else:
+            words = exploding.keyword_ideas(phrase, demand.suggestions, mode)
+            if words:            # an offline lookup must not be remembered
+                if len(keyword_cache) > 500:
+                    keyword_cache.clear()
+                keyword_cache[key] = (time.time(), words)
+        return jsonify(phrase=phrase, mode=mode, keywords=words)

@@ -1,0 +1,77 @@
+{# Research > My channel: your own numbers. #}
+{% set mc = mychannel_view() %}{% set sm = mc.sum %}
+<div class="panel">
+  <div class="sect">My channel</div>
+  {% if not mc.own %}
+    <div class="note">Add your channel on the <a href="/my-channels">My Channels</a> page first, then come back.</div>
+  {% elif not mc.cur %}
+    <div class="note">Pick one of your own channels in <b>Research for</b> at the top of the page. This tab shows the channel chosen there.</div>
+  {% elif not mc.key %}
+    <div class="note">This needs the YouTube API key. Add it on the <a href="/research?tab=channels">Channels</a> tab (it stays on this computer).</div>
+  {% else %}
+  <div class="note" style="margin-bottom:8px">Channel: <b>{{ mc.cur.name }}</b> (change it in "Research for" above){% if mc.auto.done %} &middot; loaded from YouTube just now{% endif %}</div>
+  {% if mc.auto.error %}<div class="banner err">Could not load this channel automatically: {{ mc.auto.error }}</div>{% endif %}
+  {% if not mc.cur.youtube_handle %}<div class="note">Enter this channel's @handle below once. After that its numbers load automatically whenever you open it.</div>{% endif %}
+  <form method="post" action="/research/mychannel/refresh" class="kx-search">
+    <input type="hidden" name="own" value="{{ mc.cur.id }}">
+    <input type="text" name="handle" value="{{ mc.cur.youtube_handle or '' }}" maxlength="120" placeholder="Your @handle or channel link" aria-label="YouTube handle" style="flex:1;min-width:200px">
+    <button type="submit">Refresh from YouTube</button>
+  </form>
+  <div class="note">A refresh costs about 3 API units (quota left today: {{ mc.left }}) and adds one point a day to the growth lines.{% if mc.rec %} Last refreshed {{ mc.rec.at[:16]|replace('T', ' ') }} UTC.{% endif %}</div>
+  {% endif %}
+</div>
+
+{% if sm %}
+<div class="grid2">
+  <div class="panel">
+    <div class="sect">Subscribers</div>
+    <div style="font-size:34px;font-weight:700">{{ '{:,}'.format(sm.subs) if sm.subs is not none else 'hidden' }}</div>
+    {% if sm.sub_bar is not none %}<div class="bar" style="width:100%;height:10px;margin:6px 0 2px"><i style="width:{{ sm.sub_bar }}%"></i></div>
+      <div class="muted" style="font-size:12px;display:flex;justify-content:space-between"><span>{{ '{:,}'.format(sm.sub_goal[0]) }}</span><span>next goal {{ '{:,}'.format(sm.sub_goal[1]) }}</span></div>{% endif %}
+    {% if sm.sub_line %}<svg viewBox="0 0 220 46" width="100%" height="46" preserveAspectRatio="none" aria-label="Subscribers over time"><polyline points="{{ sm.sub_line }}" fill="none" stroke="var(--accent)" stroke-width="2"/></svg>{% else %}<div class="note">The growth line appears after refreshes on two different days.</div>{% endif %}
+  </div>
+  <div class="panel">
+    <div class="sect">Views</div>
+    <div style="font-size:34px;font-weight:700">{{ '{:,}'.format(sm.views) if sm.views is not none else '-' }}</div>
+    {% if sm.view_bar is not none %}<div class="bar" style="width:100%;height:10px;margin:6px 0 2px"><i style="width:{{ sm.view_bar }}%"></i></div>
+      <div class="muted" style="font-size:12px;display:flex;justify-content:space-between"><span>{{ '{:,}'.format(sm.view_goal[0]) }}</span><span>next goal {{ '{:,}'.format(sm.view_goal[1]) }}</span></div>{% endif %}
+    {% if sm.view_line %}<svg viewBox="0 0 220 46" width="100%" height="46" preserveAspectRatio="none" aria-label="Views over time"><polyline points="{{ sm.view_line }}" fill="none" stroke="var(--green)" stroke-width="2"/></svg>{% endif %}
+  </div>
+</div>
+
+{% if sm.latest %}{% set L = sm.latest %}
+<div class="panel">
+  <div class="sect">Latest video</div>
+  <div class="kx-hero">
+    <a class="vthumb" style="flex:0 0 220px" href="https://youtu.be/{{ L.video_id }}" target="_blank" rel="noopener"><img src="https://i.ytimg.com/vi/{{ L.video_id }}/mqdefault.jpg" alt="" loading="lazy"></a>
+    <div style="flex:1;min-width:240px">
+      <div class="vtitle" style="-webkit-line-clamp:3">{{ L.title }}</div>
+      <div class="tiles" style="margin-top:10px">
+        <div class="tile"><div class="k">Views</div><div class="v">{{ mc.fmt(L.views) }}</div><div class="s">{{ mc.fmt_age(L.age_days) }} old</div></div>
+        <div class="tile"><div class="k">Against your usual</div>
+          {% if sm.perf is not none %}<div class="v" style="color:var(--{{ 'green' if sm.perf >= 0.1 else ('red' if sm.perf <= -0.1 else 'amber') }})">{{ '%+.0f' % (sm.perf * 100) }}%</div><div class="s">usual = {{ mc.fmt(sm.usual) }} views</div>
+          {% else %}<div class="v muted">&mdash;</div><div class="s">needs 3 videos over 2 weeks old</div>{% endif %}</div>
+        {% if sm.rank %}<div class="tile"><div class="k">Ranking</div><div class="v">{{ sm.rank[0] }}/{{ sm.rank[1] }}</div><div class="s">among your last {{ sm.rank[1] }} long videos</div></div>{% endif %}
+      </div>
+      <div style="margin-top:10px"><a href="/research?tab=comments&v={{ L.video_id }}">Read its comments &rarr;</a></div>
+    </div>
+  </div>
+  {% if L.age_days is not none and L.age_days < 14 %}<div class="note">This video is still young, so its rating moves while views come in.</div>{% endif %}
+</div>
+{% endif %}
+
+<div class="panel" style="padding:0">
+  <div style="padding:14px 16px 4px"><div class="sect" style="margin:0">Recent uploads</div></div>
+  <table><thead><tr><th>video</th><th class="num">views</th><th class="num">vs usual</th><th class="num hide-sm">age</th><th></th></tr></thead><tbody>
+  {% for r in sm.rows[:15] %}<tr>
+    <td class="title"><a href="https://youtu.be/{{ r.video_id }}" target="_blank" rel="noopener">{{ r.title }}</a>{% if r.short %} <span class="muted">Short</span>{% endif %}</td>
+    <td class="num">{{ mc.fmt(r.views) }}</td>
+    <td class="num">{% if r.vs_usual is not none %}<span class="mult {{ 'm10' if r.vs_usual >= 10 else ('m5' if r.vs_usual >= 5 else 'm3') }}">{{ '%.1f' % r.vs_usual }}x</span>{% else %}<span class="muted">-</span>{% endif %}</td>
+    <td class="num hide-sm">{{ mc.fmt_age(r.age_days) }}</td>
+    <td class="num"><a href="/research?tab=comments&v={{ r.video_id }}">comments</a></td></tr>{% endfor %}
+  </tbody></table>
+  <div class="note" style="padding:0 16px 12px">"Usual" is the median of your long videos at least two weeks old{% if sm.usual %} ({{ mc.fmt(sm.usual) }} views){% endif %}. Public numbers only: click-through rate and watch time need YouTube Analytics.</div>
+</div>
+{% elif mc.cur and mc.key %}
+<div class="panel muted">Nothing saved for this channel yet. Enter the @handle and press Refresh from YouTube.</div>
+{% endif %}

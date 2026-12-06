@@ -1,0 +1,66 @@
+{# Research > Videos: the outlier finder. Needs rows, matched, vf, vurl, page, pages. #}
+{% macro chip(label, name, options, current) %}
+<label class="fchip{{ ' on' if current|string not in ('', '0') else '' }}"><span>{{ label }}</span>
+  <select name="{{ name }}" onchange="this.form.submit()">
+    {% for val, text in options %}<option value="{{ val }}" {{ 'selected' if current|string == val|string else '' }}>{{ text }}</option>{% endfor %}
+  </select></label>
+{% endmacro %}
+{% set sv = videosearch_view() %}
+<div class="fchips" style="margin-bottom:10px">
+  <a class="fchip{{ '' if sv.src == 'youtube' else ' on' }}" href="/research?tab=videos">Watched channels</a>
+  <a class="fchip{{ ' on' if sv.src == 'youtube' else '' }}" href="/research?tab=videos&src=youtube">All YouTube</a>
+</div>
+{% if sv.src == 'youtube' %}{% include '_research_ytsearch.html' %}{% else %}
+<div class="panel">
+  <form method="get" action="/research" id="vform">
+    <input type="hidden" name="tab" value="videos">
+    <div class="kx-search">
+      <input type="search" name="q" value="{{ vf.q }}" maxlength="80" aria-label="Search titles" placeholder="Find an outlier video: type a word from the title">
+      <button type="submit">Search</button>
+    </div>
+    <div class="fchips">
+      {{ chip('Outlier', 'mult', [('1','Any'),('2','2x+'),('3','3x+'),('5','5x+'),('10','10x+'),('20','20x+')], vf.mult if vf.mult != '1' else '1') }}
+      {{ chip('Views', 'minviews', [('0','Any'),('1000','1K+'),('10000','10K+'),('100000','100K+'),('1000000','1M+')], vf.minviews) }}
+      {{ chip('Views / hour', 'minvph', [('0','Any'),('1','1+'),('5','5+'),('20','20+'),('50','50+')], vf.minvph) }}
+      {{ chip('Published', 'age', [('','Any time'),('7','Last 7 days'),('30','Last 30 days'),('90','Last 90 days'),('365','Last year')], vf.age) }}
+      {{ chip('Length', 'len', [('','Any'),('short','Shorts'),('lt5','Under 5 min'),('5to20','5 to 20 min'),('gt20','Over 20 min')], vf.len) }}
+      <label class="fchip{{ ' on' if vf.channel else '' }}"><span>Channel</span>
+        <select name="channel" onchange="this.form.submit()"><option value="">All watched</option>
+          {% for c in channels %}<option value="{{ c.channel_id }}" {{ 'selected' if vf.channel == c.channel_id else '' }}>{{ c.name }}</option>{% endfor %}
+        </select></label>
+      {{ chip('Shorts', 'shorts', [('hide','Hide'),('show','Show')], '' if vf.shorts == 'hide' else 'show') }}
+      {{ chip('Sort', 'sort', [('multiplier','Outlier'),('views','Views'),('vph','Views / hour'),('recent','Newest'),('breakout','Breakout')], '' if vf.sort == 'multiplier' else vf.sort) }}
+      <a class="fchip reset" href="/research?tab=videos">Reset</a>
+      <noscript><button type="submit">Apply</button></noscript>
+    </div>
+  </form>
+  <div class="note">{{ matched }} video{{ '' if matched == 1 else 's' }} match. Outlier = views &divide; the channel's usual views. Views / hour needs the video's age, so videos without a publish date drop out when you use it.</div>
+</div>
+
+{% if rows %}
+<div class="vgrid">
+  {% for r in rows %}
+  {% set mc = 'm10' if r.multiplier >= 10 else ('m5' if r.multiplier >= 5 else 'm3') %}
+  <div class="vcard">
+    <a class="vthumb" href="{{ r.url }}" target="_blank" rel="noopener" title="Watch on YouTube">
+      <img src="{{ r.thumb }}" alt="" loading="lazy">
+      <span class="mult {{ mc }} vbadge">{{ '%.1f' % r.multiplier }}x</span>
+      {% if r.duration %}<span class="vdur">{{ '%d:%02d' % (r.duration // 60, r.duration % 60) }}</span>{% endif %}
+    </a>
+    <a class="vtitle" href="/research?tab=analyze&v={{ r.video_id }}">{{ r.title }}</a>
+    <span class="vmeta">{{ r.channel_name }}{% if r.breakout %} <span class="badge">breakout</span>{% endif %}{% for u in taken.get(r.video_id, []) %} <span class="badge taken {{ u.status }}">in production</span>{% endfor %}</span>
+    <span class="vmeta">{{ fmt_views(r.views) }} views &middot; {{ fmt_age(r.age_days) }}{% if r.vph %} &middot; {{ '%.0f' % r.vph if r.vph >= 10 else '%.1f' % r.vph }} views/h{% endif %}</span>
+  </div>
+  {% endfor %}
+</div>
+{% if pages > 1 %}
+<div class="pager">
+  {% if page > 1 %}<a href="{{ vurl(page=(page - 1) if page > 2 else '') }}">&larr; Newer</a>{% endif %}
+  <span class="muted">Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ vurl(page=page + 1) }}">More &rarr;</a>{% endif %}
+</div>
+{% endif %}
+{% else %}
+<div class="panel muted">No videos match these filters. Try Outlier &ldquo;Any&rdquo; or a longer Published window, or Reset.</div>
+{% endif %}
+{% endif %}

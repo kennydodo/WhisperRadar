@@ -1,0 +1,78 @@
+{# Research home: a few of the best things from each source. Needs `foryou`. #}
+{% macro fy_head(title, href, more="Show all") %}
+<div class="fy-head"><h2>{{ title }}</h2>{% if href %}<a href="{{ href }}">{{ more }} &rarr;</a>{% endif %}</div>
+{% endmacro %}
+{% macro fy_card(r) %}
+{% set mc = 'm10' if r.multiplier >= 10 else ('m5' if r.multiplier >= 5 else 'm3') %}
+<a class="vcard" href="/research?tab=analyze&v={{ r.video_id }}" title="Open the analysis of this video">
+  <span class="vthumb"><img src="{{ r.thumb }}" alt="" loading="lazy"><span class="mult {{ mc }} vbadge">{{ '%.1f' % r.multiplier }}x</span></span>
+  <span class="vtitle">{{ r.title }}</span>
+  <span class="vmeta">{{ r.channel_name }}</span>
+  <span class="vmeta">{{ fmt_views(r.views) }} views &middot; {{ fmt_age(r.age_days) }}{% if r.vph %} &middot; {{ '%.0f' % r.vph if r.vph >= 10 else '%.1f' % r.vph }}/h{% endif %}</span>
+</a>
+{% endmacro %}
+
+{% set mcv = mychannel_view() %}{% if mcv.cur %}{% set msm = mcv.sum %}
+<div class="panel">
+  <div class="sect">{{ mcv.cur.name }}</div>
+  {% if msm %}
+  <div class="tiles">
+    <div class="tile"><div class="k">Subscribers</div><div class="v">{{ '{:,}'.format(msm.subs) if msm.subs is not none else 'hidden' }}</div>{% if msm.sub_goal %}<div class="s">next goal {{ '{:,}'.format(msm.sub_goal[1]) }}</div>{% endif %}</div>
+    <div class="tile"><div class="k">Views</div><div class="v">{{ '{:,}'.format(msm.views) if msm.views is not none else '-' }}</div></div>
+    {% if msm.latest %}<div class="tile"><div class="k">Latest video</div><div class="v">{{ mcv.fmt(msm.latest.views) }}</div><div class="s">{% if msm.perf is not none %}{{ '%+.0f' % (msm.perf * 100) }}% vs your usual{% else %}{{ msm.latest.title[:34] }}{% endif %}</div></div>{% endif %}
+  </div>
+  <div class="note"><a href="/research?tab=mychannel&scope={{ mcv.cur.id }}">My channel</a> &middot; <a href="/research?tab=insights&scope={{ mcv.cur.id }}">Insights</a></div>
+  {% elif mcv.auto.error %}<div class="note">Could not load this channel automatically: {{ mcv.auto.error }}</div>
+  {% else %}<div class="note">No numbers yet. Add this channel's @handle on the <a href="/research?tab=mychannel&scope={{ mcv.cur.id }}">My channel</a> tab once, and it loads by itself after that.</div>{% endif %}
+</div>
+{% endif %}
+<div class="panel">
+  <form method="get" action="/research" class="kx-search">
+    <input type="hidden" name="tab" value="keywords">
+    <input type="search" name="demand" maxlength="80" aria-label="Keyword" placeholder="Search a keyword or video idea, e.g. pov you retired at 45">
+    <button type="submit">Inspect</button>
+  </form>
+  <div class="note">Everything below comes from {% if scope.genre %}your watched channels in the &ldquo;{{ scope.genre }}&rdquo; genre (picked for {{ scope.own['name'] }}){% else %}the channels you watch{% endif %}, plus the channels the Exploding tab found (those are not split by genre). {{ foryou.outlier_count }} video{{ '' if foryou.outlier_count == 1 else 's' }} from the last 90 days beat their channel's norm by 3x or more.</div>
+</div>
+
+<div class="panel">
+  {{ fy_head('Outlier videos for you', vurl(mult='3', age='90')) }}
+  {% if foryou.videos %}<div class="vrow">{% for r in foryou.videos %}{{ fy_card(r) }}{% endfor %}</div>
+  {% else %}<div class="muted">No outlier videos in the last 90 days yet. Refresh your watched channels, or lower the outlier setting on the Videos tab.</div>{% endif %}
+</div>
+
+<div class="grid2">
+  <div class="panel">
+    {{ fy_head('Keywords for you', '/research?tab=keywords') }}
+    {% if foryou.keywords %}
+    {% set lmax = (foryou.keywords|map(attribute='lift')|list|max) or 1 %}
+    <table><thead><tr><th>keyword</th><th>lift</th><th class="num">in outliers</th></tr></thead><tbody>
+      {% for k in foryou.keywords %}<tr><td class="title"><a href="/research?tab=keywords&demand={{ k.term|urlencode }}">{{ k.term }}</a></td>
+        <td style="white-space:nowrap"><span class="bar"><i style="width:{{ (k.lift / lmax * 100)|round|int }}%"></i></span><b>{{ '%.1f' % k.lift }}x</b></td>
+        <td class="num">{{ k.outliers }}</td></tr>{% endfor %}
+    </tbody></table>
+    <div class="note">Words that show up in winning titles far more than in the rest. This is not a search volume.</div>
+    {% else %}<div class="muted">Not enough outliers yet to find patterns.</div>{% endif %}
+  </div>
+  <div class="panel">
+    {{ fy_head('Breakout channels for you', '/research?tab=exploding') }}
+    {% if foryou.breakouts %}
+    <table><thead><tr><th>channel</th><th class="num">subs</th><th class="num">7 days</th><th class="num">best</th></tr></thead><tbody>
+      {% for c in foryou.breakouts %}<tr><td class="title"><a href="{{ c.url }}" target="_blank" rel="noopener">{{ c.name }}</a></td>
+        <td class="num">{{ fmt_views(c.subscribers) if c.subscribers is not none else 'hidden' }}</td>
+        {% set gw = growth_win.get(c.channel_id) %}<td class="num">{{ ('%+d' % gw.d7) if gw and gw.d7 is not none else '-' }}</td>
+        <td class="num"><span class="mult {{ 'm10' if c.best.multiplier >= 10 else ('m5' if c.best.multiplier >= 5 else 'm3') }}">{{ '%.1f' % c.best.multiplier }}x</span></td></tr>{% endfor %}
+    </tbody></table>
+    {% else %}<div class="muted">No breakout channels saved yet. Run a search on the Exploding tab to find small channels that are taking off.</div>{% endif %}
+    <form method="post" action="/research/channel-stats" style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <input type="hidden" name="back" value="foryou"><button type="submit" class="ghost-btn">Snapshot sizes</button>
+      <span class="muted" style="font-size:12px">{% if last_snap %}Last snapshot {{ last_snap[:10] }}.{% else %}No snapshots yet.{% endif %} Press once a day; the 7 days column fills after a week. 1 API unit per 50 channels.</span></form>
+  </div>
+</div>
+
+{% if foryou.shorts %}
+<div class="panel">
+  {{ fy_head('Outlier Shorts for you', vurl(mult='3', age='90', shorts='show', len='short')) }}
+  <div class="vrow">{% for r in foryou.shorts %}{{ fy_card(r) }}{% endfor %}</div>
+</div>
+{% endif %}

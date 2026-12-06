@@ -173,9 +173,12 @@ def filter_sort(items: list[dict], *, min_multiplier: float = 3.0,
                 genre: str = "", hide_shorts: bool = True, q: str = "",
                 min_views: int = 0, sort: str = "multiplier",
                 limit: int = 200, offset: int = 0,
-                reverse: bool = False) -> tuple[list[dict], int]:
+                reverse: bool = False, min_vph: float = 0.0,
+                min_len: int | None = None,
+                max_len: int | None = None) -> tuple[list[dict], int]:
     """(the rows to show, how many matched before the limit). A window on the
-    age drops videos with no publish date - they cannot be placed."""
+    age drops videos with no publish date - they cannot be placed. min_vph and
+    the length bounds (seconds) drop videos without that number too."""
     q = (q or "").strip().lower()
     # one channel id, or several (the Research channel picker): none = all
     if isinstance(channel_id, str):
@@ -188,6 +191,13 @@ def filter_sort(items: list[dict], *, min_multiplier: float = 3.0,
             continue
         if wanted and it["channel_id"] not in wanted:
             continue
+        if min_vph and (it["vph"] or 0) < min_vph:
+            continue
+        if min_len is not None or max_len is not None:
+            dur = it["duration"]          # seconds; unknown never matches
+            if dur is None or (min_len is not None and dur < min_len) \
+                    or (max_len is not None and dur > max_len):
+                continue
         if genre and (it["genre"] or "") != genre:
             continue
         if hide_shorts and it["is_short"]:

@@ -179,6 +179,70 @@ class ExplodingRouteTests(unittest.TestCase):
             j = self.client.get("/research/exploding/suggest?q=tower+failures").get_json()
         self.assertIn("tower failures explained", j["queries"])
 
+    def test_keywords_route_returns_related_phrases_and_remembers_them(self):
+        with mock.patch("whisperradar.demand.suggestions",
+                        return_value=["stealth wealth", "stealth wealth habits"]) as sug:
+            first = self.client.get("/research/exploding/keywords?q=Stealth+Wealth").get_json()
+            again = self.client.get("/research/exploding/keywords?q=stealth+wealth").get_json()
+        self.assertEqual(first["keywords"], ["stealth wealth habits"])
+        self.assertEqual(first["mode"], "next")
+        self.assertEqual(again["keywords"], ["stealth wealth habits"])
+        self.assertEqual(sug.call_count, 1)                      # the second ask came from memory
+
+    def test_keywords_tab_shows_the_inspector_with_score_and_related_chips(self):
+        with mock.patch("whisperradar.demand.suggestions",
+                        return_value=["coin jar ideas", "coin jar savings"]):
+            html = self.client.get("/research?tab=keywords&demand=coin+jar").get_data(as_text=True)
+            empty = self.client.get("/research?tab=keywords").get_data(as_text=True)
+        self.assertIn("Keyword inspector", html)
+        self.assertIn('class="ring', html)
+        self.assertIn("demand=coin%20jar%20ideas", html)          # a chip inspects the next phrase
+        self.assertIn("Competitor check", html)
+        self.assertIn("Keyword inspector", empty)
+        self.assertNotIn('class="ring', empty)
+
+    def test_keywords_route_wider_mode_and_empty_phrase(self):
+        with mock.patch("whisperradar.demand.suggestions", return_value=[]) as sug:
+            wide = self.client.get("/research/exploding/keywords?q=coin+jar&mode=more").get_json()
+            none = self.client.get("/research/exploding/keywords?q=%20").get_json()
+        self.assertEqual(wide["mode"], "more")
+        self.assertEqual(wide["keywords"], [])
+        self.assertGreater(sug.call_count, 1)
+        self.assertEqual(none["keywords"], [])
+
+    def test_page_has_the_keyword_explorer_and_thirty_day_default(self):
+        html = self.page()
+        self.assertIn("Keyword explorer", html)
+        self.assertIn('id="kwtree"', html)
+        self.assertIn('/research/exploding/keywords', html)
+        os.environ[youtube_api.ENV_KEY] = "K" * 30
+        self.assertIn('name="days" value="30"', self.page())
+
+    def test_each_own_channel_keeps_its_own_list(self):
+        conn = db.connect(self.cfg.db_path)
+        db.init_db(conn)
+        own = db.create_own_channel(conn, "Steady Mind")
+        conn.close()
+        # the saved Alpha/Beta belong to All channels; a channel starts empty
+        html = self.client.get(f"/research?tab=exploding&scope={own}").get_data(as_text=True)
+        self.assertNotIn("Hit Alpha", html)
+        self.assertIn("Steady Mind", html)
+        scoped = exploding.scoped(self.cfg, own)
+        data = exploding.empty()
+        data["channels"] = {"UCz": rec("UCz", "Zulu", 90)}
+        exploding.save(scoped, data)
+        self.assertTrue((Path(self.tmp.name) / f"exploding_{own}.json").exists())
+        html = self.client.get(f"/research?tab=exploding&scope={own}").get_data(as_text=True)
+        self.assertIn("Hit Zulu", html)
+        self.assertNotIn("Hit Alpha", html)
+        self.assertNotIn("Hit Zulu", self.client.get("/research?tab=exploding&scope=all").get_data(as_text=True))
+        # dismiss follows the picked channel (cookie) and leaves the other list alone
+        self.client.set_cookie("wr_research_scope", str(own))
+        self.client.post("/research/exploding/dismiss", data={"channel_id": "UCz"})
+        self.assertNotIn("Hit Zulu", self.client.get("/research?tab=exploding").get_data(as_text=True))
+        self.client.set_cookie("wr_research_scope", "all")
+        self.assertIn("Hit Alpha", self.client.get("/research?tab=exploding").get_data(as_text=True))
+
 
 if __name__ == "__main__":
     unittest.main()

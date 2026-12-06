@@ -139,6 +139,20 @@ class FilterTests(unittest.TestCase):
         shown, matched = outliers.filter_sort(self.items, limit=1)
         self.assertEqual((len(shown), matched), (1, 3))
 
+    def test_views_per_hour_and_length_filters(self):
+        by = {i["video_id"]: i for i in self.items}
+        fast = by["big"]["vph"]
+        self.assertIsNotNone(fast)
+        self.assertIn("big", self.ids(min_vph=fast))
+        self.assertNotIn("big", self.ids(min_vph=fast + 1))
+        self.assertNotIn("undated", self.ids(min_vph=0.001))     # no age, no rate
+        # a 30 second video is the only one that fits "up to 61 seconds"
+        self.assertEqual(self.ids(hide_shorts=False, max_len=61), ["short"])
+        # videos with no known duration never match a length filter
+        self.assertTrue(by["undated"]["duration"] is None
+                        or "undated" not in self.ids(min_len=1_000_000))
+        self.assertNotIn("short", self.ids(min_len=300))
+
 
 class NicheChipTests(unittest.TestCase):
     def test_genre_chips_then_generic_without_repeats(self):
@@ -184,8 +198,31 @@ class ResearchPageTests(unittest.TestCase):
         self.conn.close()
         wr_tmp.cleanup(self.tmp)
 
+    def test_research_opens_on_for_you_and_old_links_open_the_table(self):
+        home = self.client.get("/research").get_data(as_text=True)
+        self.assertIn("Outlier videos for you", home)
+        self.assertIn("Keywords for you", home)
+        self.assertNotIn('name="source_video_id"', home)        # no table here
+        table = self.client.get("/research?mult=3").get_data(as_text=True)
+        self.assertIn('name="source_video_id" value="hit"', table)
+
+    def test_videos_tab_shows_cards_and_filters(self):
+        html = self.client.get("/research?tab=videos").get_data(as_text=True)
+        self.assertIn("The big one", html)
+        self.assertIn("50.0x", html)
+        self.assertIn('name="minvph"', html)
+        self.assertNotIn("Video 3", html)                       # 1x is not an outlier
+        any_x = self.client.get("/research?tab=videos&mult=1").get_data(as_text=True)
+        self.assertIn("Video 3", any_x)
+        gone = self.client.get("/research?tab=videos&minvph=5").get_data(as_text=True)
+        self.assertIn("No videos match", gone)                  # fixture videos have no age
+        short = self.client.get("/research?tab=videos&len=short&shorts=show").get_data(as_text=True)
+        self.assertIn("No videos match", short)                 # and no duration
+        junk = self.client.get("/research?tab=videos&minvph=x&minviews=y&len=zzz")
+        self.assertEqual(junk.status_code, 200)
+
     def test_page_lists_the_outlier_with_a_make_this_button(self):
-        r = self.client.get("/research")
+        r = self.client.get("/research?tab=outliers")
         self.assertEqual(r.status_code, 200)
         html = r.get_data(as_text=True)
         self.assertIn("The big one", html)
@@ -193,6 +230,38 @@ class ResearchPageTests(unittest.TestCase):
         self.assertIn('name="source_video_id" value="hit"', html)
         self.assertIn("Make this", html)
         self.assertNotIn("Video 3", html)           # 1x is not an outlier
+
+    def test_research_is_scoped_to_the_picked_channel_by_genre(self):
+        db.add_channel(self.conn, "Calm Channel", "UC2", genre="mindfulness")
+        db.upsert_videos(self.conn, "UC2", [{"video_id": f"m{i}", "title": f"Calm {i}",
+                         "url": f"https://youtu.be/m{i}", "view_count": 1000} for i in range(8)]
+                         + [{"video_id": "mhit", "title": "The calm one", "url": "u", "view_count": 60000}])
+        self.conn.execute("UPDATE own_channels SET genre = 'animals' WHERE id = ?", (self.own,))
+        steady = db.create_own_channel(self.conn, "Steady Mind")
+        self.conn.execute("UPDATE own_channels SET genre = 'mindfulness' WHERE id = ?", (steady,))
+        self.conn.commit()
+        base = "/research?tab=videos&mult=3"
+        mine = self.client.get(f"{base}&scope={self.own}").get_data(as_text=True)
+        self.assertIn("The big one", mine)
+        self.assertNotIn("The calm one", mine)
+        self.assertIn("&ldquo;animals&rdquo;", mine.replace("\u201c", "&ldquo;").replace("\u201d", "&rdquo;"))
+        calm = self.client.get(f"{base}&scope={steady}").get_data(as_text=True)
+        self.assertIn("The calm one", calm)
+        self.assertNotIn("The big one", calm)
+        both = self.client.get(f"{base}&scope=all").get_data(as_text=True)
+        self.assertIn("The big one", both)
+        self.assertIn("The calm one", both)
+
+    def test_the_picked_channel_is_remembered_and_general_scopes_nothing(self):
+        r = self.client.get(f"/research?tab=videos&scope={self.own}")
+        self.assertIn("wr_research_scope=%d" % self.own, r.headers.get("Set-Cookie", ""))
+        later = self.client.get("/research?tab=videos").get_data(as_text=True)
+        self.assertIn("The big one", later)                      # cookie keeps the scope
+        self.conn.execute("UPDATE own_channels SET genre = 'general' WHERE id = ?", (self.own,))
+        self.conn.commit()
+        html = self.client.get(f"/research?tab=videos&scope={self.own}").get_data(as_text=True)
+        self.assertIn("still", html)                             # asks to set the genre
+        self.assertIn("The big one", html)
 
     def test_filters_reach_the_page(self):
         html = self.client.get("/research?mult=100").get_data(as_text=True)

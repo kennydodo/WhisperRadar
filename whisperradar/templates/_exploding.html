@@ -1,6 +1,7 @@
 {% set ex = exploding_view() %}
 <div class="panel">
   <div class="title">Find small channels that are exploding</div>
+  <div class="note" style="margin-bottom:8px">{% if ex.scope_name %}Results saved for <b>{{ ex.scope_name }}</b> only; pick another channel in "Research for" to see its own list.{% else %}Results for <b>All channels</b>. Pick one of your channels in "Research for" to keep a separate list for it.{% endif %}</div>
   {% if not ex.key %}
     <div class="note">This needs the YouTube API key. Add it on the <a href="/research?tab=channels">Channels</a> tab (it stays on this computer).</div>
   {% else %}
@@ -24,6 +25,18 @@
   </form>
   <div class="note" style="margin-top:8px">How it works: searches the most-viewed recent videos for each topic, keeps channels you are not watching and that are small, then reads each channel's own last 50 uploads and measures the new video against that channel's normal views. The score (0-100) rewards a big multiple, repeats, small size and freshness; the reasons are listed on every row.</div>
   {% endif %}
+</div>
+
+<div class="panel" id="kwpanel">
+  <div class="title">Keyword explorer</div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">
+    <input type="text" id="kwq" maxlength="80" placeholder="e.g. stealth wealth" style="flex:1;min-width:200px">
+    <button type="button" id="kwgo">Explore</button>
+    <button type="button" class="ghost" id="kwwide" style="background:transparent;border:1px solid var(--border);color:var(--muted)" title="Also tries the phrase with each letter a-z and after how to / why / what / best / vs">Explore wider</button>
+  </div>
+  <div class="note" id="kwmsg" style="margin-top:6px"></div>
+  <ul id="kwtree" style="list-style:none;margin:6px 0 0;padding:0"></ul>
+  <div class="note" style="margin-top:8px">Click a keyword to see what people type after it. "more" goes wider, "+" adds it to the topics to search above. These are YouTube's own search suggestions: free, no API units, but not a search volume (YouTube does not publish one).</div>
 </div>
 
 {% if job.running and job.kind.startswith('exploding') %}
@@ -119,6 +132,95 @@
         .then(function (j) { if (j.queries && j.queries.length) q.value = j.queries.join('\n'); b.disabled = false; })
         .catch(function () { b.disabled = false; });
     });
+  })();
+  (function () {
+    var inp = document.getElementById('kwq'), go = document.getElementById('kwgo'),
+        wide = document.getElementById('kwwide'), tree = document.getElementById('kwtree'),
+        msg = document.getElementById('kwmsg');
+    if (!inp || !go || !wide || !tree || !msg) return;
+    var small = 'background:transparent;border:1px solid var(--border);color:var(--muted);padding:0 6px;font-size:12px;cursor:pointer';
+    function addTopic(word, btn) {
+      var t = document.getElementById('xq');
+      if (!t) { msg.textContent = 'Add the YouTube API key first; the topics box appears once it is set.'; return; }
+      var lines = t.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+      var have = lines.some(function (s) { return s.toLowerCase() === word.toLowerCase(); });
+      if (!have && lines.length >= 12) { msg.textContent = 'The topics box holds at most 12 phrases.'; return; }
+      if (!have) { lines.push(word); t.value = lines.join('\n'); }
+      msg.textContent = '';
+      btn.textContent = '✓';
+    }
+    function note(ul, text) {
+      ul.textContent = '';
+      var li = document.createElement('li');
+      li.className = 'muted';
+      li.textContent = text;
+      ul.appendChild(li);
+    }
+    function fill(phrase, mode, ul) {
+      note(ul, 'Loading...');
+      fetch('/research/exploding/keywords?mode=' + mode + '&q=' + encodeURIComponent(phrase))
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          var words = j.keywords || [];
+          if (!words.length) { note(ul, 'Nothing found (offline, or nobody types more after this).'); return; }
+          ul.textContent = '';
+          words.forEach(function (w) { ul.appendChild(node(w)); });
+        })
+        .catch(function () { note(ul, 'Could not load suggestions.'); });
+    }
+    function node(word) {
+      var li = document.createElement('li');
+      li.style.margin = '3px 0';
+      var add = document.createElement('button');
+      add.type = 'button';
+      add.textContent = '+';
+      add.title = 'Add to the topics to search';
+      add.style.cssText = small;
+      add.addEventListener('click', function () { addTopic(word, add); });
+      var a = document.createElement('a');
+      a.href = '#';
+      a.textContent = word;
+      a.title = 'Show related keywords';
+      var more = document.createElement('a');
+      more.href = '#';
+      more.textContent = 'more';
+      more.className = 'muted';
+      more.style.cssText = 'font-size:11px;margin-left:8px';
+      more.hidden = true;
+      var kids = document.createElement('ul');
+      kids.style.cssText = 'list-style:none;margin:2px 0 2px 22px;padding:0';
+      kids.hidden = true;
+      var loaded = false;
+      a.addEventListener('click', function (e) {
+        e.preventDefault();
+        if (loaded) { kids.hidden = !kids.hidden; more.hidden = kids.hidden; return; }
+        loaded = true;
+        kids.hidden = false;
+        more.hidden = false;
+        fill(word, 'next', kids);
+      });
+      more.addEventListener('click', function (e) {
+        e.preventDefault();
+        loaded = true;
+        kids.hidden = false;
+        fill(word, 'more', kids);
+      });
+      li.appendChild(add);
+      li.appendChild(document.createTextNode(' '));
+      li.appendChild(a);
+      li.appendChild(more);
+      li.appendChild(kids);
+      return li;
+    }
+    function start(mode) {
+      var p = inp.value.trim();
+      msg.textContent = '';
+      if (!p) { note(tree, 'Type a phrase first.'); return; }
+      fill(p, mode, tree);
+    }
+    go.addEventListener('click', function () { start('next'); });
+    wide.addEventListener('click', function () { start('more'); });
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); start('next'); } });
   })();
   (function () {
     var box = document.getElementById('xrunning'), log = document.getElementById('xlog');

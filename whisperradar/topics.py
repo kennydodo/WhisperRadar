@@ -19,7 +19,27 @@ MIN_TOPICS = 3
 
 
 def topics_path(cfg) -> Path:
-    return Path(cfg.db_path).parent / TOPICS_FILE
+    """data/research_topics.json, or research_topics_<id>.json for one of
+    your own channels (see scoped())."""
+    scope = getattr(cfg, "topics_scope", "")
+    name = f"research_topics_{scope}.json" if scope else TOPICS_FILE
+    return Path(cfg.db_path).parent / name
+
+
+def scoped(cfg, scope):
+    """A copy of cfg whose grouped topics belong to one own channel."""
+    import copy
+    scope = str(scope or "").strip()
+    out = copy.copy(cfg)
+    out.topics_scope = scope if scope.isdigit() else ""
+    return out
+
+
+def for_request(cfg):
+    """cfg scoped to the channel picked in "Research for"."""
+    from . import research_scope
+    sid = research_scope.current_id()
+    return scoped(cfg, sid if sid else "")
 
 
 def load_topics(cfg) -> dict:

@@ -1,0 +1,58 @@
+{% set comp = competitor_view() %}
+{% macro comp_table(rows, comp) %}
+<div class="panel" style="padding:0"><table>
+  <thead><tr><th class="num">#</th><th>video and channel</th><th class="num">views</th><th class="num hide-sm">subs</th><th class="num hide-sm">views / sub</th><th class="num hide-sm">age</th></tr></thead><tbody>
+  {% for r in rows[:comp.show] %}<tr>
+    <td class="num">{{ r.rank }}</td>
+    <td style="max-width:480px"><div style="display:flex;gap:10px">
+      <a href="{{ r.url }}" target="_blank" rel="noopener"><img src="{{ r.thumb }}" alt="" width="96" style="border-radius:4px;display:block"></a>
+      <div><div class="title"><a href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a></div>
+        <div style="font-size:12px"><a href="{{ r.channel_url }}" target="_blank" rel="noopener">{{ r.channel }}</a>
+          {% if r.breakout %}<span class="badge">breakout</span>{% elif r.small %}<span class="badge">small channel</span>{% endif %}
+          {% if r.short %}<span class="muted">Short</span>{% endif %}</div></div></div></td>
+    <td class="num">{{ comp.fmt(r.views) if r.views is not none else '-' }}</td>
+    <td class="num hide-sm">{{ comp.fmt(r.subscribers) if r.subscribers is not none else 'hidden' }}</td>
+    <td class="num hide-sm">{{ ('%.1f' % r.per_sub ~ 'x') if r.per_sub is not none else '-' }}</td>
+    <td class="num hide-sm">{{ comp.fmt_age(r.age_days) }}</td>
+  </tr>{% endfor %}
+</tbody></table></div>
+{% endmacro %}
+<div class="panel" id="comppanel">
+  <div class="sect">Competitor check <span style="text-transform:none;letter-spacing:0;font-weight:400">&mdash; who ranks on YouTube for a phrase, live</span></div>
+  {% if not comp.key %}
+    <div class="note">This needs the YouTube API key. Add it on the <a href="/research?tab=channels">Channels</a> tab (it stays on this computer).</div>
+  {% else %}
+  <form method="post" action="/research/competitors/run" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">
+    <label>Phrase <input type="search" name="phrase" value="{{ comp.phrase }}" maxlength="80" placeholder="e.g. pov you retired at 45" style="min-width:260px"></label>
+    <label><input type="checkbox" name="recent" value="1" checked> also find recent breakouts (last 90 days)</label>
+    <label><input type="checkbox" name="refresh" value="1"> re-check even if saved</label>
+    <button type="submit">Check competitors</button>
+  </form>
+  <div class="note" style="margin-top:6px">Asks YouTube live who ranks for the phrase and how big their channels are. About <b>{{ comp.est_one }}</b> API units, or <b>{{ comp.est_two }}</b> with recent breakouts; quota left today: {{ comp.left }}. A finished check is saved on this computer and shown again for 24 hours at no cost.</div>
+  {% if comp.recent %}<div class="note">Saved checks: {% for p in comp.recent %}<a href="/research?tab=keywords&comp={{ p|urlencode }}&demand={{ p|urlencode }}">{{ p }}</a>{% if not loop.last %} &middot; {% endif %}{% endfor %}</div>{% endif %}
+  {% endif %}
+</div>
+
+{% if comp.result %}{% set res = comp.result %}{% set s = res.summary %}
+<div class="panel">
+  <div class="verdict {{ s.label if s.label in ('open', 'contested', 'locked') else '' }}">
+    <span class="big">{{ s.label }}</span><span class="muted">&ldquo;{{ res.phrase }}&rdquo;</span>
+    <div style="margin-top:4px">{{ s.reason }}</div></div>
+  <div class="muted" style="font-size:12px;margin-top:8px">
+    {% if s.median_views is not none %}Top {{ s.top_n }}: median {{ comp.fmt(s.median_views|int) }} views{% endif %}
+    {% if s.median_subs is not none %} &middot; median channel {{ comp.fmt(s.median_subs|int) }} subs{% endif %}
+    {% if s.median_age_days is not none %} &middot; median age {{ comp.fmt_age(s.median_age_days) }}{% endif %}
+    &middot; small = under {{ '{:,}'.format(res.small_subs) }} subs; breakout = small channel with {{ '{:,}'.format(comp.breakout_views) }}+ views and {{ '%g' % comp.breakout_per_sub }}x its subscribers in views
+    &middot; checked {{ res.at[:16]|replace('T', ' ') }} UTC ({{ res.units }} API units)
+  </div>
+</div>
+<div class="note" style="margin:6px 2px"><b>Ranking now</b> &mdash; what YouTube shows first for this phrase</div>
+{% if res.ranking %}{{ comp_table(res.ranking, comp) }}{% else %}<div class="panel muted">No videos came back.</div>{% endif %}
+{% if res.recent_wanted %}
+<div class="note" style="margin:6px 2px"><b>Recent breakouts</b> &mdash; most-viewed videos from the last 90 days: {{ res.recent_summary.videos }} found, {{ res.recent_summary.small }} from small channels, {{ res.recent_summary.breakouts }} breakout(s)</div>
+{% if res.recent %}{{ comp_table(res.recent, comp) }}{% else %}<div class="panel muted">No recent videos came back.</div>{% endif %}
+{% endif %}
+<div class="note">A heuristic over public numbers, not a search volume or a prediction. <b>open</b> means small channels are already getting into the top results or winning here; <b>locked</b> means only big channels are, so you would need an angle they don't cover.</div>
+{% elif comp.phrase and comp.key %}
+<div class="panel muted">Nothing saved for &ldquo;{{ comp.phrase }}&rdquo; yet. Press Check competitors.</div>
+{% endif %}

@@ -96,6 +96,7 @@
     {% for group_name, _spec in groups %}
     <button type="button" class="tab" data-tab="{{ group_name }}">{{ group_name }}</button>
     {% endfor %}
+    <button type="button" class="tab" data-tab="Google accounts">Google accounts</button>
   </div>
   <div class="subtabs" id="llm-subtabs" style="display:none">
     <button type="button" class="subtab" data-sub="webchat">Web Chat LLM</button>
@@ -295,6 +296,8 @@
   </div>
   {% endfor %}
   </form>
+
+  <div class="tabpanel" data-tab="Google accounts">{% include "_google_accounts.html" %}</div>
 
   {% if flow_accounts_enabled %}
   <div class="tabpanel" data-tab="Production &amp; images"><div class="panel">

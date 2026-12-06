@@ -41,6 +41,7 @@ import math
 import re
 import statistics
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import outliers, youtube_api
@@ -62,7 +63,7 @@ SNOWBALL = {
 }
 
 DEFAULTS = {
-    "days": 14,               # search window: videos published in the last N days
+    "days": 30,               # search window: videos published in the last N days
     "max_subs": 100_000,      # "small": at most this many subscribers
     "min_mult": 3.0,          # a video must beat its channel's norm by this much
     "min_views": 3_000,       # ...and have at least this many views
@@ -76,7 +77,28 @@ DEFAULTS = {
 # ---- storage ----------------------------------------------------------------
 
 def path(cfg) -> Path:
-    return Path(cfg.db_path).parent / FILE
+    """data/exploding.json, or data/exploding_<id>.json for one of your own
+    channels (set by scoped()). The API response cache stays shared."""
+    scope = getattr(cfg, "exploding_scope", "")
+    name = f"exploding_{scope}.json" if scope else FILE
+    return Path(cfg.db_path).parent / name
+
+
+def scoped(cfg, scope):
+    """A copy of cfg whose Exploding results belong to one own channel."""
+    import copy
+    scope = str(scope or "").strip()
+    out = copy.copy(cfg)
+    out.exploding_scope = scope if scope.isdigit() else ""
+    return out
+
+
+def for_request(cfg):
+    """cfg scoped to the channel picked in "Research for" (query, form or
+    cookie, then the studio's selected channel); unscoped for All channels."""
+    from . import research_scope
+    sid = research_scope.current_id()
+    return scoped(cfg, sid if sid else "")
 
 
 def empty() -> dict:
@@ -205,6 +227,51 @@ def expand_queries(seeds: list[str], suggest, per_seed: int = 3,
         if len(out) >= limit:
             break
     return out[:limit]
+
+
+# Keyword explorer: autocomplete only (free, no API units, no search volume).
+KEYWORD_LETTERS = "abcdefghijklmnopqrstuvwxyz"
+KEYWORD_MODIFIERS = ("how to", "why", "what", "best", "vs")
+KEYWORD_LIMIT = 40
+
+
+def clean_phrase(text) -> str:
+    """One trimmed phrase (whitespace collapsed, at most 80 characters)."""
+    return " ".join(str(text or "").split())[:80]
+
+
+def keyword_ideas(phrase: str, suggest, mode: str = "next",
+                  limit: int = KEYWORD_LIMIT) -> list[str]:
+    """Related keywords for one phrase, from YouTube autocomplete only.
+
+    mode "next": what people type after the phrase (one lookup).
+    mode "more": a wider net - the phrase followed by each letter a-z, and
+    the phrase after a question or comparison word ("how to", "best", "vs").
+    Never returns the phrase itself; case-insensitive duplicates are dropped.
+    `suggest(phrase) -> list[str]` (demand.suggestions in the app)."""
+    phrase = clean_phrase(phrase)
+    if not phrase:
+        return []
+    if mode == "more":
+        probes = [f"{phrase} {c}" for c in KEYWORD_LETTERS]
+        probes += [f"{m} {phrase}" for m in KEYWORD_MODIFIERS]
+    else:
+        probes = [phrase]
+    if len(probes) > 1:      # ~30 small lookups: ask 6 at a time, keep the order
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            found = list(pool.map(lambda p: suggest(p) or [], probes))
+    else:
+        found = [suggest(probes[0]) or []]
+    out, seen = [], {phrase.lower()}
+    for suggestions in found:
+        for s in suggestions:
+            s = clean_phrase(s)
+            if s and s.lower() not in seen:
+                seen.add(s.lower())
+                out.append(s)
+                if len(out) >= limit:
+                    return out
+    return out
 
 
 def estimate_units(n_queries: int, pages: int, check_limit: int) -> int:

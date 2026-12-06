@@ -1,0 +1,88 @@
+{# Research > Comments: what viewers ask, request and repeat. #}
+{% set cm = comments_view() %}
+<div class="panel">
+  <div class="sect">Comment mining</div>
+  {% if not cm.key %}
+    <div class="note">This needs the YouTube API key. Add it on the <a href="/research?tab=channels">Channels</a> tab (it stays on this computer).</div>
+  {% else %}
+  <form method="post" action="/research/comments/run" class="kx-search">
+    <input type="text" name="video" style="flex:1;min-width:240px;font-size:15px;padding:9px 12px" value="{{ cm.video_id }}" maxlength="200" aria-label="Video link" placeholder="Paste a YouTube link or video id (your own video, or a competitor's)">
+    <label class="muted" style="font-size:12px">pages
+      <select name="pages">{% for n in range(1, cm.max_pages + 1) %}<option value="{{ n }}" {{ 'selected' if n == cm.default_pages else '' }}>{{ n }} ({{ n * 100 }} comments)</option>{% endfor %}</select></label>
+    <label class="muted" style="font-size:12px"><input type="checkbox" name="refresh" value="1"> re-read</label>
+    <button type="submit">Read comments</button>
+  </form>
+  <div class="note">Costs {{ cm.est }} API units for 200 comments (up to {{ cm.est_max }} for 500); quota left today: {{ cm.left }}. A finished read is saved on this computer and shown again for 24 hours at no cost.</div>
+  {% if cm.recent %}<div class="chips" style="margin-top:10px"><span class="muted" style="font-size:12px;align-self:center">Saved:</span>
+    {% for r in cm.recent %}<a class="chip" href="/research?tab=comments&v={{ r.video_id }}" title="{{ r.title }}">{{ r.title[:40] }}</a>{% endfor %}</div>{% endif %}
+  {% endif %}
+</div>
+
+{% if cm.result %}{% set res = cm.result %}{% set an = res.analysis %}
+<div class="panel">
+  <div class="sect">&ldquo;{{ res.title or res.video_id }}&rdquo;</div>
+  <div class="tiles">
+    <div class="tile"><div class="k">Comments read</div><div class="v">{{ an.count }}</div><div class="s">most relevant first</div></div>
+    <div class="tile"><div class="k">Questions</div><div class="v">{{ an.questions }}</div><div class="s">people asking</div></div>
+    <div class="tile"><div class="k">Requests</div><div class="v">{{ an.requests }}</div><div class="s">asking for more</div></div>
+    <div class="tile"><div class="k">Cost</div><div class="v">{{ res.units }}</div><div class="s">API units, {{ res.at[:16]|replace('T', ' ') }} UTC</div></div>
+  </div>
+</div>
+
+{% set sy = cm.summary %}
+{% if sy and sy.status == 'running' %}<meta http-equiv="refresh" content="6">{% endif %}
+<div class="panel">
+  <div class="sect">AI summary <span style="text-transform:none;letter-spacing:0;font-weight:400">&mdash; a model's reading of the comments</span></div>
+  {% if sy and sy.status == 'running' %}
+    <div class="note" style="margin:0">Reading the comments with {{ cm.llm }}&hellip; this page refreshes by itself.</div>
+  {% else %}
+    {% if sy and sy.status == 'failed' %}<div class="banner err" style="margin-bottom:10px">{{ sy.error }}</div>{% endif %}
+    {% if sy and sy.status == 'done' %}{% set r = sy.result %}
+    <div class="grid2">
+      <div><div class="muted" style="font-size:12px;margin-bottom:6px">What viewers talk about</div>
+        {% for t in r.themes %}<div style="margin-bottom:8px"><b>{{ t.theme }}</b><div class="muted" style="font-size:13px">{{ t.detail }}</div></div>{% endfor %}
+        {% if r.wants %}<div class="muted" style="font-size:12px;margin:12px 0 4px">What they want next</div><ul style="margin:0;padding-left:18px">{% for w in r.wants %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
+        {% if r.confusions %}<div class="muted" style="font-size:12px;margin:12px 0 4px">Questions and objections</div><ul style="margin:0;padding-left:18px">{% for w in r.confusions %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}</div>
+      <div><div class="muted" style="font-size:12px;margin-bottom:6px">Video ideas</div>
+        {% for i in r.ideas %}<div style="margin-bottom:10px"><b>{{ i.title }}</b><div class="muted" style="font-size:13px">{{ i.why }}</div></div>{% endfor %}</div>
+    </div>
+    {% if r.notes %}<div class="note">{{ r.notes }}</div>{% endif %}
+    <div class="note">Written by a model from the {{ sy.comments_used }} most liked comments, {{ sy.at[:16]|replace('T', ' ') }} UTC. It can be wrong or miss things: check it against the real comments below.</div>
+    {% endif %}
+    <form method="post" action="/research/comments/summarize" style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <input type="hidden" name="video" value="{{ cm.video_id }}">
+      <button type="submit" class="{{ 'ghost-btn' if sy and sy.status == 'done' else '' }}">{{ 'Summarize again' if sy and sy.status == 'done' else 'Summarize with AI' }}</button>
+      <span class="muted" style="font-size:12px">Uses {{ cm.llm }} (Settings &gt; LLM): one request with up to 150 comments, no YouTube API units.</span>
+    </form>
+  {% endif %}
+</div>
+
+<div class="grid2">
+  <div class="panel">
+    <div class="sect">Video ideas from your viewers</div>
+    {% if an.ideas %}<table><tbody>
+      {% for i in an.ideas[:cm.show] %}<tr><td style="width:84px"><span class="badge">{{ i.kind }}</span></td>
+        <td style="font-size:13px">{{ i.text }}</td><td class="num muted">{{ i.likes }} &#9825;</td></tr>{% endfor %}
+    </tbody></table>
+    <div class="note">The comments that ask a question or ask for more, most liked first. Each is a possible next video or a point to answer inside one.</div>
+    {% else %}<div class="muted">No questions or requests found in these comments.</div>{% endif %}
+  </div>
+  <div class="panel">
+    <div class="sect">Words viewers repeat</div>
+    {% if an.phrases %}
+    {% set pmax = (an.phrases|map(attribute='comments')|list|max) or 1 %}
+    <div class="bars">{% for p in an.phrases %}<div class="row" style="grid-template-columns:150px 1fr 28px"><span class="t" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{ p.term }}">{{ p.term }}</span><span class="tr"><i style="width:{{ (p.comments / pmax * 100)|round|int }}%"></i></span><span>{{ p.comments }}</span></div>{% endfor %}</div>
+    <div class="note">Words and word pairs used by two or more different comments. Plain counting, no AI.</div>
+    {% else %}<div class="muted">Too few comments to find repeated words.</div>{% endif %}
+  </div>
+</div>
+
+{% if an.top %}
+<div class="panel">
+  <div class="sect">Most liked comments</div>
+  <table><tbody>{% for t in an.top %}<tr><td style="font-size:13px">{{ t.text }}<div class="muted" style="font-size:11px">{{ t.author }}{% if t.replies %} &middot; {{ t.replies }} repl{{ 'y' if t.replies == 1 else 'ies' }}{% endif %}</div></td><td class="num muted" style="white-space:nowrap">{{ t.likes }} &#9825;</td></tr>{% endfor %}</tbody></table>
+</div>
+{% endif %}
+{% elif cm.video_id and cm.key %}
+<div class="panel muted">Nothing saved for this video yet. Press Read comments.</div>
+{% endif %}

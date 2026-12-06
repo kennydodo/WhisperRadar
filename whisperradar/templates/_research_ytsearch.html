@@ -1,0 +1,87 @@
+{# Research > Videos > All YouTube: search results saved per channel. #}
+{% set yv = sv %}
+<div class="panel">
+  {% if not yv.key %}
+    <div class="note">Searching YouTube needs the API key. Add it on the <a href="/research?tab=channels">Channels</a> tab (it stays on this computer).</div>
+  {% else %}
+  <form method="post" action="/research/search/run" class="kx-search">
+    <input type="search" name="query" value="{{ yv.cur.query if yv.cur and not yv.is_feed else '' }}" maxlength="80" aria-label="Search YouTube" placeholder="Search all of YouTube for a topic, e.g. pov you retired at 45">
+    <select name="days" aria-label="Published within">
+      {% for d, t in [(7,'Last 7 days'),(30,'Last 30 days'),(90,'Last 90 days'),(365,'Last year')] %}<option value="{{ d }}" {{ 'selected' if (yv.cur.days if yv.cur else 30) == d else '' }}>{{ t }}</option>{% endfor %}
+    </select>
+    <select name="order" aria-label="Order">
+      {% for k, t in yv.orders.items() %}<option value="{{ k }}" {{ 'selected' if yv.cur and yv.cur.order == k else '' }}>{{ t }}</option>{% endfor %}
+    </select>
+    <button type="submit">Search YouTube</button>
+  </form>
+  <div class="note">
+    {% if yv.own %}Searches are saved for <b>{{ yv.own.name }}</b>.{% else %}Searches are saved under <b>All channels</b> (pick one of your channels in "Research for" to keep them separate).{% endif %}
+    A new search costs about {{ yv.units }} API units (left today: {{ yv.left }}); the same search within a day is reused for free, and the filters below cost nothing.
+  </div>
+  <div class="fchips" style="margin-top:6px">
+    <a class="fchip{{ ' on' if yv.is_feed or (not yv.cur) else '' }}" href="/research?tab=videos&src=youtube">Feed for {{ yv.own.name if yv.own else 'all channels' }}</a>
+    {% if yv.saved %}<span class="muted" style="font-size:12px;align-self:center">Your searches:</span>
+    {% for s in yv.saved %}<a class="fchip{{ ' on' if yv.cur and yv.cur.key == s.key else '' }}" href="/research?tab=videos&src=youtube&sq={{ s.key|urlencode }}">{{ s.query }} &middot; {{ s.days }}d</a>{% endfor %}{% endif %}
+  </div>
+  {% if yv.feed.error %}<div class="note">{{ yv.feed.error }}</div>{% endif %}
+  {% if yv.feed.auto %}<div class="note">Feed refreshed from YouTube ({{ yv.feed.auto }} topic(s), about {{ yv.feed_units }} API units each). It refreshes itself at most once a day.</div>{% endif %}
+  {% if yv.is_feed or not yv.cur %}
+  <form method="post" action="/research/search/feed" class="kx-search" style="margin-top:6px">
+    <span class="muted" style="font-size:12px;align-self:center">Feed for this channel{{ '' if yv.feed.edited else ' (topics picked from your titles)' }}:</span>
+    <input type="text" name="topic1" maxlength="80" value="{{ yv.feed.topics[0] if yv.feed.topics|length > 0 else '' }}" placeholder="topic 1" aria-label="Feed topic 1">
+    <input type="text" name="topic2" maxlength="80" value="{{ yv.feed.topics[1] if yv.feed.topics|length > 1 else '' }}" placeholder="topic 2 (optional)" aria-label="Feed topic 2">
+    <select name="lang" aria-label="Language">{% for k, t in yv.langs.items() %}<option value="{{ k }}" {{ 'selected' if yv.prefs.lang == k else '' }}>{{ t }}</option>{% endfor %}</select>
+    <select name="region" aria-label="Region">{% for k, t in yv.regions.items() %}<option value="{{ k }}" {{ 'selected' if yv.prefs.region == k else '' }}>{{ t }}</option>{% endfor %}</select>
+    <button type="submit" class="ghost-btn">Save</button>
+  </form>
+  <div class="note">The feed shows what is working on YouTube right now in your channel's niche, last 30 days, with no search needed. Topics come from the phrases that repeat in your own titles (then your genre); language and region start on English and United States; pick others any time. They aim every search at your audience and drop videos in other languages. Change them here, or clear both topics to go back to the defaults. Type a topic, phrase or text in the search box above to find something particular.</div>
+  {% endif %}
+  {% endif %}
+</div>
+
+{% if yv.cur %}
+<div class="panel">
+  <form method="get" action="/research">
+    <input type="hidden" name="tab" value="videos"><input type="hidden" name="src" value="youtube">{% if not yv.is_feed %}<input type="hidden" name="sq" value="{{ yv.cur.key }}">{% endif %}
+    <div class="fchips">
+      {{ chip('Gems', 'gems', [('','Any'),('1','Gems only')], '1' if yv.f.gems else '') }}
+      {{ chip('Views', 'minviews', [('0','Any'),('1000','1K+'),('10000','10K+'),('100000','100K+'),('1000000','1M+')], yv.f.minviews) }}
+      {{ chip('Outlier', 'outlier', [('0','Any'),('2','2x+'),('5','5x+'),('10','10x+'),('25','25x+')], yv.f.outlier|int) }}
+      {{ chip('Views / hour', 'minvph', [('0','Any'),('5','5+'),('20','20+'),('50','50+'),('200','200+')], yv.f.minvph|int) }}
+      {{ chip('Subscribers', 'subs', [('','Any')] + yv.subs_opts, yv.f.subs) }}
+      {{ chip('Published', 'pub', [('0','Any'),('7','7 days'),('30','30 days'),('90','90 days'),('365','1 year')], yv.f.pub) }}
+      {% if yv.has_ai %}{{ chip('AI label', 'ai', [('','Any'),('yes','Labeled AI'),('no','Not labeled')], yv.f.ai) }}{% endif %}
+      {% if yv.countries %}{{ chip('Country', 'country', [('','Any')] + yv.countries, yv.f.country) }}{% endif %}
+      {% if not yv.is_feed %}{{ chip('Exact match', 'exact', [('','Off'),('1','Title has the phrase')], '1' if yv.f.exact else '') }}{% endif %}
+      {{ chip('Per subscriber', 'persub', [('0','Any'),('1','1x+'),('3','3x+'),('10','10x+'),('50','50x+')], yv.f.perSub|int) }}
+      {{ chip('Length', 'len', [('','Any'),('short','Shorts'),('lt5','Under 5 min'),('5to20','5 to 20 min'),('gt20','Over 20 min')], yv.f.len) }}
+      {{ chip('Sort', 'sort', yv.sorts.items()|list, '' if yv.f.sort == 'views' else yv.f.sort) }}
+      <a class="fchip reset" href="/research?tab=videos&src=youtube{% if not yv.is_feed %}&sq={{ yv.cur.key|urlencode }}{% endif %}">Reset</a>
+    </div>
+  </form>
+  <div class="note">{{ yv.matched }} of {{ yv.cur.results|length }} videos match {{ 'your feed' if yv.is_feed else '&ldquo;' ~ yv.cur.query ~ '&rdquo;' }} ({{ 'topics: ' ~ yv.cur.query ~ ', loaded' if yv.is_feed else 'searched' }} {{ yv.cur.at[:10] }}, last {{ yv.cur.days }} days). Outlier = views &divide; the channel's usual views (median of its recent uploads), worked out for {{ yv.cur.results|selectattr('outlier')|list|length }} video(s) from the biggest channels in this search (a * badge means per subscriber instead). Gems = channels under {{ yv.fmt(yv.gem_subs) }} subscribers whose video beat their usual by {{ '%d' % yv.gem_out }}x or more. AI label is only what the creator disclosed to YouTube.</div>
+</div>
+{% if yv.shown %}
+<div class="vgrid">
+  {% for r in yv.shown %}
+  <div class="vcard">
+    <a class="vthumb" href="{{ r.url }}" target="_blank" rel="noopener" title="Watch on YouTube">
+      <img src="{{ r.thumb }}" alt="" loading="lazy">
+      {% set sc = r.outlier if r.outlier is not none else r.per_sub %}{% if sc is not none %}<span class="mult {{ 'm10' if sc >= 10 else ('m5' if sc >= 3 else 'm3') }} vbadge" title="{{ 'Outlier: views vs the channel\'s usual' if r.outlier is not none else 'Views per subscriber (no upload history read)' }}">{{ '%.1f' % sc }}x{{ '' if r.outlier is not none else '*' }}</span>{% endif %}
+      {% if r.duration %}<span class="vdur">{{ '%d:%02d' % (r.duration // 60, r.duration % 60) }}</span>{% endif %}
+    </a>
+    <a class="vtitle" href="{{ r.url }}" target="_blank" rel="noopener">{{ r.title }}</a>
+    <span class="vmeta">{{ r.channel_name }}{% if r.subscribers is not none %} &middot; {{ yv.fmt(r.subscribers) }} subs{% endif %}</span>
+    <span class="vmeta">{{ yv.fmt(r.views) if r.views is not none else '-' }} views &middot; {{ yv.fmt_age(r.age_days) if r.age_days is not none else '' }}{% if r.country %} &middot; {{ r.country }}{% endif %}{% if r.ai %} &middot; AI{% endif %}{% if r.vph %} &middot; {{ '%.0f' % r.vph if r.vph >= 10 else '%.1f' % r.vph }} views/h{% endif %}</span>
+    {% if r.channel_id in yv.watched %}<span class="vmeta"><span class="badge">watched</span></span>
+    {% elif r.channel_id %}<form method="post" action="/research/search/track" style="margin-top:4px"><input type="hidden" name="channel_id" value="{{ r.channel_id }}"><input type="hidden" name="name" value="{{ r.channel_name }}"><input type="hidden" name="sq" value="{{ '' if yv.is_feed else yv.cur.key }}"><button type="submit" class="ghost-btn">Watch this channel</button></form>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% if yv.matched > yv.shown|length %}<div class="note">Showing the top {{ yv.shown|length }} of {{ yv.matched }}. Tighten the filters to see others.</div>{% endif %}
+{% else %}
+<div class="panel muted">No saved videos match these filters. Reset them or search for something else.</div>
+{% endif %}
+{% elif yv.key %}
+<div class="panel muted">{% if yv.feed.topics %}The feed is loading. Reload this page in a moment, or search a topic above.{% else %}Nothing says what this channel is about yet. Set its genre on the My Channels page, load My channel, or type feed topics above. You can also search a topic, phrase or text.{% endif %}</div>
+{% endif %}

@@ -1,0 +1,76 @@
+{# Research > Insights: live YouTube Analytics for one signed-in channel. #}
+{% set iv = insights_view() %}{% set sm = iv.sum %}
+{% set SRC = {'YT_SEARCH':'YouTube search','RELATED_VIDEO':'Suggested videos','BROWSE':'Browse (home feed)','SUBSCRIBER':'Subscriptions','SHORTS':'Shorts feed','EXT_URL':'External sites','NOTIFICATION':'Notifications','YT_CHANNEL':'Channel pages','END_SCREEN':'End screens','PLAYLIST':'Playlists','NO_LINK_OTHER':'Direct or unknown','YT_OTHER_PAGE':'Other YouTube pages','ADVERTISING':'Ads','HASHTAGS':'Hashtags','CAMPAIGN_CARD':'Cards'} %}
+{% macro chg(v) %}{% if v is not none %}<span style="color:var(--{{ 'green' if v >= 0.02 else ('red' if v <= -0.02 else 'amber') }})">{{ '%+.0f' % (v * 100) }}%</span> vs the 28 days before{% endif %}{% endmacro %}
+<div class="panel">
+  <div class="sect">Insights (live, from your YouTube account)</div>
+  {% if not iv.own %}
+    <div class="note">Add your channel on the <a href="/my-channels">My Channels</a> page first, then come back.</div>
+  {% elif not iv.cur %}
+    <div class="note">Pick one of your own channels in <b>Research for</b> at the top of the page. Insights shows the channel chosen there.</div>
+  {% else %}
+  <div class="note" style="margin-bottom:8px">Channel: <b>{{ iv.cur.name }}</b> (change it in "Research for" above){% if iv.auto.done %} &middot; loaded from YouTube Analytics just now{% endif %}</div>
+  {% if iv.auto.error %}<div class="banner err">Could not load Insights automatically: {{ iv.auto.error }}</div>{% endif %}
+  {% if not iv.ready %}
+    <div class="note">Google sign-in is not set up yet. Do it once in <a href="/settings?tab=Google%20accounts">Settings &rarr; Google accounts</a>.</div>
+  {% elif not iv.conn %}
+    <div class="note"><b>{{ iv.cur.name }}</b> is not connected to Google yet. Connect it in <a href="/settings?tab=Google%20accounts">Settings &rarr; Google accounts</a>, then its numbers load here by themselves.</div>
+  {% else %}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <span>Connected: <b>{{ iv.conn.title or iv.conn.channel_id }}</b></span>
+      <form method="post" action="/research/insights/refresh" style="display:inline"><input type="hidden" name="own" value="{{ iv.cur.id }}"><button type="submit">Refresh now</button></form>
+      <a href="/settings?tab=Google%20accounts">Manage</a>
+    </div>
+    {% if iv.rec %}<div class="note">Last loaded {{ iv.rec.at[:16]|replace('T',' ') }} UTC. It reloads by itself when older than 6 hours. YouTube's numbers lag a day or two.</div>{% endif %}
+  {% endif %}
+  {% endif %}
+</div>
+
+{% if sm %}
+{% set N = sm.now %}{% set C = sm.change %}
+<div class="panel">
+  <div class="sect">Last 28 days</div>
+  <div class="tiles">
+    <div class="tile"><div class="k">Views</div><div class="v">{{ iv.fmt(N.views) if N.views is not none else '-' }}</div><div class="s">{{ chg(C.views) }}</div></div>
+    <div class="tile"><div class="k">Watch time</div><div class="v">{{ '{:,.0f} h'.format(N.hours) if N.hours is not none else '-' }}</div><div class="s">{{ chg(C.hours) }}</div></div>
+    <div class="tile"><div class="k">Avg. view</div><div class="v">{% if N.avg_seconds is not none %}{{ '%d:%02d' % (N.avg_seconds // 60, N.avg_seconds % 60) }}{% else %}-{% endif %}</div><div class="s">{{ chg(C.avg_seconds) }}</div></div>
+    <div class="tile"><div class="k">Net subscribers</div><div class="v">{{ '%+d' % N.subs if N.subs is not none else '-' }}</div><div class="s">was {{ '%+d' % sm.before.subs if sm.before.subs is not none else '-' }}</div></div>
+    <div class="tile"><div class="k">Impressions</div><div class="v">{{ iv.fmt(N.impressions) if N.impressions else 'n/a' }}</div><div class="s">{{ chg(C.impressions) }}</div></div>
+    <div class="tile"><div class="k">Click-through</div><div class="v">{{ '%.1f%%' % (N.ctr * 100) if N.ctr is not none else 'n/a' }}</div><div class="s">{% if sm.before.ctr is not none %}was {{ '%.1f%%' % (sm.before.ctr * 100) }}{% endif %}</div></div>
+  </div>
+</div>
+
+<div class="grid2">
+  <div class="panel">
+    <div class="sect">Where viewers come from</div>
+    {% for t in sm.traffic %}
+      <div style="display:flex;justify-content:space-between;font-size:13px"><span>{{ SRC.get(t.source) or t.source|replace('_',' ')|title }}</span><span>{{ iv.fmt(t.views) }}{% if t.share is not none %} · {{ '%.0f%%' % (t.share * 100) }}{% endif %}</span></div>
+      <div class="bar" style="width:100%;height:6px;margin:2px 0 6px"><i style="width:{{ (t.share or 0) * 100 }}%"></i></div>
+    {% else %}<div class="note">Not available.</div>{% endfor %}
+  </div>
+  <div class="panel">
+    <div class="sect">Other videos sending you views</div>
+    {% for r in sm.related %}
+      <div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;margin-bottom:4px"><a href="https://youtu.be/{{ r.video_id }}" target="_blank" rel="noopener" class="vtitle" style="-webkit-line-clamp:1">{{ r.title }}</a><span>{{ iv.fmt(r.views) }}</span></div>
+    {% else %}<div class="note">Not available (needs enough related-video traffic).</div>{% endfor %}
+  </div>
+</div>
+
+<div class="panel" style="padding:0;overflow-x:auto">
+  <table style="width:100%">
+    <thead><tr><th style="text-align:left">Top videos, 28 days</th><th>Views</th><th>Avg. % watched</th><th>Impressions</th><th>CTR</th></tr></thead>
+    <tbody>
+    {% for v in sm.top %}
+      <tr><td><a href="https://youtu.be/{{ v.video }}" target="_blank" rel="noopener">{{ v.title }}</a></td>
+        <td>{{ iv.fmt(v.views) }}</td>
+        <td>{{ '%.0f%%' % v.averageViewPercentage if v.averageViewPercentage is not none else '-' }}</td>
+        <td>{{ iv.fmt(v.impressions) if v.impressions else '-' }}</td>
+        <td>{{ '%.1f%%' % (v.ctr * 100) if v.ctr is not none else '-' }}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">Not available.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if sm.errors %}<div class="panel"><div class="sect">Not available</div>
+  {% for k, e in sm.errors.items() %}<div class="note"><b>{{ k }}</b>: {{ e }}</div>{% endfor %}</div>{% endif %}
+{% endif %}

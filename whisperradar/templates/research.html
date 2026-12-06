@@ -65,6 +65,75 @@
   .muted { color: var(--muted); }
   .title { font-weight: 600; }
   .note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  /* keyword inspector: score ring, tiles, chips, bars, verdict */
+  .sect { font-size: 12px; color: var(--muted); text-transform: uppercase;
+          letter-spacing: .06em; font-weight: 600; margin: 0 0 8px; }
+  .kx-search { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .kx-search input[type=search] { flex: 1; min-width: 240px; font-size: 15px; padding: 9px 12px; }
+  .ghost-btn { background: transparent; border: 1px solid var(--border); color: var(--text); }
+  .kx-hero { display: flex; gap: 22px; align-items: center; flex-wrap: wrap; }
+  .ring { --p: 0; --c: var(--gray); width: 108px; height: 108px; border-radius: 50%;
+          flex: none; position: relative; display: grid; place-items: center;
+          background: conic-gradient(var(--c) calc(var(--p) * 1%), #262b36 0); }
+  .ring::before { content: ""; position: absolute; inset: 10px; border-radius: 50%;
+                  background: var(--panel); }
+  .ring > div { position: relative; text-align: center; }
+  .ring b { display: block; font-size: 28px; line-height: 1.05; }
+  .ring small { display: block; font-size: 10px; color: var(--muted);
+                text-transform: uppercase; letter-spacing: .07em; margin-top: 2px; }
+  .ring.good { --c: var(--green); } .ring.ok { --c: var(--amber); } .ring.low { --c: var(--red); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+           gap: 10px; flex: 1; min-width: 260px; }
+  .tile { background: #12151b; border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; }
+  .tile .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .tile .v { font-size: 22px; font-weight: 700; margin-top: 2px; text-transform: capitalize; }
+  .tile .s { font-size: 12px; color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { padding: 3px 11px; border-radius: 20px; border: 1px solid var(--border);
+          background: #12151b; color: var(--text); font-size: 13px; }
+  .chip:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+  .verdict { border-left: 4px solid var(--gray); border-radius: 8px; padding: 10px 14px; background: #12151b; }
+  .verdict.open { border-color: var(--green); } .verdict.contested { border-color: var(--amber); }
+  .verdict.locked { border-color: var(--red); }
+  .verdict .big { font-size: 19px; font-weight: 700; text-transform: capitalize; margin-right: 8px; }
+  .bar { display: inline-block; width: 90px; height: 8px; border-radius: 4px; background: #262b36;
+         vertical-align: middle; overflow: hidden; margin-right: 6px; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+  .bars { display: grid; gap: 6px; }
+  .bars .row { display: grid; grid-template-columns: 48px 1fr 96px; gap: 8px; align-items: center; font-size: 12px; }
+  .bars .row .t { color: var(--muted); }
+  .bars .row .tr { height: 10px; background: #262b36; border-radius: 5px; overflow: hidden; }
+  .bars .row .tr i { display: block; height: 100%; background: var(--accent); border-radius: 5px; }
+  .bars .row.best .tr i { background: var(--green); }
+  /* research home + videos: card rows, grid, filter chips */
+  .fy-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+  .fy-head h2 { font-size: 16px; margin: 0; }
+  .fy-head a { font-size: 12px; }
+  .vrow { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px; }
+  .vrow .vcard { flex: 0 0 210px; }
+  .vgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; margin-bottom: 16px; }
+  .vcard { display: flex; flex-direction: column; gap: 3px; color: var(--text); min-width: 0; }
+  .vcard:hover { text-decoration: none; }
+  .vthumb { position: relative; display: block; aspect-ratio: 16 / 9; border-radius: 8px;
+            overflow: hidden; background: #12151b; border: 1px solid var(--border); }
+  .vthumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .vbadge { position: absolute; left: 6px; top: 6px; background: rgba(15,17,21,.88) !important; font-weight: 700; }
+  .vdur { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,.8); color: #fff;
+          font-size: 11px; padding: 0 5px; border-radius: 4px; }
+  .vtitle { font-size: 13px; font-weight: 600; line-height: 1.3; margin-top: 4px; color: var(--text);
+            display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  a.vtitle:hover { color: var(--accent); text-decoration: none; }
+  .vmeta { font-size: 12px; color: var(--muted); }
+  .fchips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .fchip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 12px; border-radius: 20px;
+           border: 1px solid var(--border); background: #12151b; font-size: 12px; color: var(--muted); }
+  .fchip select { background: transparent; border: 0; color: var(--text); font-size: 13px; padding: 3px 2px; max-width: 150px; }
+  .fchip.on { border-color: var(--accent); }
+  .fchip.on select { color: var(--accent); font-weight: 600; }
+  .fchip.reset { padding: 6px 12px; }
+  .pager { display: flex; justify-content: center; gap: 18px; align-items: center; margin: 8px 0 20px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
   @media (max-width: 760px) { img.th { width: 84px; height: 48px; }
     .hide-sm { display: none; } }
 </style>
@@ -101,18 +170,52 @@
   {% if msg %}<div class="banner ok">{{ msg }}</div>{% endif %}
   {% if error %}<div class="banner err">{{ error }}</div>{% endif %}
 
-  <div class="tabs">
-    <a href="/research{% if selected_own %}?own={{ selected_own }}{% endif %}" class="{{ 'active' if tab == 'outliers' else '' }}">Outliers</a>
-    <a href="/research?tab=topics{% if selected_own %}&own={{ selected_own }}{% endif %}" class="{{ 'active' if tab == 'topics' else '' }}">Topics</a>
-    <a href="/research?tab=keywords{% if selected_own %}&own={{ selected_own }}{% endif %}" class="{{ 'active' if tab == 'keywords' else '' }}">Keywords</a>
-    <a href="/research?tab=channels{% if selected_own %}&own={{ selected_own }}{% endif %}" class="{{ 'active' if tab == 'channels' else '' }}">Channels</a>
-    <a href="/research?tab=trending{% if selected_own %}&own={{ selected_own }}{% endif %}" class="{{ 'active' if tab == 'trending' else '' }}">Trending</a>
-    <a href="/research?tab=niches{% if selected_own %}&own={{ selected_own }}{% endif %}" class="{{ 'active' if tab == 'niches' else '' }}">Niches</a>
-    <a href="/research?tab=exploding" class="{{ 'active' if tab == 'exploding' else '' }}">Exploding</a>
-    <a href="/research?tab=analyze{% if selected_own %}&own={{ selected_own }}{% endif %}" class="{{ 'active' if tab == 'analyze' else '' }}">Analyze</a>
+  <div class="panel scope" style="padding:10px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <label class="muted" for="scope-pick" style="font-size:13px">Research for</label>
+    <form method="get" action="/research" id="scope-form" style="display:contents">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <select id="scope-pick" name="scope">
+      <option value="all" {{ 'selected' if not scope.own else '' }}>All channels</option>
+      {% for o in own %}<option value="{{ o['id'] }}" {{ 'selected' if scope.own and scope.own['id'] == o['id'] else '' }}>{{ o['name'] }}</option>{% endfor %}
+    </select>
+      <noscript><button type="submit">Go</button></noscript>
+    </form>
+    <script>
+      /* Not an inline onchange: inside an inline handler "URL" is document.URL (a string). */
+      (function () {
+        var pick = document.getElementById('scope-pick');
+        if (!pick) return;
+        pick.addEventListener('change', function () {
+          var u = new window.URL(window.location.href);
+          u.searchParams.set('scope', pick.value);
+          u.searchParams.delete('page');
+          u.searchParams.delete('own');
+          window.location.href = u.toString();
+        });
+      })();
+    </script>
+    <span class="muted" style="font-size:12px">
+      {% if scope.genre %}Showing the {{ scope.channels }} watched channel{{ '' if scope.channels == 1 else 's' }} in the &ldquo;{{ scope.genre }}&rdquo; genre ({{ scope.videos }} videos).{% elif scope.unset %}This channel's genre is still &ldquo;general&rdquo;, so all watched channels are shown. Set its genre on the <a href="/my-channels">My Channels</a> page to scope the research.{% else %}Showing all {{ scope.channels }} watched channels.{% endif %}
+      No login is needed for these tabs (public data, your API key). Insights uses your Google sign-in.</span>
   </div>
 
-  {% if own %}
+  <div class="tabs">
+    <a href="/research?tab=foryou&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'foryou' else '' }}">For You</a>
+    <a href="/research?tab=mychannel&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'mychannel' else '' }}">My channel</a>
+    <a href="/research?tab=insights&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'insights' else '' }}">Insights</a>
+    <a href="/research?tab=keywords&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'keywords' else '' }}">Keywords</a>
+    <a href="/research?tab=videos&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'videos' else '' }}">Videos</a>
+    <a href="/research?tab=comments&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'comments' else '' }}">Comments</a>
+    <a href="/research?tab=outliers&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'outliers' else '' }}">Outliers table</a>
+    <a href="/research?tab=channels&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'channels' else '' }}">Channels</a>
+    <a href="/research?tab=trending&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'trending' else '' }}">Trending</a>
+    <a href="/research?tab=topics&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'topics' else '' }}">Topics</a>
+    <a href="/research?tab=niches&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'niches' else '' }}">Niches</a>
+    <a href="/research?tab=exploding&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'exploding' else '' }}">Exploding</a>
+    <a href="/research?tab=analyze&scope={{ scope.own['id'] if scope.own else 'all' }}" class="{{ 'active' if tab == 'analyze' else '' }}">Analyze</a>
+  </div>
+
+  {% if own and tab in ('outliers', 'topics', 'analyze') %}
   <div class="panel" style="padding:10px 16px">
     <label class="muted" style="font-size:13px">Make in channel:
       <select id="make-channel">
@@ -121,28 +224,84 @@
     <span class="muted" style="font-size:12px">&nbsp; &ldquo;Make this&rdquo; starts a production here with that video as the source.</span>
   </div>
   {% endif %}
-  {% if tab == 'keywords' %}
-  <div class="panel"><div class="note" style="margin:0">Words and word pairs that appear in outlier titles (3x or more) far more often than in all titles. <b>lift</b> 2.0 means twice as common. Click a word to see its videos.</div></div>
+  {% if tab == 'foryou' %}{% include '_research_foryou.html' %}
+  {% elif tab == 'videos' %}{% include '_research_videos.html' %}
+  {% elif tab == 'comments' %}{% include '_comments.html' %}
+  {% elif tab == 'mychannel' %}{% include '_mychannel.html' %}
+  {% elif tab == 'insights' %}{% include '_insights.html' %}
+  {% elif tab == 'keywords' %}
+  {% set comp = competitor_view() %}
+  {% set kwq = demand.phrase if demand else comp.phrase %}
   <div class="panel">
-    <form method="get" action="/research" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <div class="sect">Keyword inspector</div>
+    <form method="get" action="/research" class="kx-search">
       <input type="hidden" name="tab" value="keywords">
-      <label>Keyword demand <input type="search" name="demand" value="{{ demand.phrase if demand else '' }}" placeholder="a phrase, e.g. coin jar"></label>
-      <button type="submit">Check</button>
+      <input type="search" name="demand" value="{{ kwq }}" maxlength="80" aria-label="Keyword" placeholder="Type a keyword or video idea, e.g. pov you retired at 45">
+      <button type="submit">Inspect</button>
+      {% if comp.key %}<button type="submit" name="recent" value="1" class="ghost-btn" formmethod="post" formaction="/research/competitors/run" title="Asks YouTube who ranks for this phrase: about {{ comp.est_two }} API units">Check live competition</button>{% endif %}
     </form>
-    {% if demand %}<div class="note" style="margin-top:8px"><b>{{ demand.label }}</b> ({{ demand.score }}/100) &middot;
-      {{ demand.outlier_titles }} winning title(s) and {{ demand.all_titles }} title(s) name it &middot;
-      {% if demand.suggestions %}YouTube suggests: {{ demand.suggestions[:8]|join(', ') }}{% else %}no autocomplete suggestions (offline or unknown phrase){% endif %}
-      <div class="muted">{{ demand.note }}</div></div>{% endif %}
+    {% if comp.recent %}<div class="chips" style="margin-top:10px"><span class="muted" style="font-size:12px;align-self:center">Recent checks:</span>
+      {% for p in comp.recent %}<a class="chip" href="/research?tab=keywords&demand={{ p|urlencode }}&comp={{ p|urlencode }}">{{ p }}</a>{% endfor %}</div>{% endif %}
+    {% if not demand %}<div class="note">Inspect a keyword to see its demand score, what people type after it, and what your own winning titles say. Check live competition asks YouTube who ranks for it and whether small channels get in.</div>{% endif %}
   </div>
-  {% if post_times %}<div class="panel"><div class="note" style="margin:0"><b>Best time to post</b> (from our tracked videos)
-    {% if post_times.ready %}<br>
-    Day: {% for s in post_times.weekday %}{{ s.label }} {{ s.median }}x ({{ s.videos }}){% if not loop.last %}, {% endif %}{% endfor %}
-    <br>Hour: {% for s in post_times.hour %}{{ s.label }} {{ s.median }}x ({{ s.videos }}){% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
-    <div class="muted">{{ post_times.note }}</div></div></div>{% endif %}
-  {% if kw %}<div class="panel" style="padding:0"><table>
-    <thead><tr><th>word / phrase</th><th class="num">lift</th><th class="num">in outliers</th><th class="num hide-sm">in all</th><th class="hide-sm">example</th></tr></thead><tbody>
-    {% for k in kw %}<tr><td class="title"><a href="/research?q={{ k.term|urlencode }}&mult=3">{{ k.term }}</a></td>
-      <td class="num">{{ '%.1f' % k.lift }}x</td><td class="num">{{ k.outliers }}</td><td class="num hide-sm muted">{{ k.all }}</td>
+
+  {% if demand %}
+  {% set band = 'good' if demand.score >= 65 else ('ok' if demand.score >= 35 else ('low' if demand.score > 0 else '')) %}
+  {% set cs = comp.result.summary if (comp.result and comp.phrase|lower == demand.phrase|lower) else none %}
+  <div class="panel">
+    <div class="sect">&ldquo;{{ demand.phrase }}&rdquo;</div>
+    <div class="kx-hero">
+      <div class="ring {{ band }}" style="--p:{{ demand.score }}"><div><b>{{ demand.score }}</b><small>{{ demand.label }}</small></div></div>
+      <div class="tiles">
+        <div class="tile"><div class="k">Your winning titles</div><div class="v">{{ demand.outlier_titles }}</div><div class="s">of {{ demand.all_titles }} titles that name it</div></div>
+        <div class="tile"><div class="k">Related searches</div><div class="v">{{ demand.suggestions|length }}</div><div class="s">phrases people type</div></div>
+        <div class="tile"><div class="k">Live competition</div>
+          {% if cs %}<div class="v" style="color:var(--{{ 'green' if cs.label == 'open' else ('amber' if cs.label == 'contested' else ('red' if cs.label == 'locked' else 'muted')) }})">{{ cs.label }}</div>
+            <div class="s">{{ cs.small_in_top }} of the top {{ cs.top_n }} are small channels</div>
+          {% elif comp.key %}<div class="v muted">&mdash;</div><div class="s">not checked yet</div>
+            <form method="post" action="/research/competitors/run" style="margin-top:6px"><input type="hidden" name="phrase" value="{{ demand.phrase }}"><button type="submit" name="recent" value="1" class="mk">Check now</button></form>
+          {% else %}<div class="v muted">&mdash;</div><div class="s">needs the YouTube API key</div>{% endif %}
+        </div>
+      </div>
+    </div>
+    {% if demand.suggestions %}
+    <div class="sect" style="margin-top:16px">Related keywords <span style="text-transform:none;letter-spacing:0;font-weight:400">&mdash; click one to inspect it</span></div>
+    <div class="chips">{% for sgg in demand.suggestions %}<a class="chip" href="/research?tab=keywords&demand={{ sgg|urlencode }}">{{ sgg }}</a>{% endfor %}</div>
+    {% else %}<div class="note">No autocomplete suggestions (offline, or nobody types more after this phrase).</div>{% endif %}
+    <div class="note">{{ demand.note }} The winning-title counts come only from the channels you watch, so they change when those are scanned.</div>
+  </div>
+  {% endif %}
+
+  {% include '_competitors.html' %}
+  {% include '_research_kwsearch.html' %}
+
+  {% if post_times and post_times.ready %}
+  {% set dmax = (post_times.weekday|map(attribute='median')|list|max) if post_times.weekday else 0 %}
+  {% set hmax = (post_times.hour|map(attribute='median')|list|max) if post_times.hour else 0 %}
+  <div class="panel">
+    <div class="sect">Best time to post <span style="text-transform:none;letter-spacing:0;font-weight:400">&mdash; how videos did against their own channel's norm (times are UTC)</span></div>
+    <div class="grid2">
+      <div><div class="muted" style="font-size:12px;margin-bottom:6px">By day</div><div class="bars">
+        {% for s in post_times.weekday %}<div class="row {{ 'best' if s.median == dmax }}"><span class="t">{{ s.label }}</span><span class="tr"><i style="width:{{ ((s.median / dmax * 100) if dmax else 0)|round|int }}%"></i></span><span>{{ s.median }}x <span class="muted">({{ s.videos }})</span></span></div>{% endfor %}
+      </div></div>
+      <div><div class="muted" style="font-size:12px;margin-bottom:6px">By hour (best slots)</div><div class="bars">
+        {% for s in post_times.hour %}<div class="row {{ 'best' if s.median == hmax }}"><span class="t">{{ s.label }}</span><span class="tr"><i style="width:{{ ((s.median / hmax * 100) if hmax else 0)|round|int }}%"></i></span><span>{{ s.median }}x <span class="muted">({{ s.videos }})</span></span></div>{% endfor %}
+      </div></div>
+    </div>
+    <div class="note">{{ post_times.note }}</div>
+  </div>
+  {% endif %}
+
+  {% if kw %}
+  {% set lmax = (kw|map(attribute='lift')|list|max) or 1 %}
+  <div class="panel" style="padding:0">
+    <div style="padding:14px 16px 4px"><div class="sect" style="margin:0">Words that win in your watched channels</div>
+      <div class="note" style="margin-top:4px">Words and word pairs that appear in outlier titles (3x or more) far more often than in all titles. <b>lift</b> 2.0 means twice as common. Click a word to see its videos, or inspect it.</div></div>
+    <table>
+    <thead><tr><th>word / phrase</th><th>lift</th><th class="num">in outliers</th><th class="num hide-sm">in all</th><th class="hide-sm">example</th></tr></thead><tbody>
+    {% for k in kw %}<tr><td class="title"><a href="/research?q={{ k.term|urlencode }}&mult=3">{{ k.term }}</a> <a class="muted" style="font-size:11px;margin-left:6px" href="/research?tab=keywords&demand={{ k.term|urlencode }}">inspect</a></td>
+      <td style="white-space:nowrap"><span class="bar"><i style="width:{{ (k.lift / lmax * 100)|round|int }}%"></i></span><b>{{ '%.1f' % k.lift }}x</b></td>
+      <td class="num">{{ k.outliers }}</td><td class="num hide-sm muted">{{ k.all }}</td>
       <td class="hide-sm muted" style="font-size:12px">{{ k.example }}</td></tr>{% endfor %}
     </tbody></table></div>
   {% else %}<div class="panel muted">Not enough outliers yet to find patterns (needs at least 3 outliers and terms that repeat 5+ times).</div>{% endif %}
@@ -200,16 +359,18 @@
   {% endif %}
   {% elif tab == 'channels' %}
   <div class="panel"><form method="post" action="/research/channel-stats" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0">
-    <button type="submit">Snapshot channel sizes</button>
+    <input type="hidden" name="back" value="channels"><button type="submit">Snapshot channel sizes</button>
     <span class="muted" style="font-size:12px">1 unit per 50 channels, at most one snapshot per channel a day. Two or more snapshots fill the <b>growing</b> column: subscribers per day over the window - rising channels get seen before their videos look like outliers.</span></form></div>
   {% if ranked %}<div class="panel" style="padding:0"><table>
-    <thead><tr><th>watched channel</th><th class="num">outliers (5x+)</th><th class="num hide-sm">of videos</th><th class="num">best</th><th class="num hide-sm">recent median</th><th class="num hide-sm">rising now</th><th class="num hide-sm">growing</th></tr></thead><tbody>
+    <thead><tr><th>watched channel</th><th class="num">outliers (5x+)</th><th class="num hide-sm">of videos</th><th class="num">best</th><th class="num hide-sm">recent median</th><th class="num hide-sm">rising now</th><th class="num hide-sm">growing</th><th class="num hide-sm">7 days</th><th class="num hide-sm">30 days</th></tr></thead><tbody>
     {% for c in ranked[:25] %}<tr><td class="title"><a href="/research?channel={{ c.channel_id }}">{{ c.name }}</a> <span class="badge">{{ c.genre }}</span>
       {% set sims = similar.get(c.channel_id) %}{% if sims %}<div class="muted" style="font-size:12px">also watch: {% for s in sims %}<a href="/research?channel={{ s.channel_id }}" title="shares: {{ s.shared|join(', ') }}">{{ s.name }}</a>{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}</td>
       <td class="num">{{ c.outliers }}</td><td class="num hide-sm muted">{{ c.scored }}</td><td class="num">{{ '%.1f' % c.best }}x</td>
       <td class="num hide-sm">{{ ('%.1fx' % c.recent_median) if c.recent_median is not none else '-' }}</td><td class="num hide-sm">{{ c.rising or '-' }}</td>
       {% set g = growth_map.get(c.channel_id) %}
-      <td class="num hide-sm" title="{{ '%+.0f subs over %.0f days' % (g.delta, g.span_days) if g else 'no snapshots yet' }}">{{ '%+.0f/day' % g.per_day if g else '-' }}</td></tr>{% endfor %}
+      <td class="num hide-sm" title="{{ '%+.0f subs over %.0f days' % (g.delta, g.span_days) if g else 'no snapshots yet' }}">{{ '%+.0f/day' % g.per_day if g else '-' }}</td>
+      {% set gw = growth_win.get(c.channel_id) %}
+      <td class="num hide-sm">{{ ('%+d' % gw.d7) if gw and gw.d7 is not none else '-' }}</td><td class="num hide-sm">{{ ('%+d' % gw.d30) if gw and gw.d30 is not none else '-' }}</td></tr>{% endfor %}
     </tbody></table></div>
     <div class="note" style="margin-bottom:14px">Ranked by how often a channel's videos beat its own norm: the channels worth learning from. "recent median" is its newest 10 videos (needs publish dates).</div>
   {% endif %}
@@ -264,7 +425,7 @@
       <label>model<select name="zai_model"><option value="flash">GLM-5.3-Flash</option><option value="5.3">GLM-5.3</option><option value="5.2">GLM-5.2</option></select></label>
       <label>Deep Think<select name="zai_thinking"><option>Low</option><option>High</option><option>Max</option></select></label>
       <label>min multiplier<select name="mult">{% for m in ['3','5','10'] %}<option>{{ m }}</option>{% endfor %}</select></label>
-      {% if genres %}<label>genre<select name="genre"><option value="">all</option>{% for g in genres %}<option>{{ g }}</option>{% endfor %}</select></label>{% endif %}
+      {% if genres %}<label>genre<select name="genre"><option value="">all</option>{% for g in genres %}<option {{ 'selected' if scope.genre and g|lower == scope.genre|lower else '' }}>{{ g }}</option>{% endfor %}</select></label>{% endif %}
       <button type="submit">{{ 'Group again' if topics.topics else 'Group the outliers into topics' }}</button>
     </form>
     <div class="note">A chat groups the top outliers by subject; the numbers are worked out here. A topic that won on several channels is a safer bet than one viral video.{% if topics.made_at %} &middot; made {{ topics.made_at.replace('T', ' ') }}{% endif %}</div>
@@ -444,12 +605,7 @@
     function apply() {
       document.querySelectorAll('input.own-id').forEach(function (i) { i.value = sel.value; });
     }
-    sel.addEventListener('change', function () {
-      apply();
-      var u = new URL(location.href);
-      u.searchParams.set('own', sel.value);
-      location.href = u.toString();
-    });
+    sel.addEventListener('change', apply);
     apply();
   })();
 </script>

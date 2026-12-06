@@ -474,6 +474,11 @@ def _transcribe_many(cfg, video_ids: list[str]):
 PAGE_SIZE = 50
 PAGE_SIZES = (25, 50, 100, 200)
 PER_PAGE_COOKIE = "wr_per_page"
+RESEARCH_SCOPE_COOKIE = "wr_research_scope"
+VIDEO_CARDS = 24                      # cards per page on Research > Videos
+# Research > Videos "Length" filter: key -> (min seconds, max seconds)
+LENGTHS = {"short": (None, 61), "lt5": (62, 300), "5to20": (301, 1200),
+           "gt20": (1201, None)}
 
 
 def _safe_int(value, default: int, lo: int | None = None,
@@ -1039,9 +1044,17 @@ def create_app(cfg) -> Flask:
         channels - refresh them from the Watched Channels page."""
         from . import outliers
         args = request.args
-        tab = (args.get("tab") if args.get("tab") in (
-            "topics", "channels", "keywords", "analyze", "trending",
-            "niches", "exploding") else "outliers")
+        if args.get("tab") in ("topics", "channels", "keywords", "analyze",
+                               "trending", "niches", "exploding", "videos",
+                               "foryou", "outliers", "comments",
+                               "mychannel", "insights"):
+            tab = args.get("tab")
+        elif any(args.get(k) for k in ("q", "mult", "age", "sort", "channel",
+                                       "genre", "shorts", "per", "page",
+                                       "dir")):
+            tab = "outliers"          # older links to the table keep working
+        else:
+            tab = "foryou"
 
         def _num(name, default, cast=float):
             try:
@@ -1066,7 +1079,14 @@ def create_app(cfg) -> Flask:
         q = (args.get("q") or "").strip()
         per = _num("per", 50, int)
         per = per if per in (25, 50, 100, 200) else 50
+        if tab == "videos":
+            per = VIDEO_CARDS
         page = max(1, _num("page", 1, int))
+        # Videos tab filters (the other tabs leave them at "any")
+        min_views = max(0, _num("minviews", 0, int))
+        min_vph = max(0.0, _num("minvph", 0.0))
+        len_key = args.get("len") if args.get("len") in LENGTHS else ""
+        min_len, max_len = LENGTHS[len_key] if len_key else (None, None)
         reverse = args.get("dir") == "flip"
         conn = db.connect(cfg.db_path)
         db.init_db(conn)
@@ -1094,16 +1114,41 @@ def create_app(cfg) -> Flask:
             " v.view_count IS NOT NULL AND v.published_at IS NULL"
             ).fetchone()[0]
         snaps = db.list_snapshots(conn)
-        chan_snaps = {cid: growth_mod.velocity(sn) for cid, sn in
-                      db.list_channel_snapshots(conn).items()}
+        all_snaps = db.list_channel_snapshots(conn)
+        chan_snaps = {cid: growth_mod.velocity(sn)
+                      for cid, sn in all_snaps.items()}
+        growth_win = {cid: growth_mod.windows(sn)
+                      for cid, sn in all_snaps.items()}
+        last_snap = max((sn[-1]["taken_at"] for sn in all_snaps.values()
+                         if sn), default=None)
         conn.close()
         items = outliers.build(rows, snapshots=snaps)
+        # Research is scoped to one of YOUR channels: its genre decides which
+        # watched channels feed For You, Videos, Keywords and the table. "all"
+        # (or a channel whose genre is still "general") scopes nothing.
+        from . import research_scope
+        scope_id = research_scope.current_id()
+        scope_own = next((o for o in own if o["id"] == scope_id), None)
+        scope_genre = ((scope_own["genre"] or "").strip()
+                       if scope_own else "")
+        if scope_genre.lower() == "general":
+            scope_genre = ""
+        if scope_genre and not channel_ids and not genre:
+            items = [i for i in items
+                     if (i["genre"] or "").lower() == scope_genre.lower()]
+        scope = {"own": scope_own, "genre": scope_genre,
+                 "unset": bool(scope_own) and not scope_genre,
+                 "videos": len(items),
+                 "channels": sum(1 for c in channels if c["active"] and (
+                     not scope_genre
+                     or (c["genre"] or "").lower() == scope_genre.lower()))}
         with_momentum = sum(1 for i in items if i["momentum"] is not None)
         shown, matched = outliers.filter_sort(
             items, min_multiplier=min_mult, max_age_days=max_age,
             channel_id=channel_ids, genre=genre, hide_shorts=hide_shorts,
             q=q, sort=sort, limit=per, offset=(page - 1) * per,
-            reverse=reverse)
+            reverse=reverse, min_views=min_views, min_vph=min_vph,
+            min_len=min_len, max_len=max_len)
         pages = max(1, -(-matched // per))
         if page > pages:
             page = pages
@@ -1111,9 +1156,10 @@ def create_app(cfg) -> Flask:
                 items, min_multiplier=min_mult, max_age_days=max_age,
                 channel_id=channel_ids, genre=genre, hide_shorts=hide_shorts,
                 q=q, sort=sort, limit=per, offset=(page - 1) * per,
-                reverse=reverse)
+                reverse=reverse, min_views=min_views, min_vph=min_vph,
+                min_len=min_len, max_len=max_len)
         genres = sorted({c["genre"] for c in channels if c["genre"]})
-        topics_data = topics_mod.load_topics(cfg)
+        topics_data = topics_mod.load_topics(topics_mod.for_request(cfg))
         analysis_data = (_analysis(items, args.get("v")) if tab == "analyze"
                          else None)
         # videos already taken by a production in any channel and any state
@@ -1129,13 +1175,25 @@ def create_app(cfg) -> Flask:
             conn.close()
 
         own_ids = {o["id"] for o in own}
-        picked_own = _num("own", -1, int)
-        selected_own = (picked_own if picked_own in own_ids
+        selected_own = (scope_own["id"] if scope_own
                         else _selected_channel())
 
+        def vurl(**over):
+            """Link into the Videos tab keeping its filters."""
+            vals = {"tab": "videos", "mult": f"{min_mult:g}",
+                    "minviews": min_views or "", "minvph": min_vph or "",
+                    "len": len_key, "age": age_raw,
+                    "sort": sort if sort != "multiplier" else "",
+                    "channel": channel_ids[0] if channel_ids else "",
+                    "q": q, "shorts": "" if hide_shorts else "show",
+                    "page": page if page > 1 else ""}
+            vals.update(over)
+            return "/research?" + "&".join(
+                f"{k}={quote(str(v))}" for k, v in vals.items()
+                if v not in ("", None))
+
         def rqs(**over):
-            vals = {"own": picked_own if picked_own in own_ids else "",
-                    "mult": f"{min_mult:g}", "age": age_raw, "sort": sort,
+            vals = {"mult": f"{min_mult:g}", "age": age_raw, "sort": sort,
                     "channel": channel_ids, "genre": genre, "q": q,
                     "shorts": "hide" if hide_shorts else "show",
                     "per": per, "page": page,
@@ -1160,19 +1218,26 @@ def create_app(cfg) -> Flask:
             starts in its natural direction."""
             flip = "" if (sort != key or reverse) else "flip"
             return "/research?" + rqs(sort=key, dir=flip, page=1)
-        return render_template(
-            "research.html", tab=tab, rows=shown, matched=matched,
+        resp = make_response(render_template(
+            "research.html", scope=scope, tab=tab, rows=shown, matched=matched,
             scored=len(items), with_views=len(rows), total_videos=total_videos,
             undated=undated, channels=channels, genres=genres, own=own,
             page=page, pages=pages, per=per, rqs=rqs, sort_link=sort_link,
             arrow=arrow, chips=niche_chips.for_genre(genre),
-            reverse=reverse,
+            reverse=reverse, vurl=vurl, video_cards=VIDEO_CARDS,
+            vf={"mult": f"{min_mult:g}", "minviews": min_views,
+                "minvph": f"{min_vph:g}" if min_vph else "0",
+                "len": len_key, "age": age_raw, "sort": sort,
+                "channel": channel_ids[0] if channel_ids else "", "q": q,
+                "shorts": "hide" if hide_shorts else "show"},
+            foryou=(_foryou(items) if tab == "foryou" else None),
             selected_own=selected_own, fmt_views=outliers.fmt_views,
             fmt_age=outliers.fmt_age, with_momentum=with_momentum,
             trend_feed=(trending_mod.load(cfg) if tab == "trending"
                         else None),
             niche_cards=(niche_mod.cards(items) if tab == "niches" else []),
-            growth_map=chan_snaps,
+            growth_map=chan_snaps, growth_win=growth_win,
+            last_snap=last_snap,
             similar=(similar_mod.all_similar(items)
                      if tab == "channels" else {}),
             kw=(insights.keywords(items) if tab == "keywords" else []),
@@ -1197,7 +1262,34 @@ def create_app(cfg) -> Flask:
                "channel": channel_ids[0] if len(channel_ids) == 1 else "",
                "channels": channel_ids, "genre": genre, "q": q,
                "shorts": "hide" if hide_shorts else "show"},
-            msg=request.args.get("msg"), error=request.args.get("error"))
+            msg=request.args.get("msg"), error=request.args.get("error")))
+        if args.get("scope") is not None:
+            resp.set_cookie(RESEARCH_SCOPE_COOKIE, args.get("scope")[:12],
+                            max_age=60 * 60 * 24 * 365, samesite="Lax")
+        return resp
+
+    def _foryou(items):
+        """The Research home: a few of the best things from each source."""
+        from . import exploding
+        fresh = [i for i in items if i["multiplier"] >= 3
+                 and i["age_days"] is not None and i["age_days"] <= 90]
+        videos = sorted((i for i in fresh if not i["is_short"]),
+                        key=lambda i: -i["multiplier"])[:10]
+        shorts = sorted((i for i in fresh if i["is_short"]),
+                        key=lambda i: -i["multiplier"])[:10]
+        conn = db.connect(cfg.db_path)
+        try:
+            db.init_db(conn)
+            watched = {c["channel_id"] for c in db.list_channels(conn)}
+        finally:
+            conn.close()
+        breakouts = exploding.ranked(exploding.load(exploding.for_request(cfg)),
+                                     sort="score",
+                                     watched=watched)[:12]
+        return {"videos": videos, "shorts": shorts,
+                "keywords": insights.keywords(items)[:6],
+                "breakouts": breakouts,
+                "outlier_count": len(fresh)}
 
     def _analysis(items, raw):
         raw = (raw or "").strip()
@@ -1294,12 +1386,19 @@ def create_app(cfg) -> Flask:
                    if c["active"]]
         finally:
             conn.close()
+        from . import exploding
+        data = exploding.load(exploding.for_request(cfg))
+        skip = set(data.get("dismissed", []))
+        ids += [cid for cid in data.get("channels", {})
+                if cid not in ids and cid not in skip]
+        back = request.form.get("back")
+        back = back if back in ("foryou", "channels") else "channels"
         if not ids:
-            return _research_back("channels", error="No watched channels")
+            return _research_back(back, error="No watched channels")
         try:
             stats = youtube_api.channel_stats(youtube_api.Client(cfg), ids)
         except youtube_api.ApiError as exc:
-            return _research_back("channels", error=str(exc))
+            return _research_back(back, error=str(exc))
         conn = db.connect(cfg.db_path)
         db.init_db(conn)
         try:
@@ -1307,7 +1406,7 @@ def create_app(cfg) -> Flask:
                 conn, [{"channel_id": cid, **s} for cid, s in stats.items()])
         finally:
             conn.close()
-        return _research_back("channels", msg=(
+        return _research_back(back, msg=(
             f"{stored} of {len(ids)} channel(s) snapshotted "
             "(1 unit per 50 channels; once a day each)"))
 
@@ -1390,7 +1489,18 @@ def create_app(cfg) -> Flask:
         writer = (request.form.get("writer") or "zai").strip()
         if writer not in webchat.SITES:
             return redirect("/research?tab=topics&error=Unknown+chat+site")
+        tcfg = topics_mod.for_request(cfg)      # this channel's own topics
         genre = (request.form.get("genre") or "").strip()
+        if request.form.get("genre") is None and tcfg.topics_scope:
+            # no choice sent: use the picked channel's genre, not "all genres"
+            conn = db.connect(cfg.db_path)
+            try:
+                db.init_db(conn)
+                row = db.get_own_channel(conn, tcfg.topics_scope)
+            finally:
+                conn.close()
+            g = ((row["genre"] if row else "") or "").strip()
+            genre = "" if g.lower() == "general" else g
         try:
             mult = max(2.0, float(request.form.get("mult") or 3))
         except ValueError:
@@ -1400,7 +1510,7 @@ def create_app(cfg) -> Flask:
         job = research_job
 
         def worker():
-            topics_mod.topics_job(cfg, writer, genre, mult, log,
+            topics_mod.topics_job(tcfg, writer, genre, mult, log,
                                   lambda: job.cancel, options)
 
         research_job.start(worker, f"topics in web chat ({writer})")
@@ -7172,6 +7282,18 @@ def create_app(cfg) -> Flask:
     instructions_routes.register(app, cfg)
     from . import exploding_routes
     exploding_routes.register(app, cfg, research_job)
+    from . import competitor_routes
+    competitor_routes.register(app, cfg)
+    from . import comment_routes
+    comment_routes.register(app, cfg)
+    from . import mychannel_routes
+    mychannel_routes.register(app, cfg)
+    from . import research_scope as _rs
+    _rs.carry_scope(app)
+    from . import analytics_routes
+    analytics_routes.register(app, cfg)
+    from . import ytsearch_routes
+    ytsearch_routes.register(app, cfg)
     from . import video_routes
     video_routes.register(app, cfg)
     from . import explainer_routes

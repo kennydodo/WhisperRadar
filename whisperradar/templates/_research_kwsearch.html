@@ -1,0 +1,30 @@
+{# Research > Keywords: what wins for this phrase across ALL of YouTube. #}
+{% set ks = keywordsearch_view(kwq) %}
+{% if kwq %}
+<div class="panel">
+  <div class="sect">Across all of YouTube <span style="text-transform:none;letter-spacing:0;font-weight:400">&mdash; not only the channels you watch</span></div>
+  {% if not ks.key %}
+    <div class="note">Searching YouTube needs the API key. Add it on the <a href="/research?tab=channels">Channels</a> tab.</div>
+  {% elif not ks.cur %}
+    <form method="post" action="/research/search/run" class="kx-search">
+      <input type="hidden" name="query" value="{{ kwq }}"><input type="hidden" name="back" value="keywords"><input type="hidden" name="days" value="90">
+      <button type="submit">Search YouTube for &ldquo;{{ kwq }}&rdquo;</button>
+    </form>
+    <div class="note">Finds the most-viewed videos from the last 90 days for this phrase and the words that repeat in the ones that beat their channel's size. About {{ ks.units }} API units (left today: {{ ks.left }}); saved for {{ ks.own.name if ks.own else 'All channels' }}, so you can also filter them on <a href="/research?tab=videos&src=youtube">Videos &rarr; All YouTube</a>.</div>
+  {% else %}
+    <div class="note" style="margin-top:0">{{ ks.cur.results|length }} videos found {{ ks.cur.at[:10] }} (last {{ ks.cur.days }} days). <a href="/research?tab=videos&src=youtube&sq={{ ks.cur.key|urlencode }}">Open them on Videos &rarr;</a></div>
+    {% if ks.kws %}
+    {% set lmax = (ks.kws|map(attribute='lift')|list|max) or 1 %}
+    <table>
+      <thead><tr><th>word / phrase</th><th>lift</th><th class="num">in winners</th><th class="num hide-sm">in all</th><th class="hide-sm">example</th></tr></thead><tbody>
+      {% for k in ks.kws %}<tr><td class="title"><a href="/research?tab=keywords&demand={{ k.term|urlencode }}">{{ k.term }}</a></td>
+        <td style="white-space:nowrap"><span class="bar"><i style="width:{{ (k.lift / lmax * 100)|round|int }}%"></i></span><b>{{ '%.1f' % k.lift }}x</b></td>
+        <td class="num">{{ k.outliers }}</td><td class="num hide-sm muted">{{ k.all }}</td>
+        <td class="hide-sm muted" style="font-size:12px">{{ k.example }}</td></tr>{% endfor %}
+      </tbody></table>
+    <div class="note">Winners = videos with at least 3x their channel's subscribers in views. A search holds at most 50 videos, so read this as a hint.</div>
+    {% else %}<div class="note">Not enough repeating words among the winners to show a pattern (needs 2+ winners and words used 3+ times).</div>{% endif %}
+    <form method="post" action="/research/search/run" style="margin-top:8px"><input type="hidden" name="query" value="{{ kwq }}"><input type="hidden" name="back" value="keywords"><input type="hidden" name="days" value="{{ ks.cur.days }}"><button type="submit" class="ghost-btn">Search again</button> <span class="muted" style="font-size:12px">(free if searched today)</span></form>
+  {% endif %}
+</div>
+{% endif %}
