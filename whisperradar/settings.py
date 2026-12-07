@@ -630,8 +630,11 @@ SPEC.append({
             "GPT-Claude review). Shotlist: only the judge way (the beats "
             "plan is hidden). Auto Run's merge step renders the final video "
             "instead of exporting a Premiere/CapCut project (the project "
-            "export buttons stay on the production page). Untick it to see "
-            "everything again.",
+            "export buttons stay on the production page). Channels page: "
+            "only Motion and Reveals, text & sound are shown in the planning "
+            "brief; Pacing, Shot types & host, Presentation, Auto Run and "
+            "Quality gates are hidden (their saved values still apply). "
+            "Untick it to see everything again.",
 })
 
 SPEC.append({

@@ -89,6 +89,12 @@
              text-transform: uppercase; letter-spacing: .04em; padding: 6px 2px 2px; }
   .wsel-item { display: flex; gap: 8px; align-items: center; font-size: 13px; padding: 3px 6px 3px 18px; border-radius: 5px; cursor: pointer; }
   .wsel-item:hover { background: rgba(255,255,255,.05); }
+  /* Settings > Simple mode on: the Channels page shows only brief sections 1 (Motion) and
+     4 (Reveals, text & sound). The rest stays in the form, so it is still saved and applies. */
+  .simple-hidden { display: none !important; }
+  /* a long handle (for example a full channel URL) wraps inside its column instead of
+     widening the table past the panel and covering State and the buttons */
+  td.handle-cell { max-width: 240px; overflow-wrap: anywhere; word-break: break-all; }
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}">
 </head>
@@ -214,7 +220,7 @@
           </div>
           {% endif %}
         </td>
-        <td class="muted mono">{{ ch["youtube_handle"] or "" }}{% if ch["code"] %}<div title="Production labels: {{ ch['code'] }}-1, {{ ch['code'] }}-2 ...">{{ ch["code"] }}</div>{% endif %}</td>
+        <td class="muted mono handle-cell" title="{{ ch["youtube_handle"] or "" }}">{{ ch["youtube_handle"] or "" }}{% if ch["code"] %}<div title="Production labels: {{ ch['code'] }}-1, {{ ch['code'] }}-2 ...">{{ ch["code"] }}</div>{% endif %}</td>
         <td>{% if ch["active"] %}<span class="badge on">active</span>
             {% else %}<span class="badge off">paused</span>{% endif %}</td>
         <td style="text-align:right; white-space:nowrap">
@@ -373,7 +379,7 @@
                 <select name="default_render_mode" class="rendermode-select">
                   <option value="">inherit</option>
                   {% for opt in ['flow', 'api'] %}
-                  <option value="{{ opt }}" {{ 'selected' if ch['default_render_mode'] == opt else '' }}>{{ 'flow (all shots on FlowBatch)' if opt == 'flow' else 'api (FlowBatch with API fallback)' }}</option>
+                  <option value="{{ opt }}" {{ 'selected' if ch['default_render_mode'] == opt else '' }}>{{ 'flow (all shots on FlowBatch)' if opt == 'flow' else 'api (PL/PR via API, rest FlowBatch)' }}</option>
                   {% endfor %}
                   {% if ch['default_render_mode'] and ch['default_render_mode'] not in ['flow', 'api'] %}
                   <option value="{{ ch['default_render_mode'] }}" selected>{{ ch['default_render_mode'] }} (saved)</option>
@@ -538,12 +544,16 @@
               <div class="muted" style="font-size:12px; margin-top:2px">Empty ST boxes impose no share or hold cap.</div>
               <div class="muted" style="font-size:12px; margin:8px 0 2px">
                 Hold tolerance (%) - how far over a hold limit the shotlist check, the shot drafting and the judge still accept.
-                Empty = the standard (20 for all three); 0 = strict, no leniency.
+                Empty = the standard (max hold 20, for a single subtitle line that cannot be split; split shots 5; ST and long static 20); 0 = strict, no leniency.
               </div>
               <div class="inline">
                 <label>max hold
                   <input type="number" name="custom_tol_max" min="0" max="200" step="any" style="width:72px"
                          value="{{ '%g' % (cs.get('tol_max') * 100) if cs.get('tol_max') is not none else '' }}" placeholder="20">
+                </label>
+                <label title="a shot of two or more subtitle lines can be split, so it gets only this much over the maximum">split shots
+                  <input type="number" name="custom_tol_split" min="0" max="200" step="any" style="width:72px"
+                         value="{{ '%g' % (cs.get('tol_split') * 100) if cs.get('tol_split') is not none else '' }}" placeholder="5">
                 </label>
                 <label>ST hold
                   <input type="number" name="custom_tol_st" min="0" max="200" step="any" style="width:72px"
@@ -1459,6 +1469,27 @@
     if (row) row.style.display = '';
     if (grp) { grp.open = true; grp.scrollIntoView(); }
   })();
+</script>
+<script>
+/* Settings > Simple mode: hides brief sections 2 (Pacing), 3 (Shot types & host) and
+   5 (Presentation), plus Auto Run and Quality gates. Display only: no field is switched off,
+   removed or left unsaved. */
+(function () {
+  var WR_SIMPLE_ON = {{ 'true' if simple_mode else 'false' }}, HIDE = ['2', '3', '5'];
+  if (!WR_SIMPLE_ON) return;
+  document.querySelectorAll('form[action="/my-channels/edit"]').forEach(function (f) {
+    f.querySelectorAll('h4.brief-sec').forEach(function (h) {
+      var n = (h.textContent || '').trim().charAt(0);
+      if (HIDE.indexOf(n) < 0) return;
+      var el = h;
+      do { el.classList.add('simple-hidden'); el = el.nextElementSibling; }
+      while (el && !el.matches('h4.brief-sec'));
+    });
+    f.querySelectorAll('details[id$="-autorun"], details[id$="-gates"]').forEach(function (d) {
+      d.classList.add('simple-hidden');
+    });
+  });
+})();
 </script>
 <script src="{{ url_for('static', filename='confirm.js') }}"></script>
 <script src="{{ url_for('static', filename='style_counter.js') }}"></script>
