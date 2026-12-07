@@ -1359,24 +1359,99 @@ def sfx_block(sfx: str) -> str:
         "deliberate emphasis only, never on most shots.\n")
 
 
-# ---- the storyboard's share of the brief -------------------------------------
-# The rules that tell the writer WHAT to show (not the shotlist format): how to split
-# by idea, explanatory visuals and motion, who is on screen, text in images, the
-# image content policy, showing the narrated action. Everything about shotlist.json,
-# references, filenames, cue timing, output safety and the final checklist is left out.
-STORYBOARD_SECTIONS = ("2", "5", "6B", "6C", "7C", "7D", "8", "11A", "11B", "11C", "11D")
+# ---- the storyboard's and the prompt writer's shares of the brief -----------------
+# Two steps use the same rendered brief, each with only the sections it needs. Sections
+# are cut AFTER rendering, so the ones render_brief() inserts (6B presentation, 7B
+# reveals, 7C renderer text, 7D phone/laptop screens) are included whenever the channel
+# has them. A rule shared by both steps lives in ONE section of the template.
+#
+# Planner: WHAT to show - narration is the truth (1), when to split or hold (2),
+# explanatory visuals (5), who is on screen (6B), cast and continuity (6C), renderer text
+# and device screens (7C, 7D), text in images (8), content policy and showing the action
+# (11A-11D). Nothing about shotlist.json, references, filenames, timing or the checklist.
+STORYBOARD_SECTIONS = ("1", "2", "5", "6B", "6C", "7C", "7D", "8", "11A", "11B", "11C", "11D")
+# Prompt writer: HOW to write the picture of an approved row - visuals that explain (5),
+# the reference naming and reference-prompt rules (6, filtered), presentation (6B), renderer
+# text and device screens (7C, 7D), text in images (8), content policy and showing the action
+# (11A-11D). Dropped: planning (1, 2, 3, 4, 6C), the shotlist format (7), filenames and
+# timing (9, 10), shotlist output safety (11), the checklist (12). Section 7B (reveal
+# shots and sound effects) is in NEITHER list: a storyboard row has no reveal or sound
+# field, so the storyboard workflow cannot produce one (reveal channels use the beats flow).
+PROMPT_SECTIONS = ("5", "6", "6B", "7C", "7D", "8", "11A", "11B", "11C", "11D")
 _SECTION_RE = re.compile(r"^## SECTION (\d+[A-Z]?)\b", re.M)
+
+# Section 6 also tells a planner which references to invent and attach. For the prompt
+# writer the approved maps already decide that, so those paragraphs are left out.
+_SECTION6_DROP = (
+    "The registry is the library", "**CONTINUITY", "**Continuity", "**RECURRING-SUBJECT",
+    "**Recurring-subject", "When the bible supplies", "A supplied recurring character",
+    "If no reference bible", "Per image, `\"refs\"`")
+
+NARRATION_FIDELITY = (
+    "NARRATION AND STORYBOARD: the assigned narration supplies the facts; the approved "
+    "storyboard supplies the depiction. Preserve both. If they contradict each other, "
+    "write the row as approved and add a short \"flag\" to that prompt's JSON object "
+    "saying what conflicts, rather than inventing details or replanning the shot.")
+
+PROMPT_REFERENCE_RULES = (
+    "REFERENCES IN PROMPTS: each row's `refs` are already decided by the approved maps. Name "
+    "every one in the prompt right after the words that describe it, as `Name (REF_NAME)`, "
+    "spelled exactly. A reference stands for exactly one person, place or object: never "
+    "attach or name it for anyone or anything else, and never swap two characters' "
+    "references. A person who is in the shot is always named; one who is only mentioned, "
+    "or only on the phone, is not in the frame. Follow the approved row's cast and status: "
+    "a `remembered` row shows the people the row lists taking part in that earlier event. "
+    "An image carries at most 10 references; "
+    "INF and PROC diagrams carry none.")
+
+PROMPT_CHECKLIST = (
+    "BEFORE YOU OUTPUT, check each prompt against its row and narration:\n"
+    "1. It shows the row's people, place, objects, status and action as ONE moment, and "
+    "nothing the row does not have.\n"
+    "2. Content only: no style language (the style is added separately), within the "
+    "length limit, every attached reference named as `Name (REF_NAME)`.\n"
+    "3. Content policy (Section 11A): nothing the image generator refuses; anything dark "
+    "is shown by implication.\n"
+    "4. Numbers and text (Section 8 and any renderer-text or screen section above): every "
+    "essential figure the channel permits is present with its unit; none is invented.\n"
+    "5. Action and relevance (Section 11D): believable everyday action, no metaphor made "
+    "literal, no filler gesture, framing that matches the row's type.")
+
+
+def _sections(text: str) -> list[tuple[str, str]]:
+    marks = list(_SECTION_RE.finditer(text))
+    out = []
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        out.append((m.group(1), text[m.start():end].strip()))
+    return out
 
 
 def storyboard_brief(text: str) -> str:
-    """The rendered brief reduced to the sections in STORYBOARD_SECTIONS."""
-    marks = list(_SECTION_RE.finditer(text))
+    """The rendered brief reduced to the sections in STORYBOARD_SECTIONS. A custom brief
+    with none of those numbered sections (no "## SECTION n" headings) is passed whole:
+    cutting it would leave the planner with no channel rules at all."""
+    kept = [body for sid, body in _sections(text) if sid in STORYBOARD_SECTIONS]
+    return "\n\n".join(kept) if kept else (text or "").strip()
+
+
+def _section6_for_prompts(body: str) -> str:
+    paras = re.split(r"\n\s*\n", body)
+    return "\n\n".join(p.strip() for p in paras
+                        if not p.lstrip().startswith(_SECTION6_DROP)).strip()
+
+
+def prompt_brief(text: str) -> str:
+    """The rendered brief as the PROMPT WRITER needs it: the sections in PROMPT_SECTIONS
+    (Section 6 without the planning paragraphs), then the code-owned reference, narration
+    and checklist rules. A custom brief with none of those numbered sections is passed
+    whole, followed by the same rules."""
     kept = []
-    for i, m in enumerate(marks):
-        if m.group(1) in STORYBOARD_SECTIONS:
-            end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
-            kept.append(text[m.start():end].strip())
-    return "\n\n".join(kept)
+    for sid, body in _sections(text):
+        if sid in PROMPT_SECTIONS:
+            kept.append(_section6_for_prompts(body) if sid == "6" else body)
+    head = "\n\n".join(kept) if kept else (text or "").strip()
+    return "\n\n".join([head, PROMPT_REFERENCE_RULES, NARRATION_FIDELITY, PROMPT_CHECKLIST])
 
 
 # ---- rendering ---------------------------------------------------------------

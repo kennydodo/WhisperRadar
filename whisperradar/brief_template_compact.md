@@ -15,14 +15,14 @@ Hold one image (do NOT make a new one) when:
 - **items of a list or parts of a body are named in turn**: one overview image held across them.
 - **a single sentence belongs to a larger visual idea**: no infographic of its own.
 
-Start a new image when:
-- **a number, statistic or price arrives**;
-- **a second character, object or location enters**;
+Start a new image when the current composition can no longer communicate the developing beat clearly; a new detail alone does not require a cut. That usually happens when:
+- **a number, statistic or price arrives** that the current picture cannot show clearly;
+- **a second character, object or location enters** and the viewer must now see it;
 - **the narration pivots**: problem → evidence, question → answer, claim → example, description → instruction;
 - **the action changes**, from describing a state to doing something, or back;
 - **a list ends** and its payoff or application begins.
 
-Each new concrete detail deserves its own visual, unless the PACING MATH block says this is a slow-paced channel that groups ideas into longer shots.
+A new concrete detail the current composition can still show clearly does not need its own image. Where the PACING MATH block says this is a slow-paced channel that groups ideas into longer shots, follow it.
 
 Reuse an existing image (same file, no new generation) only when the narrator restates the same visual concept. Never reuse when the concept changed, and never make an image because time passed or for variety.
 
@@ -42,7 +42,7 @@ Choose the strongest visual function per idea:
 
 Vary camera angle, distance, subject placement, environment, focal object, diagram structure, scale and negative space. Avoid "person standing + floating icons".
 
-**Close-ups (CU):** use CU where the beat turns on a detail (a hand doing the action, a paper, a phone screen, a key object, an emotional face): about one shot in six or seven, spread out, never two in a row. A SHOT TYPE TARGETS block overrides this.
+**Close-ups (CU):** use CU where the beat turns on a detail (a hand doing the action, a paper, a phone screen, a key object, an emotional face): only where that detail or expression carries the beat; no filler close-ups, rarely two in a row. A SHOT TYPE TARGETS block overrides this.
 
 For finance, statistics and data, show the actual situation as an everyday scene, with a small supporting graphic only where a figure needs it: compound growth = a balance at two dates; inflation = the same basket costing more; debt = a balance and its interest on a statement; two strategies = side by side; diversification = money in several accounts; cash flow = income in and bills out. No stand-in objects (Section 11D). The picture must teach before any text is added.
 
@@ -76,7 +76,7 @@ A supplied recurring character must be cast whenever the story shows them: any s
 ## SECTION 6C — CAST, REFERENCES AND CONTINUITY (work this out BEFORE you write any shot)
 
 1. **Cast and reference table (for yourself, not in the output).** List every person (name, age or version at each point of the story, look, role, what they own or carry), every recurring place, and every key object with each state or version it takes (new and old, clean and rusty, worn and polished). Give distinct vehicles and distinct object states their own reference; one ref must never stand for two things the story needs to look different. A ref's look must match how the shot uses it (age, state, interior or exterior, modern or historical).
-2. **One person, one name, one ref.** The name in the prompt and, wherever the format has them, the reference tag beside it and the attached ref belong to the same person, in every shot. Each action, line and object belongs to the person the narration gives it to. Never swap two characters' refs, and never name or attach a person the narration does not place in the shot (one only mentioned, on the phone or remembered is not in the frame). A person in the shot is always named.
+2. **One person, one name, one ref.** The name in the prompt and, wherever the format has them, the reference tag beside it and the attached ref belong to the same person, in every shot. Each action, line and object belongs to the person the narration gives it to. Never swap two characters' refs, and never name or attach a person the narration does not place in the shot (one only mentioned or on the phone is not in the frame; a remembered event shows the people who took part in it). A person in the shot is always named.
 3. **Match each shot to its narration.** The prompt shows the person, action, place, time of day, quantities, ages and objects the narration gives at that moment, no more and no less, as one moment. A prompt that suits the neighbouring shot better is wrong.
 4. **Keep connected shots consistent:** the same lighting, clothing, seating positions, props and room for as long as the narration stays in the scene.
 5. **Check before you output:** every cue covered once and in order, each person and object consistent from shot to shot, every attached ref (where the format has refs) named in its prompt and registered, no hold above the channel limit, every prompt within the length limit. Fix what fails.

@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from pathlib import Path
 
 from . import autorun, briefs, db, handover, refcatalog, studio
 from . import plan as packplan
@@ -538,6 +539,34 @@ def planning_context_prompt(cfg, ctx: dict, plan: dict, narration: str,
         animation_note=animation_note, density=ctx["density"])
 
 
+def prompt_writer_context(cfg, ctx: dict, plan: dict, note: str = "") -> str:
+    """The channel rules for the PROMPT writer of an approved storyboard: the brief cut
+    down to how to write a picture (briefs.PROMPT_SECTIONS plus the code-owned reference,
+    narration and checklist rules), the creator's direction and the supplied references
+    with what each shows. The style, bible, reference decisions and rows are added by
+    storyboard.prompts_prompt; the planning rules are not repeated."""
+    eff, profile = ctx["eff"], plan["profile"]
+    brief = studio.load_manifest_brief(
+        cfg, profile, eff.get("brief_presentation") or "")
+    out = briefs.prompt_brief(brief)
+    if getattr(cfg, "studio_prompt_fidelity", False):
+        from . import fidelity
+        out += fidelity.brief_block()
+    if plan.get("allow_refs", True):
+        supplied = studio.find_supplied_refs(ctx["pdir"])
+        notes = refcatalog.notes(ctx["pdir"], supplied) or {}
+        if supplied:
+            out += ("\n\nSUPPLIED REFERENCE FILES (the only ones chosen for this story"
+                    + (", with what each shows" if notes else "") + "):\n"
+                    + "\n".join(f"- {Path(n).stem}"
+                                + (f" - {notes[Path(n).stem]}" if notes.get(Path(n).stem) else "")
+                                for n in supplied))
+    extra = (db.stage_extra(ctx["prod"], "shots") or "").strip()
+    if extra:
+        out += f"\n\nCREATOR DIRECTION (follow it):\n{extra}"
+    return out + (("\n\n" + note) if note else "")
+
+
 def storyboard_context(cfg, ctx: dict, plan: dict) -> str:
     """The channel rules for the STORYBOARD writer: the planning brief cut down to the
     sections about what to show (briefs.STORYBOARD_SECTIONS), plus the creator's
@@ -835,7 +864,14 @@ def storyboard_judge_prompt(cfg, pid: int,
             "narration": " ".join(by.get(c, "") for c in range(a, z + 1)).strip() if a else "",
             "type": r.get("type"), "motion": r.get("motion"), "who": r.get("who") or [],
             "where": r.get("where") or "", "objects": r.get("objects") or [],
-            "status": r.get("status") or "", "action": r.get("action") or ""})
+            "status": r.get("status") or "", "action": r.get("action") or "",
+            **{k: r[k] for k in sbmod.TEXT_OPTIONAL + sbmod.NOTE_ONLY if r.get(k)}})
+    # surrounding narration, for MEANING only: each row is still judged on its own narration
+    for k, item in enumerate(items):
+        if k:
+            item["context_before"] = items[k - 1]["narration"][-300:]
+        if k + 1 < len(items):
+            item["context_after"] = items[k + 1]["narration"][:300]
     maps = {"characters": {k: v for k, v in (sb.get("characters") or {}).items() if v},
             "places": {k: v for k, v in (sb.get("locations") or {}).items() if v},
             "objects": {k: v for k, v in (sb.get("objects") or {}).items() if v}}
@@ -902,8 +938,26 @@ def storyboard_judge_prompt(cfg, pid: int,
         "that appears in 3 or more rows must be listed there and have a reference in "
         "reference_maps, so name every one that is missing or inconsistent (two spellings "
         "of one thing);\n"
-        "- neighbouring rows vary what happens and where (no repeated action or a long run "
-        "of people sitting or standing), and no row follows the channel rules badly "
+        "- `framing` (how the shot is composed) and `continuity` (what carries over from the "
+        "row before) are optional notes; when present, a fault is a framing that the "
+        "narration or the channel rules rule out, or a continuity that contradicts the row "
+        "before it (people swapped sides, an object that moved or changed state for no "
+        "reason);\n"
+        + sbmod.MEANING_RULES.replace("READ THE MEANING BEFORE CHOOSING THE SCENE",
+                                      "MEANING (each row's `context_before` and `context_after` "
+                                      "are the neighbouring narration, given only so that "
+                                      "ambiguous words are read correctly; judge the scene "
+                                      "against the row's OWN narration)") + "\n"
+        "- the scene must depict the INTENDED meaning of its own narration: a wrong sense of a "
+        "word or idiom (an airline pilot for a pilot program, elderly people for senior "
+        "leadership, gears for keeping a department running, a ceiling for a career ceiling) "
+        "is `wrong`; a symbol, chart or invented event standing in for the meaning is a fault; "
+        "a legitimate literal reading is never one; a row `doubt` the narration cannot settle "
+        "is `weak` with the question named, not guessed;\n"
+        "- neighbouring rows each add something new for the viewer (a fact, a reaction, a "
+        "change of place or of the person in focus, a result); a long run of near-identical "
+        "images that adds nothing new is a fault, but a continuous conversation may stay "
+        "seated, and no row follows the channel rules badly "
         "(presenter, text on screen, content policy).\n"
         "Rows with a problem only; an acceptable row is simply left out.\n\n"
         + "\n\n".join(inputs) + "\n\n" + rows_block + "\n\n"

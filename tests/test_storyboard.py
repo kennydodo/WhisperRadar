@@ -218,7 +218,7 @@ class CheckTests(unittest.TestCase):
                       "nu xi omicron pi", "rho sigma tau upsilon", "phi chi psi omega"])]
         seated = [row(c["text"], f"Joe sits at desk {i}.") for i, c in enumerate(cues)]
         w = sb.check_rows(seated, cues, ALLOWED, 12, 0)[3]
-        self.assertTrue(any("sitting actions in a row" in x for x in w))
+        self.assertTrue(any("sitting rows in a row" in x for x in w))
         clinic = [row("alpha beta gamma delta", "Joe walks.", where="street")]
         cues2 = [dict(cues[0], text="alpha beta gamma delta at the clinic")]
         w2 = sb.check_rows(clinic, cues2, ALLOWED, 12, 0)[3]
@@ -403,7 +403,7 @@ class RunTests(unittest.TestCase):
 
         for p in (mock.patch.object(ws.ep, "_context", return_value=ctx),
                   mock.patch.object(ws.ep, "_plan_inputs", return_value=plan),
-                  mock.patch.object(ws.ep, "planning_context_prompt", return_value="CHANNEL TEST RULES"),
+                  mock.patch.object(ws.ep, "prompt_writer_context", return_value="CHANNEL TEST RULES"),
                   mock.patch.object(ws.ep, "storyboard_context", return_value="CHANNEL TEST RULES"),
                   mock.patch.object(ws.ep, "shotlist_judge_prompt", return_value=("", [])),
                   mock.patch.object(ws, "_dump"),
@@ -497,6 +497,143 @@ class RunTests(unittest.TestCase):
         self.assertIn('"n": 2', asked[1])
         self.assertNotIn('"n": 1', asked[1])
         self.assertIn("Joe", saved[0]["images"][1]["prompt"])
+
+    def setup_replies(self, replies):
+        self.sent = []
+
+        class T:
+            def ask(inner, site, text, files, new_chat=True, ready=None):
+                self.sent.append(text)
+                return replies.pop(0) if replies else ""
+        return T()
+
+    def flagged(self):
+        return self.prompts([
+            {"n": 1, "prompt": "Joe walks into a restaurant."},
+            {"n": 2, "prompt": "Joe carries a tray past the restaurant counter.",
+             "flag": "the narration has Mia carrying the tray"},
+            {"n": 3, "prompt": "Joe packs a leather bag in the workshop."}])
+
+    def test_a_writer_flag_holds_the_candidate_and_changes_nothing(self):
+        ws, pdir, asked, saved, t = self.setup([self.flagged()])
+        self.approved(pdir)
+        (pdir / "shotlist.json").write_text('{"old": true}')
+        before = sb.load(pdir)["rows"]
+        with self.assertRaises(ws.StageFailed) as cm:
+            ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)
+        self.assertIn("flagged", str(cm.exception))
+        self.assertEqual(saved, [])                       # shotlist not replaced, no advance
+        self.assertEqual((pdir / "shotlist.json").read_text(), '{"old": true}')
+        self.assertEqual(len(asked), 1)                   # not sent back as a fault to fix
+        self.assertTrue((pdir / "shotlist_flagged_candidate.json").is_file())
+        after = sb.load(pdir)
+        self.assertEqual([r["action"] for r in after["rows"]], [r["action"] for r in before])
+        pend = sb.pending_flags(after)
+        self.assertEqual(len(pend), 1)
+        self.assertIn("Mia", pend[0]["flag"])
+
+    def test_an_acknowledged_flag_lets_the_same_prompts_through(self):
+        ws, pdir, asked, saved, t = self.setup([self.flagged(), self.flagged()])
+        self.approved(pdir)
+        with self.assertRaises(ws.StageFailed):
+            ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)
+        self.assertEqual(sb.acknowledge_flags(pdir), 1)
+        ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)
+        self.assertEqual(len(saved), 1)
+        self.assertFalse((pdir / "shotlist_flagged_candidate.json").exists())
+        self.assertEqual(sb.pending_flags(sb.load(pdir)), [])
+
+    def test_a_flag_survives_a_repair_round_that_omits_it(self):
+        first = self.prompts([
+            {"n": 1, "prompt": "Joe walks into a restaurant."},
+            {"n": 2, "prompt": "A man carries a tray.",               # Joe missing: repair
+             "flag": "the narration has Mia carrying the tray"},
+            {"n": 3, "prompt": "Joe packs a leather bag in the workshop."}])
+        fix = self.prompts([{"n": 2, "prompt": "Joe carries a tray past the restaurant counter."}])
+        ws, pdir, asked, saved, t = self.setup([first, fix])
+        self.approved(pdir)
+        (pdir / "shotlist.json").write_text('{"old": true}')
+        with self.assertRaises(ws.StageFailed) as cm:
+            ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)
+        self.assertEqual(len(asked), 2)                      # the repair really happened
+        self.assertIn("flagged", str(cm.exception))
+        self.assertEqual(saved, [])                          # not saved, not advanced
+        self.assertEqual((pdir / "shotlist.json").read_text(), '{"old": true}')
+        self.assertTrue((pdir / "shotlist_flagged_candidate.json").is_file())
+        cand = (pdir / "shotlist_flagged_candidate.json").read_text()
+        self.assertIn("Joe carries a tray", cand)             # the repaired prompt is kept
+        self.assertEqual(len(sb.pending_flags(sb.load(pdir))), 1)
+
+    def test_a_different_conflict_on_an_acknowledged_row_is_held_again(self):
+        other = self.prompts([
+            {"n": 1, "prompt": "Joe walks into a restaurant."},
+            {"n": 2, "prompt": "Joe carries a tray past the restaurant counter.",
+             "flag": "the narration says the tray is empty"},
+            {"n": 3, "prompt": "Joe packs a leather bag in the workshop."}])
+        ws, pdir, asked, saved, t = self.setup([self.flagged(), other, self.flagged()])
+        self.approved(pdir)
+        with self.assertRaises(ws.StageFailed):
+            ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)
+        sb.acknowledge_flags(pdir)
+        with self.assertRaises(ws.StageFailed):           # new wording = new conflict
+            ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)
+        self.assertEqual(saved, [])
+        self.assertIn("empty", sb.pending_flags(sb.load(pdir))[0]["flag"])
+        ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)   # the first one is
+        self.assertEqual(len(saved), 1)                                     # still accepted
+
+    def test_repair_round_carries_the_whole_approved_scene_specification(self):
+        rows = [dict(r) for r in THREE]
+        rows[1].update(objects=["tray", "bag"], framing="over Joe's shoulder",
+                       continuity="tray in his right hand", type="SCN")
+        first = self.prompts([
+            {"n": 1, "prompt": "Joe walks into a restaurant."},
+            {"n": 2, "prompt": "A man carries a tray."},                  # Joe missing
+            {"n": 3, "prompt": "Joe packs a leather bag in the workshop."}])
+        fix = self.prompts([{"n": 2, "prompt": "Joe carries a tray past the restaurant counter."}])
+        ws, pdir, asked, saved, t = self.setup([first, fix])
+        sb.save(pdir, rows, [(1, 2), (3, 4), (5, 6)], "Flat doodles", approved=True)
+        ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)
+        msg = asked[1]
+        self.assertIn('"objects": ["tray", "bag"]', msg)
+        self.assertIn("\"framing\": \"over Joe's shoulder\"", msg)
+        self.assertIn('"continuity": "tray in his right hand"', msg)
+        self.assertIn('"type": "SCN"', msg)
+        self.assertIn("APPROVED scene specification", msg)
+        self.assertIn("objects, status, action, type, framing, continuity and refs", msg)
+
+    def test_repair_round_carries_the_decided_references(self):
+        ws, pdir, asked, saved, t = self.setup([])
+        ws.ep._plan_inputs()["allow_refs"] = True
+        self.approved(pdir)
+        first = self.prompts([
+            {"n": 1, "prompt": "Joe walks into a restaurant."},
+            {"n": 2, "prompt": "A man carries a tray."},
+            {"n": 3, "prompt": "Joe packs a leather bag in the workshop."}])
+        fix = self.prompts([{"n": 2, "prompt": "Joe carries a tray."}])
+        t2 = self.setup_replies([first, fix, fix, fix, fix, fix, fix, fix])
+        try:
+            ws.run_storyboard_prompts(None, 1, t2, "zai", log=lambda m: None)
+        except ws.StageFailed:
+            pass
+        repairs = [m for m in self.sent if m.startswith("Fix ONLY")]
+        self.assertTrue(repairs)
+        self.assertIn('"refs": [', repairs[0])
+        self.assertIn("CH_JOE", repairs[0])
+
+    def test_editing_a_flagged_row_asks_again(self):
+        ws, pdir, asked, saved, t = self.setup([self.flagged(), self.flagged()])
+        self.approved(pdir)
+        with self.assertRaises(ws.StageFailed):
+            ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)
+        sb.acknowledge_flags(pdir)
+        d = sb.load(pdir)
+        rows = [dict(r) for r in d["rows"]]
+        rows[1]["action"] = "Mia carries a tray"          # edited after acknowledging
+        sb.save(pdir, rows, [(1, 2), (3, 4), (5, 6)], "Flat doodles", approved=True)
+        with self.assertRaises(ws.StageFailed):
+            ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)
+        self.assertEqual(saved, [])
 
     def test_pass_two_that_never_passes_keeps_the_old_shotlist(self):
         bad = self.prompts([{"n": 1, "prompt": "A man."}])
@@ -773,6 +910,21 @@ class RouteTests(unittest.TestCase):
         self.client.post(f"/studio/{self.pid}/storyboard/save", data=self.form())
         self.assertEqual(len(sb.load(self.pdir)["prompt_faults"]), 2)
 
+    def test_framing_and_continuity_are_edited_saved_and_shown(self):
+        self.seed(approved=True)
+        page = self.client.get(f"/studio/{self.pid}/storyboard/edit").data.decode()
+        self.assertIn("name='framing_1'", page)
+        self.assertIn("name='continuity_2'", page)
+        self.assertIn("name='doubt_2'", page)
+        self.client.post(f"/studio/{self.pid}/storyboard/save", data=self.form(
+            framing_2="wide, table in front", continuity_2="Joe on the left"))
+        rows = sb.load(self.pdir)["rows"]
+        self.assertEqual(rows[1]["framing"], "wide, table in front")
+        self.assertEqual(rows[1]["continuity"], "Joe on the left")
+        self.assertNotIn("framing", rows[0])
+        page = self.client.get(f"/studio/{self.pid}/storyboard/edit").data.decode()
+        self.assertIn("value='wide, table in front'", page)
+
     def test_edit_after_prompts_marks_the_shot_out_of_date(self):
         rows = [dict(r, asset=f"A{i}.png") for i, r in enumerate(THREE)]
         sb.save(self.pdir, rows, [(1, 2), (3, 4), (5, 6)], "s", approved=True,
@@ -814,6 +966,37 @@ class StoryboardJudgePromptTests(RouteTests):
         self.assertIn("MAXIMUM HOLD", p)
         self.assertIn('"verdict"', p)
         self.assertIn("3 or more rows", p)
+
+    def test_reviewer_sees_framing_and_continuity(self):
+        rows = [dict(r) for r in THREE]
+        rows[1]["framing"] = "over Mia's shoulder"
+        rows[1]["continuity"] = "Joe still on the left"
+        self.seed(rows=rows)
+        p = self.post().get_json()["prompt"]
+        self.assertIn("over Mia's shoulder", p)
+        self.assertIn("Joe still on the left", p)
+        self.assertIn("`continuity` (what carries over", p)
+
+    def test_reviewer_gets_meaning_rules_and_surrounding_narration_as_context_only(self):
+        rows = [dict(r) for r in THREE]
+        rows[1]["doubt"] = "unclear whether the run is a trial"
+        self.seed(rows=rows)
+        import json as _j
+        p = self.post().get_json()["prompt"]
+        for phrase in ("airline pilot for a pilot program", "elderly people for senior",
+                       "gears for keeping a department running", "a ceiling for a career ceiling",
+                       "a legitimate literal reading is never one",
+                       "judge the scene against the row's OWN narration",
+                       "unclear whether the run is a trial"):
+            self.assertIn(phrase, p)
+        blob = p[p.index('"rows": ['):]
+        items = _j.JSONDecoder().raw_decode(blob[blob.index("["):])[0]
+        self.assertNotIn("context_before", items[0])
+        self.assertIn("context_after", items[0])
+        self.assertEqual(items[1]["context_before"], items[0]["narration"])
+        self.assertEqual(items[1]["context_after"], items[2]["narration"])
+        self.assertNotIn("context_after", items[2])
+        self.assertNotEqual(items[1]["narration"], items[1]["context_before"])
 
     def test_local_faults_are_shown_not_sent(self):
         self.seed(rows=[dict(THREE[0])])

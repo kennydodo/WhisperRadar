@@ -1945,7 +1945,7 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
     def build(files):
         text = sbmod.prompts_prompt(
             rows, ranges, cues, style, ctx["bible"],
-            channel_context=ep.planning_context_prompt(
+            channel_context=ep.prompt_writer_context(
                 cfg, ctx, plan, "The storyboard rows below are approved; write their prompts."),
             refs_note=refs_note, ref_budget=ref_budget, row_refs=row_refs)
         dump("storyboard_prompts_prompt", text)
@@ -1961,6 +1961,16 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
         if v:
             plan_meta.setdefault(k, {}).update(v)
     log(f"{writer}: {len(by_n)} prompt(s) of {len(rows)} received")
+    # Contradiction flags live apart from the prompts: a repair round replaces a row's
+    # entry in by_n, and a reply that leaves `flag` out must not clear what was reported.
+    flags_by_n: dict = {}
+
+    def keep_flags(items):
+        for n_, v_ in sorted(items.items()):
+            if v_.get("flag") and flags_by_n.get(n_) != v_["flag"]:
+                flags_by_n[n_] = v_["flag"]
+                log(f"{writer}: row {n_} flagged - {v_['flag']}")
+    keep_flags(by_n)
     prev_faults, same = None, 0
     for rnd in range(1, STORYBOARD_PROMPT_ROUNDS + 2):
         if should_stop():
@@ -1996,6 +2006,31 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
             except (ep.PromptError, RuntimeError, ValueError) as e:
                 faults.append(f"Code checks could not run: {e}")
         if not faults:
+            # The writer saw the narration and an approved row disagree. That is the
+            # person's call: keep the candidate, show it on the storyboard page and do not
+            # replace the active shotlist or advance until each flag is acknowledged
+            # (or the row is edited). The approved row is never rewritten.
+            ok = {str(a.get("key")) for a in (sbmod.load(pdir) or {}).get("flags_ok") or []}
+            rids = sbmod.row_ids(rows)
+            flags = [sbmod.make_flag(
+                         rids[n - 1], r,
+                         " ".join(c["text"] for c in cues
+                                  if ranges[n - 1][0] <= int(c["index"]) <= ranges[n - 1][1]),
+                         flags_by_n[n])
+                     for n, r in enumerate(rows, 1) if flags_by_n.get(n)]
+            sbmod.set_prompt_flags(pdir, flags)
+            held = [f for f in flags if f["key"] not in ok]
+            if held:
+                (pdir / "shotlist_flagged_candidate.json").write_text(
+                    json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+                log(f"round {rnd}: held - {len(held)} row(s) the writer flagged as "
+                    "contradicting the narration: " + "; ".join(f["id"] for f in held[:8])
+                    + ". Resolve or acknowledge them on the storyboard page, then run again.")
+                raise StageFailed(
+                    f"{len(held)} row(s) were flagged by the prompt writer as contradicting "
+                    "the narration. shotlist.json was not changed; the candidate is kept in "
+                    "shotlist_flagged_candidate.json. Review them on the storyboard page.")
+        if not faults:
             if old_path.is_file():
                 shutil.copyfile(old_path, pdir / "shotlist_before_storyboard.json")
             gap = save_shotlist(cfg, pid, data,
@@ -2015,6 +2050,7 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
                        characters=characters, locations=locations, objects=objects,
                        compiled_refs=compiled_refs)
             sbmod.set_prompt_faults(pdir, [])
+            (pdir / "shotlist_flagged_candidate.json").unlink(missing_ok=True)
             log(f"round {rnd}: no faults - shotlist saved ({len(data['shots'])} shots)"
                 + (f"; coverage gap: {gap}" if gap else "; next stage unlocked"))
             return data
@@ -2038,9 +2074,16 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
                                               if ranges[n - 1][0] <= int(c["index"]) <= ranges[n - 1][1]),
                       who=rows[n - 1]["who"], where=rows[n - 1]["where"],
                       status=rows[n - 1]["status"], action=rows[n - 1]["action"],
+                      objects=rows[n - 1].get("objects") or [],
+                      type=rows[n - 1].get("type") or "SCN",
+                      **{k: rows[n - 1][k] for k in sbmod.TEXT_OPTIONAL if rows[n - 1].get(k)},
+                      **({"refs": row_refs[n - 1]} if plan["allow_refs"] else {}),
                       prompt=(by_n.get(n) or {}).get("prompt", "")) for n in bad[:60]]
-        msg = ("Fix ONLY these rows' prompts. Keep who, where, status and action exactly as "
-               "approved. Reply with ONE ```json block: {\"prompts\": [{\"n\": N, \"prompt\": "
+        msg = ("Fix ONLY these rows' prompts. Every field of the rows below except `prompt` is "
+               "the APPROVED scene specification and is fixed: keep who, where, objects, status, "
+               "action, type, framing, continuity and refs exactly as given, show every listed "
+               "object, write each ref's name after its subject, and change only the prompt "
+               "wording. Reply with ONE ```json block: {\"prompts\": [{\"n\": N, \"prompt\": "
                "\"...\", \"refs\": [...]}]} containing ONLY the rows below.\n\nFAULTS:\n"
                + "\n".join(lines) + "\n\nROWS:\n"
                + "\n".join(json.dumps(a, ensure_ascii=False) for a in asked) + "\n")
@@ -2054,6 +2097,7 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
             log(f"no usable correction ({e})")
             break
         by_n.update(fixed)
+        keep_flags(fixed)
         for k, v in (meta or {}).items():
             if v:
                 plan_meta.setdefault(k, {}).update(v)

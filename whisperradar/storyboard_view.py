@@ -313,6 +313,17 @@ def render_edit_html(sb: dict, title: str, pid: int, cues: dict[int, str],
                      "onchange=\"document.getElementById('sbtable').classList.toggle('only',"
                      "this.checked)\"> Show only rows with a fault, warning or prompt problem"
                      "</label></div>")
+    held = sbmod.pending_flags(sb)
+    if held:
+        items = "".join(f"<li><a href='#{_e(f['id'])}'>{_e(f['id'])}</a>: {_e(f['flag'])}</li>"
+                        for f in held)
+        out.append("<div class='note' style='background:#fee4e2'><b>The prompt writer reported "
+                   f"{len(held)} contradiction(s) between the narration and the approved row. "
+                   "The new prompts were NOT used; the shotlist was not changed.</b>"
+                   f"<ul>{items}</ul>Edit the row and save to resolve it, or accept the prompts "
+                   f"as written: <form method='post' action='/studio/{pid}/storyboard/flags' "
+                   "style='display:inline'><button type='submit'>Acknowledge flags</button>"
+                   "</form></div>")
     if stale:
         out.append("<div class='note' style='background:#fef0c7'>"
                    f"{len(stale)} shot(s) changed after their prompt was written: "
@@ -352,7 +363,11 @@ def render_edit_html(sb: dict, title: str, pid: int, cues: dict[int, str],
             f"<td><input class='c' name='where_{n}' value='{_e(r.get('where'))}'></td>"
             f"<td><input class='c' name='objects_{n}' value='{_e(', '.join(r.get('objects') or []))}'></td>"
             f"<td><select name='status_{n}'>{opts}</select></td>"
-            f"<td><textarea name='action_{n}'>{_e(r.get('action'))}</textarea>{flags}</td>"
+            f"<td><textarea name='action_{n}'>{_e(r.get('action'))}</textarea>"
+            f"<input class='c' name='framing_{n}' placeholder='framing (optional)' value='{_e(r.get('framing'))}'>"
+            f"<input class='c' name='continuity_{n}' placeholder='continuity from the row before (optional)' value='{_e(r.get('continuity'))}'>"
+            f"<input class='c' name='doubt_{n}' placeholder='meaning doubt (clear when resolved)' value='{_e(r.get('doubt'))}'>"
+            f"{flags}</td>"
             f"<td style='white-space:nowrap'><input class='c' style='width:34px;padding:4px 2px;text-align:center' name='scene_{n}' value='{_e(r.get('scene'))}'> "
             f"<select name='type_{n}' style='width:62px;padding:4px 0'>{tsel}</select> "
             f"<input class='c' style='width:38px;padding:4px 2px;text-align:center' name='motion_{n}' value='{_e(r.get('motion'))}'></td></tr>")

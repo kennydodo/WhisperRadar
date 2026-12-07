@@ -20,15 +20,15 @@ Actively resist these traps:
 
 ### When to split — the positive signals
 
-The traps above say when NOT to create an image. These say when you MUST. The current image ends and a new sub-beat begins when any of these happens:
+The traps above say when NOT to create an image. Start a new shot when the current composition can no longer communicate the developing beat clearly; a new detail alone does not require a cut. The current image usually ends and a new sub-beat begins when one of these happens:
 
-- **A number, statistic, or price arrives** — data deserves its own visual.
-- **A second character, object, or location enters.**
+- **A number, statistic, or price arrives** that the current picture cannot show clearly alongside what is already there.
+- **A second character, object, or location enters** and the viewer must now see it, not merely hear it mentioned.
 - **The narration pivots**: problem → evidence, question → answer, claim → example, description → instruction.
 - **The action changes**: from describing a state to doing something, or back.
 - **A list of parallel items ends** and the payoff or application begins.
 
-Holding through rephrasing is correct; holding through a new concrete detail is the lazy default, so each new concrete detail deserves its own visual — unless the PACING MATH block says this is a slow-paced channel that groups ideas into longer shots, in which case follow it.
+Holding through rephrasing is correct, and so is holding through a new concrete detail the current composition can still show clearly. Where the PACING MATH block says this is a slow-paced channel that groups ideas into longer shots, follow it.
 
 Health metric — there is no target image count. Average shot duration is an observation, never a target: a 4-second shot is correct if the idea changed; a long hold is correct if the narration keeps developing the same idea, up to the channel's maximum hold. {{HOLD_RULE}} There are three failures: **fragmentation** — changing images more often than ideas change (one cue = one image); **truncation** — stopping before the final cue to keep the count low (Section 7); and **an over-long hold** — an image held longer than the channel's maximum (split it at a meaning boundary). The maximum implies a floor on the number of images; the PACING MATH block gives it. Nothing else about your image count or pacing is a failure.
 
@@ -52,7 +52,7 @@ Choose the strongest visual function per idea:
 
 Vary camera angle, distance, subject placement, environment, focal object, diagram structure, scale, subject count, negative space. Avoid "person standing + floating icons" for every image.
 
-**Close-ups (CU).** Use CU where the beat turns on a detail: a hand doing the narrated action, a paper, a phone screen, a key object, or a face at an emotional beat (Section 11C). Aim for about one shot in six or seven, spread through the video, never two CU in a row. A SHOT TYPE TARGETS block, when present, overrides this. A close face still carries the character's reference.
+**Close-ups (CU).** Use CU where the beat turns on a detail: a hand doing the narrated action, a paper, a phone screen, a key object, or a face at an emotional beat (Section 11C). Choose CU only where that detail or expression carries the beat; never add one to fill a quota, and rarely two CU in a row. A SHOT TYPE TARGETS block, when present, overrides this. A close face still carries the character's reference.
 
 For finance/statistics/data-heavy narration, show the actual situation the narration describes as an everyday scene, with a small supporting graphic only where a figure or comparison needs it (a number on a phone screen, a paper, a plain small chart): compound growth = a balance at two dates; inflation = the same basket costing more over time; debt = a balance and its interest on a statement; two strategies = side by side; diversification = money held in several accounts; cash flow = income coming in and bills going out. No stand-in objects (see Section 11D). The visual must teach before any editor-added text.
 

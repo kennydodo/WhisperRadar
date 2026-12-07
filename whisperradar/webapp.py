@@ -6579,6 +6579,17 @@ def create_app(cfg) -> Flask:
     def studio_storyboard_approve(pid):
         return _storyboard_save(pid, approve=True)
 
+    @app.post("/studio/<int:pid>/storyboard/flags")
+    def studio_storyboard_flags(pid):
+        """Acknowledge the contradictions the prompt writer flagged: the held candidate
+        may then be accepted by running the prompt stage again. Rows are not changed."""
+        from urllib.parse import quote
+        pdir = studio.prod_dir(cfg, pid)
+        n = storyboard_mod.acknowledge_flags(pdir)
+        return redirect(f"/studio/{pid}/storyboard/edit?msg=" + quote(
+            f"Acknowledged {n} writer flag(s). Run 'Write prompts from the approved "
+            "storyboard' again to use the prompts."))
+
     @app.get("/studio/<int:pid>/storyboard")
     def studio_storyboard(pid):
         """Read-only storyboard of shotlist.json + the SRT (nothing written).

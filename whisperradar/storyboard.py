@@ -14,7 +14,8 @@ storyboard.json:
   {"style": str, "approved": bool, "rows": [row...], "faults": [...],
    "warnings": [...], "compiled": {asset: row-hash}}
 row = {starts_with, scene, type, motion, who: [names], where, objects: [names], status, action,
-       cues: "a-b" (derived), asset: filled when the shotlist is built}
+       framing (optional: how the shot is framed), continuity (optional: what carries over
+       from the row before), cues: "a-b" (derived), asset: filled when the shotlist is built}
 """
 from __future__ import annotations
 
@@ -30,7 +31,74 @@ STATUSES = ("actual", "hypothetical", "planned", "remembered", "imagined")
 _STATUS_ALIASES = {"flashback": "remembered", "memory": "remembered",
                    "past": "remembered", "future": "planned",
                    "real": "actual", "metaphor": "imagined"}
-EDITABLE = ("starts_with", "scene", "type", "motion", "who", "where", "objects", "status", "action")
+EDITABLE = ("starts_with", "scene", "type", "motion", "who", "where", "objects", "status", "action",
+            "framing", "continuity", "doubt")
+TEXT_OPTIONAL = ("framing", "continuity")     # short free text; absent when empty; approved
+# `doubt`: the planner's note that the MEANING of the narration is uncertain. It asks for a
+# human look (a warning on the page) and is not part of the approved row, so it is not hashed.
+NOTE_ONLY = ("doubt",)
+
+# What a word or phrase means depends on the sentences around it. Used by the planner and
+# the reviewer, so both read the narration the same way.
+MEANING_RULES = (
+    "READ THE MEANING BEFORE CHOOSING THE SCENE:\n"
+    "- Words, idioms and figurative language mean what the surrounding narration says, not "
+    "their most picturable sense. \"A pilot program\" is a trial initiative (people at work "
+    "starting a trial), not an airline pilot; \"senior leadership\" is organisational rank, "
+    "not elderly people; \"kept the department running\" is keeping operations going (people "
+    "doing the work), not machinery or gears; \"hit a career ceiling\" is stalled "
+    "advancement, not a physical ceiling.\n"
+    "- The literal meaning stays right when the narration is literal: a pilot landing a "
+    "plane is an airline pilot; an elderly senior citizen is elderly.\n"
+    "- After the meaning is settled, choose a concrete scene the narration supports: people "
+    "doing something visible in a believable place. Do not fall back on a dashboard, chart, "
+    "symbol, metaphor object or invented event to stand for the meaning.\n"
+    "- If the meaning is still uncertain after reading the sentences around it, do not guess: "
+    "pick the most neutral supported scene and say what is unclear in the row's optional "
+    "\"doubt\" field.")
+
+# figurative phrase in the narration, the literal picture it must not be drawn as, and what
+# in the narration would make the literal reading correct after all
+_LITERAL_TRAPS = (
+    (r"\bpilot (program|programme|project|study|test|phase|run|scheme|initiative)s?\b",
+     r"\b(airline|cockpit|aircraft|airplane|plane|jet|flight deck|pilot'?s? (uniform|hat|cap))\b",
+     r"\b(airline|aircraft|airplane|plane|flight|cockpit|airport|landed|landing)\b",
+     "a pilot program is a trial initiative, not an airline pilot"),
+    (r"\bsenior (leadership|management|executive|staff|team|manager|director)s?\b",
+     r"\b(elderly|old man|old woman|grandfather|grandmother|white[- ]haired|grey[- ]haired|"
+     r"gray[- ]haired|retiree|cane|walker)\b",
+     r"\b(elderly|retire[de]?|pension|old age|grandparent|nursing home)\b",
+     "senior leadership is organisational rank, not elderly people"),
+    (r"\bkept (the|a|our|his|her|their) [a-z ]{0,25}(department|team|office|company|business|"
+     r"operation|shop|store|place|show|lights on)s? running\b",
+     r"\b(gear|gears|cog|cogs|machinery|machine|engine|motor|conveyor|assembly line)\b",
+     r"\b(machine|machinery|engine|motor|factory|assembly line|conveyor)\b",
+     "keeping a department running is maintaining operations, not machinery or gears"),
+    (r"\b(career|glass|promotion|salary|pay) ceiling\b",
+     r"\b(looks? up at the ceiling|stares? at the ceiling|ceiling (tile|light|fan)|"
+     r"bump(s|ed)? (his|her|their) head|low ceiling|hits? the ceiling)\b",
+     r"\b(roof|attic|plaster|paint(ed|ing)? the ceiling|ceiling (tile|fan|light))\b",
+     "a career ceiling is limited advancement, not a physical ceiling"),
+)
+
+
+def meaning_warnings(narration: str, action: str) -> list[str]:
+    """Advisory: the action draws the picturable sense of a figurative phrase in the row's
+    own narration, and nothing in the narration makes the literal sense right."""
+    out = []
+    text, act = (narration or "").lower(), (action or "").lower()
+    for phrase, trap, literal, why in _LITERAL_TRAPS:
+        if re.search(phrase, text) and re.search(trap, act) and not re.search(literal, text):
+            out.append(why)
+    return out
+OPTIONAL_MAX = 160
+
+
+def clean_optional(v) -> str:
+    """A framing / continuity note: one line, spaces collapsed. NEVER shortened: a cut could
+    drop an instruction or a negation, so a note over OPTIONAL_MAX is a fault for the person
+    to shorten (see check_rows)."""
+    return re.sub(r"\s+", " ", str(v or "")).strip()
 PLACES = ("clinic", "hospital", "garage", "dealership", "store", "grocery",
           "bank", "office", "kitchen", "apartment", "gym", "school",
           "restaurant", "pharmacy", "warehouse", "airport", "church",
@@ -79,6 +147,10 @@ def clean_row(raw, prev: dict | None = None, allowed=None) -> dict | None:
            "where": re.sub(r"\s+", " ", str(raw.get("where") or "")).strip(),
            "objects": _names(raw.get("objects")),
            "status": clean_status(raw.get("status")), "action": action}
+    for k in TEXT_OPTIONAL + NOTE_ONLY:
+        v = clean_optional(raw.get(k))
+        if v:
+            row[k] = v
     for k in beatsmod.SHOT_FIELDS:
         if raw.get(k) not in (None, "", [], {}):
             row[k] = raw[k]
@@ -137,6 +209,9 @@ def row_hash(row: dict) -> str:
     parts = [row.get("who"), row.get("where"), row.get("status"), row.get("action")]
     if row.get("objects"):          # added later: rows without objects keep their old hash
         parts.append(row["objects"])
+    for k in TEXT_OPTIONAL:         # approval covers them; rows without them keep their hash
+        if row.get(k):
+            parts.append([k, row[k]])
     key = json.dumps(parts, ensure_ascii=False)
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
 
@@ -195,11 +270,16 @@ def check_rows(rows, cues, allowed, cap_s, tol, profile=None, allow_reveal=False
     known = {n.lower() for n in (known_names or [])}
     prev_action = ""
     run_kind, run_len = "", 0
+    prev_key, prev_words = None, set()
     for n, (r, (a, z)) in enumerate(zip(rows, ranges), 1):
         if not r.get("action"):
             faults.append(f"row {n}: write one action (what the viewer sees).")
         if not r.get("status"):
             faults.append(f"row {n}: status must be one of {', '.join(STATUSES)}.")
+        for k in TEXT_OPTIONAL:
+            if len(r.get(k) or "") > OPTIONAL_MAX:
+                faults.append(f"row {n}: {k} is {len(r[k])} characters; shorten it to "
+                              f"{OPTIONAL_MAX} or fewer (it is kept as written, not cut).")
         if not r.get("where"):
             warnings.append(f"row {n}: no place given.")
         if known:
@@ -208,6 +288,12 @@ def check_rows(rows, cues, allowed, cap_s, tol, profile=None, allow_reveal=False
                 faults.append(f"row {n}: unknown character {', '.join(bad)} "
                               f"(known: {', '.join(sorted(known_names))}).")
         text = " ".join(by.get(c, "") for c in range(a, z + 1)) if a else ""
+        for why in meaning_warnings(text, r.get("action") or ""):
+            warnings.append(f"row {n}: the action may take the narration literally - {why}. "
+                            "Check the surrounding narration.")
+        if r.get("doubt"):
+            warnings.append(f"row {n}: the planner is unsure of the meaning - {r['doubt']} "
+                            "(clear the note once resolved).")
         named = [p for p in PLACES if re.search(r"\b" + re.escape(p) + r"s?\b", text.lower())]
         where = (r.get("where") or "").lower() + " " + (r.get("action") or "").lower()
         missing = [p for p in named if p not in where]
@@ -219,19 +305,29 @@ def check_rows(rows, cues, allowed, cap_s, tol, profile=None, allow_reveal=False
             wa, wb = set(re.findall(r"[a-z']+", act)), set(re.findall(r"[a-z']+", prev_action))
             if len(wa) >= 6 and len(wb) >= 6 and len(wa & wb) / len(wa | wb) >= 0.8:
                 warnings.append(f"row {n}: nearly the same wording as row {n - 1} - check "
-                                f"they show different images (advisory).")
+                                f"it adds something new for the viewer (advisory).")
         if act and act == prev_action:
             warnings.append(f"row {n}: same action as the previous row.")
         prev_action = act or prev_action
         kind = "sit" if SIT_RE.search(act) else "stand" if STAND_RE.search(act) else ""
-        if kind and kind == run_kind:
+        # A posture alone is not a problem (a conversation can stay seated): a row only extends
+        # a "stale" run when the same people in the same place do almost the same thing.
+        words = set(re.findall(r"[a-z']+", act))
+        key = (tuple(sorted(w.lower() for w in r.get("who") or [])),
+               (r.get("where") or "").strip().lower())
+        same_beat = bool(words and prev_words and key == prev_key
+                         and len(words & prev_words) / len(words | prev_words) >= 0.5)
+        if kind and kind == run_kind and same_beat:
             run_len += 1
         else:
             run_kind, run_len = kind, 1 if kind else 0
+        prev_key, prev_words = key, words
         if kind and run_len == MAX_SAME_POSTURE_RUN + 1:
             ing = "sitting" if kind == "sit" else "standing"
-            warnings.append(f"row {n}: {run_len} {ing} actions in a row - vary what "
-                            f"the character does.")
+            warnings.append(f"row {n}: {run_len} {ing} rows in a row with the same people, "
+                            f"place and almost the same action - check each one adds "
+                            f"something new (a reaction, a result, a different person in "
+                            f"focus).")
     return starts, ranges, faults, warnings
 
 
@@ -267,13 +363,23 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         '- "scene": a whole number; rows of one part of the story share it; it only goes up.\n'
         f'- "type": one of {types}. Use CU for a row whose action turns on a detail (a hand '
         'doing the thing, a paper, a phone screen, a key object, a face at an emotional beat): '
-        'about one row in six or seven, spread through the video, never two in a row, unless '
-        'the channel rules cap or ban it. Every other row keeps the type that fits its purpose '
+        'only where that detail or expression is what the beat is about; never a filler close-up '
+        'to fill a quota, rarely two in a row, and never against the channel rules (which may cap '
+        'or ban them). Every other row keeps the type that fits its purpose '
         '(SCN for a scene, INF, CMP, PROC, HYB or OVR for a diagram or comparison).\n'
         f'- "motion": one of {codes}. Vary it. {beatsmod.motion_hint(allowed)}\n'
         '- "who": the characters visible in this image, by the exact names of the bible or '
         'elements below ([] when nobody; the presenter is a character like any other).\n'
         '- "where": the place, in a few words (kitchen, clinic waiting area, parking lot).\n'
+        '- "framing" (optional, at most one short phrase): how the shot is composed when the '
+        'beat needs it (over the shoulder from Mia, wide with the table in front, close on the '
+        'hands). Omit it when the type and action already say it. Never a camera move, and '
+        'never anything the channel rules forbid.\n'
+        '- "doubt" (optional, one short sentence): only when the meaning of the narration '
+        'stays uncertain after reading the sentences around it; leave it out otherwise.\n'
+        '- "continuity" (optional, one short phrase): what must stay the same as the row before '
+        'when the same people stay in the same place (who sits on which side, where the cup '
+        'is, coat on or off). Omit it when nothing carries over.\n'
         '- "objects": the recurring objects clearly visible in this image (a car, a table, a '
         'mug, a document), by their exact names from the elements below, or one short name '
         'you use the SAME way every time; [] when none. An object that appears in 3 or more '
@@ -289,16 +395,19 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         "story.\n"
         '- "action": ONE sentence in the present tense: what the character visibly DOES in '
         "this moment.",
+        MEANING_RULES,
         "RULES FOR THE ACTION:\n"
         "- A believable everyday action that matches the narration: someone doing the thing "
         "the narration is about, in the place it names. If the narration names a place "
         "(clinic, hospital, garage, store, bank, office...), the row shows that place.\n"
         "- No invented metaphors, symbols or stand-in props (a seesaw for a budget, a bridge "
         "for a plan). Charts, screens and papers may support an action; they are not the action.\n"
-        "- Vary what the characters do from row to row: walking, carrying, cooking, driving, "
-        "paying, climbing stairs, talking, reading a screen. Do not default to sitting at a "
-        "desk or standing and holding a phone or papers. Do not repeat an action in "
-        "neighbouring rows.\n"
+        "- Neighbouring rows must each give the viewer something new: a new fact, a new "
+        "reaction, a change of place, a different person in focus or the result of the last "
+        "action. Do not invent walking, carrying or phone-checking only to vary the verb: "
+        "people in one continuous conversation may stay seated at the same table while the "
+        "speaker, the listener and the reaction change. Do not default to sitting at a desk or "
+        "standing and holding a phone or papers when the narration shows something else.\n"
         "- Only what a viewer can SEE: show hesitation, worry or a decision through posture, "
         "gaze, expression or gesture. Never write what a character is thinking or "
         "considering.\n"
@@ -327,7 +436,8 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         "OUTPUT: reply with ONE JSON object in ONE ```json block, as text in this chat (no "
         "file, no canvas, no download), and nothing after it:\n"
         '{"rows": [{"starts_with": "...", "scene": 1, "type": "SCN", "motion": "ZI", '
-        '"who": ["Name"], "where": "place", "objects": [], "status": "actual", "action": "..."}]}\n'
+        '"who": ["Name"], "where": "place", "objects": [], "status": "actual", "action": "...", '
+        '"framing": "optional", "continuity": "optional"}]}\n'
         "If you reach your output limit, stop after the last COMPLETE row. When I reply "
         '"continue", output ONLY the remaining rows in a new ```json block, no repetition, '
         "finishing the object.")
@@ -378,8 +488,10 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
         narr = " ".join(by.get(c, "") for c in range(a, z + 1)).strip()
         lines.append(json.dumps({
             "n": n, "narration": narr, "who": r["who"], "where": r["where"],
+            "objects": r.get("objects") or [],
             "status": r["status"], "action": r["action"], "motion": r["motion"],
             "type": r.get("type") or "SCN",
+            **{k: r[k] for k in TEXT_OPTIONAL if r.get(k)},
             **({"refs": row_refs[n - 1]} if row_refs else {})},
             ensure_ascii=False))
     blocks = [
@@ -391,6 +503,8 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
         "- The one thing the viewer sees, who is in it (by name), the place, the composition. "
         f"{budget_note}\n"
         "- Names every character in the row's `who` and shows the row's `where`.\n"
+        "- Shows every object in the row's `objects` (it is part of the approved row, with its "
+        "own look, owner and state from the narration) and adds no other recurring object.\n"
         "- When the row has `refs`, writes each ref's exact name in parentheses right after the "
         "words that describe it, e.g. Name (CH_NAME), the place (BG_PLACE), the item "
         "(OBJ_ITEM); a ref is never left unnamed and no other name is written.\n"
@@ -399,6 +513,10 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
         "same counter), give that earlier row's `n` so people do not swap sides or posture. Use "
         "it only then (most rows omit it), point at the first row of the run, never at a row "
         "that itself continues, and still state each person's side of the frame in words.\n"
+        "- When the row has `framing`, composes the shot that way; when it has `continuity`, "
+        "keeps what it says the same as the row before (each person on the same side, the same "
+        "posture and objects in the same place). Both are part of the approved row: do not "
+        "add, drop or contradict them.\n"
         "- Frames the shot by the row's `type`: CU opens with \"Close-up of\" and is framed close "
         "on the face, hands or key object (the place still shows behind it); SCN is a medium or "
         "wide shot and does not open with a close-up; INF, CMP, PROC, HYB and OVR keep their own "
@@ -411,10 +529,10 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
         "No readable text or numbers unless the channel text policy allows them.",
     ]
     if channel_context:
-        blocks.insert(0, "CHANNEL PLANNING BRIEF AND INPUTS:\n" + channel_context)
-        blocks.insert(1, "PROMPT ADAPTER - the storyboard rows below replace the brief's "
-                      "planning tasks and output schema: you only write the prompts. Keep the "
-                      "channel's rules for style, composition, text and references.")
+        blocks.insert(0, "CHANNEL RULES FOR THE PROMPTS:\n" + channel_context)
+        blocks.insert(1, "PROMPT ADAPTER - the rules above are only those for writing a picture "
+                      "(composition, text, content policy, references). The storyboard rows "
+                      "below are approved and fixed: you only write the prompts.")
     if (style or "").strip():
         blocks.append("CHANNEL VISUAL STYLE:\n" + style.strip())
     if (bible or "").strip():
@@ -426,7 +544,8 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
     blocks.append(
         "OUTPUT: ONE JSON object in ONE ```json block, as text in this chat, nothing after it:\n"
         '{"prompts": [{"n": 1, "prompt": "...", "refs": ["CH_NAME"], "continues": 0}]} '
-        '(`continues` only on a row that keeps an earlier row\'s arrangement; omit it otherwise) '
+        '(`continues` only on a row that keeps an earlier row\'s arrangement; omit it otherwise; '
+        '`flag`, a short sentence, only where the narration and the approved row contradict) '
         '(plus top-level "refs" / "refPrompts" only for NEW references, as described above)\n'
         "`refs` lists only the reference images visible in that image, when the channel uses "
         "references. If you reach your output limit, stop after the last COMPLETE prompt; "
@@ -460,6 +579,9 @@ def parse_prompts(reply: str) -> tuple[dict[int, dict], dict]:
                 c = 0
             if c > 0:
                 d["continues"] = c      # row number of the earlier row whose arrangement this keeps
+            flag = re.sub(r"\s+", " ", str(item.get("flag") or "")).strip()
+            if flag:
+                d["flag"] = flag        # the writer saw the narration and the row disagree
             out[n] = d
     return out, beatsmod.metadata(obj)
 
@@ -579,7 +701,7 @@ def name_refs(prompt: str, row: dict, refs, characters: dict | None = None,
 
 # ---- reference maps: who -> character refs, where -> background ref ---------------------
 
-MIN_PLACE_ROWS = 6        # a place shown this often is offered as a background reference
+MIN_PLACE_ROWS = 3        # a place shown this often is offered as a background reference (the reviewer and the briefs say 3 too)
 MIN_OBJECT_ROWS = 3       # an object shown in this many rows (or more) needs a reference
 _ROLE_WORDS = {"parents": ("FATHER", "MOTHER"), "parent": ("PARENT",)}
 
@@ -847,6 +969,80 @@ def set_prompt_faults(pdir, faults) -> None:
     p.write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
 
+def _rw(pdir, fn) -> bool:
+    p = path(pdir)
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(d, dict):
+        return False
+    fn(d)
+    p.write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return True
+
+
+def set_prompt_flags(pdir, flags) -> None:
+    """Contradictions the prompt writer reported between the narration and an approved row.
+    Each is {"asset": shot id, "hash": row_hash of the row as approved, "flag": text}.
+    They hold the candidate shotlist back until the person resolves or acknowledges them."""
+    clean = [{"id": str(f.get("id", "")), "hash": str(f.get("hash", "")),
+              "flag": str(f.get("flag", "")), "key": str(f.get("key", ""))}
+             for f in flags or []]
+    _rw(pdir, lambda d: d.__setitem__("prompt_flags", clean))
+
+
+def _norm(t) -> str:
+    return re.sub(r"\s+", " ", str(t or "")).strip().lower()
+
+
+def flag_key(row_id, row_version, narration, flag) -> str:
+    """What an acknowledgement covers: this shot (its id in the storyboard, which exists
+    before any prompt is compiled), this version of the row, the narration assigned to it
+    and this exact contradiction. A different conflict, a changed row or other narration
+    is a different key and needs a new review."""
+    raw = json.dumps([str(row_id), str(row_version), _norm(narration), _norm(flag)],
+                     ensure_ascii=False)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def make_flag(row_id, row, narration, flag) -> dict:
+    h = row_hash(row)
+    return {"id": str(row_id), "hash": h, "flag": str(flag),
+            "key": flag_key(row_id, h, narration, flag)}
+
+
+def pending_flags(sb) -> list:
+    """The stored writer flags that still hold the candidate back: not acknowledged (by
+    key) and whose row, found by its storyboard id, is still the version that was flagged.
+    A row edited since has been dealt with; the next prompt run checks it again."""
+    ok = {str(a.get("key")) for a in (sb or {}).get("flags_ok") or []}
+    rows = [r for r in (sb or {}).get("rows") or [] if isinstance(r, dict)]
+    now = dict(zip(row_ids(rows), (row_hash(r) for r in rows)))
+    return [f for f in (sb or {}).get("prompt_flags") or []
+            if f.get("key") not in ok and now.get(f.get("id")) == f.get("hash")]
+
+
+def acknowledge_flags(pdir) -> int:
+    """The person has read the flagged contradictions and wants the prompts used as written
+    (or has edited the row). Records them per (shot, row hash), so a changed row is asked
+    about again. Returns how many were acknowledged."""
+    n = [0]
+
+    def go(d):
+        ok = list(d.get("flags_ok") or [])
+        have = {str(a.get("key")) for a in ok}
+        for f in d.get("prompt_flags") or []:
+            k = str(f.get("key"))
+            if k and k not in have:
+                ok.append({"key": k, "id": f.get("id"), "flag": f.get("flag")})
+                have.add(k)
+                n[0] += 1
+        d["flags_ok"] = ok
+    _rw(pdir, go)
+    return n[0]
+
+
 def prompt_faults_by_id(faults) -> tuple[dict, list]:
     """({shot id: [problem text]}, [problems without a shot id]) from the stored faults.
     A list fault ("14 images ...: S01_08_CU_ZI.png: CH_X; S02_01_SCN_ZO.png: CH_Y") is
@@ -899,7 +1095,9 @@ def save(pdir, rows, ranges, style="", faults=(), warnings=(), approved=False,
             "compiled": dict(compiled or {}),
             "characters": characters, "locations": locations, "objects": objects,
             "compiled_refs": dict(compiled_refs or {}),
-            "prompt_faults": list(prev.get("prompt_faults") or [])}
+            "prompt_faults": list(prev.get("prompt_faults") or []),
+            "prompt_flags": list(prev.get("prompt_flags") or []),
+            "flags_ok": list(prev.get("flags_ok") or [])}
     path(pdir).write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n",
                           encoding="utf-8")
     return data
@@ -928,6 +1126,12 @@ def apply_edits(rows: list[dict], form: dict) -> list[dict]:
                     pass
             elif f in ("type", "motion"):
                 d[f] = str(v or "").strip().upper()
+            elif f in TEXT_OPTIONAL + NOTE_ONLY:
+                t = clean_optional(v)
+                if t:
+                    d[f] = t
+                else:
+                    d.pop(f, None)
             else:
                 d[f] = re.sub(r"\s+", " ", str(v or "")).strip()
         if d.get("type") not in beatsmod.TYPE_CODES:
