@@ -93,6 +93,16 @@ def _instructions_ctx(prod) -> dict:
                               for k in ("plan", "plan_judge", "script", "script_judge")})
 
 
+def _file_version(path) -> str:
+    """A token for the current content of a file ("" when it is not there): a page that
+    edits the file sends it back, and a save from a page older than the file is refused."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return ""
+    return f"{st.st_mtime_ns}-{st.st_size}"
+
+
 def _studio_url(pid, msg: str | None = None, error: str | None = None):
     """Redirect back to the production page preserving the ?stage= being viewed.
 
@@ -2777,6 +2787,7 @@ def create_app(cfg) -> Flask:
                     "mix_mode": form.get("custom_mix_mode"),
                     "share_tolerance": tolerance,
                     "tol_max": form.get("custom_tol_max"),
+                    "tol_split": form.get("custom_tol_split"),
                     "tol_st": form.get("custom_tol_st"),
                     "tol_static": form.get("custom_tol_static"),
                 })
@@ -4325,6 +4336,7 @@ def create_app(cfg) -> Flask:
             visual_style_text=visual_style_text,
             source_tr_text=source_tr_text,
             shotlist_text=shotlist_text, audio=audio, srt=srt,
+            shotlist_version=_file_version(shotlist),
             coverage_gap=autorun.coverage_gap(pdir),
             has_research_notes=bool(_read_text(pdir / autorun.RESEARCH_NOTES_FILE).strip()),
             srt_text=srt_text, prompts_text=prompts_text, images=images,
@@ -5752,7 +5764,8 @@ def create_app(cfg) -> Flask:
         judge = (request.form.get("judge") or "deepseek").strip()
         if writer not in webchat.SITES or judge not in webchat.SITES:
             return _studio_url(pid, error="Unknown chat site")
-        if (stage == "beats" and request.form.get("quality_judge") == "on"
+        if (((stage == "beats" and request.form.get("quality_judge") == "on")
+             or (stage == "storyboard-prompts" and request.form.get("prompt_judge") == "on"))
                 and writer == judge):
             return _studio_url(pid, error="Choose a different chat site/account for the judge")
         conn = db.connect(cfg.db_path)
@@ -5776,6 +5789,10 @@ def create_app(cfg) -> Flask:
             options["beats_same_chats"] = request.form.get("same_chats") == "on"
         if stage in ("storyboard", "storyboard-prompts"):
             options["beats_same_chats"] = request.form.get("same_chats") == "on"
+        if stage == "storyboard-prompts":
+            # an independent review of the finished prompts (who does what, ownership,
+            # continuity); an unusable verdict holds the candidate and keeps shotlist.json
+            options["prompt_judge"] = request.form.get("prompt_judge") == "on"
 
         resume = (stage != "script"
                   and request.form.get("resume_plan") == "on")
@@ -5937,6 +5954,26 @@ def create_app(cfg) -> Flask:
         except ValueError as exc:
             return _studio_url(
                 pid, error=f"Invalid JSON: {quote(str(exc)[:120])}")
+        current = pdir / "shotlist.json"
+        # a page older than the file must not overwrite it
+        seen = request.form.get("base_version", "")
+        if seen != _file_version(current):
+            return _studio_url(
+                pid, error="shotlist.json changed after this page was loaded (a stage ran or "
+                "it was saved elsewhere). Nothing was saved: reload the page and make the "
+                "edit again.")
+        # the same checks the app's own prompt writer must pass, against the approved
+        # storyboard (a hand edit or an external LLM's shotlist does not skip them)
+        found = storyboard_mod.shotlist_context_faults(
+            storyboard_mod.load(pdir) or {}, data)
+        if found and request.form.get("accept_faults") != "1":
+            return _studio_url(
+                pid, error=(f"Not saved: {len(found)} problem(s) against the approved "
+                            f"storyboard: " + " | ".join(found[:6])
+                            + (" ..." if len(found) > 6 else "")
+                            + ". Fix them, or tick 'Save even if the checks fail'.")[:1500])
+        if current.is_file() and current.read_text(encoding="utf-8", errors="replace") != text + "\n":
+            shutil.copyfile(current, pdir / f"shotlist_before_save_{time.strftime('%Y%m%d_%H%M%S')}.json")
         textfiles.write_text(pdir / "shotlist.json", text + "\n")
         # Saved, but not accepted as the finished stage while a narration cue
         # has no shot (a plan cut off at cue 460 of 521 looks complete).
@@ -6512,7 +6549,8 @@ def create_app(cfg) -> Flask:
             stale=storyboard_mod.out_of_date(sb),
             msg=request.args.get("msg", ""), error=request.args.get("error", ""),
             provided=_storyboard_provided_refs(pdir), cap=studio.REFS_ON_THE_FLY_CAP,
-            library=storyboard_mod.library_refs(pdir))
+            library=storyboard_mod.library_refs(pdir),
+            version=_file_version(storyboard_mod.path(pdir)))
         resp = make_response(page)
         resp.headers["Content-Type"] = "text/html; charset=utf-8"
         return resp
@@ -6523,6 +6561,11 @@ def create_app(cfg) -> Flask:
         sb = storyboard_mod.load(pdir)
         if sb is None:
             return _studio_url(pid, error="Create the storyboard first")
+        seen = request.form.get("base_version", "")
+        if seen != _file_version(storyboard_mod.path(pdir)):
+            return redirect(f"/studio/{pid}/storyboard/edit?error=" + quote(
+                "The storyboard changed after this page was loaded (a stage ran or it was "
+                "saved elsewhere). Nothing was saved: reload the page and edit again."))
         rows = storyboard_mod.apply_edits(sb["rows"], request.form)
         try:
             ranges, faults, warns, _c = _storyboard_recheck(pid, rows)
@@ -6578,6 +6621,44 @@ def create_app(cfg) -> Flask:
     @app.post("/studio/<int:pid>/storyboard/approve")
     def studio_storyboard_approve(pid):
         return _storyboard_save(pid, approve=True)
+
+    @app.post("/studio/<int:pid>/storyboard/refresh")
+    def studio_storyboard_refresh(pid):
+        """Refresh the "changed after their prompt" marks of rows whose saved prompt and
+        references were corrected by hand: each stale row is checked against the approved
+        row (the same checks as the prompt writer). A row that passes is refreshed; one that
+        fails stays stale with its reasons. Backs up storyboard.json first, refuses a page
+        older than the file, and changes nothing else (rows, maps and prompts stay)."""
+        pdir = studio.prod_dir(cfg, pid)
+        sb = storyboard_mod.load(pdir)
+        if sb is None:
+            return _studio_url(pid, error="Create the storyboard first")
+        seen = request.form.get("base_version", "")
+        if seen != _file_version(storyboard_mod.path(pdir)):
+            return redirect(f"/studio/{pid}/storyboard/edit?error=" + quote(
+                "The storyboard changed after this page was loaded. Nothing was refreshed: "
+                "reload the page and try again."))
+        try:
+            data = json.loads((pdir / "shotlist.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return redirect(f"/studio/{pid}/storyboard/edit?error=" + quote(
+                "shotlist.json is missing or not valid JSON: nothing was refreshed."))
+        if not storyboard_mod.out_of_date(sb):
+            return redirect(f"/studio/{pid}/storyboard/edit?msg=" + quote(
+                "No shot is marked as changed after its prompt."))
+        got = storyboard_mod.refresh_reviewed(sb, data)
+        if got["refresh"]:
+            shutil.copyfile(storyboard_mod.path(pdir), Path(pdir) / (
+                f"storyboard_before_refresh_{time.strftime('%Y%m%d_%H%M%S')}.json"))
+            storyboard_mod.write_fingerprints(pdir, got["compiled"], got["compiled_refs"])
+        held = got["held"]
+        text = f"Refreshed {len(got['refresh'])} shot(s)."
+        if held:
+            first = "; ".join(f"{a}: {v[0].split(':', 1)[-1].strip()}" for a, v in
+                              sorted(held.items())[:4])
+            text += f" {len(held)} stay marked because their prompt or references do not pass: {first}"
+        return redirect(f"/studio/{pid}/storyboard/edit?" + ("error=" if held and not got["refresh"] else "msg=")
+                        + quote(text[:900]))
 
     @app.post("/studio/<int:pid>/storyboard/flags")
     def studio_storyboard_flags(pid):

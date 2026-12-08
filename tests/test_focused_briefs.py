@@ -30,9 +30,15 @@ class FocusedBriefTests(unittest.TestCase):
             plan = briefs.storyboard_brief(text)
             self.assertIn("SECTION 1 ", plan, name)
             self.assertIn("SECTION 2 ", plan, name)
-            for gone in ("SECTION 7 ", "SECTION 9 ", "SECTION 12 ", "deserves its own visual"):
+            for gone in ("SECTION 7 ", "SECTION 9 ", "SECTION 12 "):
                 self.assertNotIn(gone, plan, (name, gone))
-            self.assertIn("a new detail alone does not require a cut", plan, name)
+            # the cut rule is the original one: a new fact, person, place or action is a new
+            # image; the slow-pace exception is the only softening
+            self.assertIn("deserves its own visual", plan, name)
+            self.assertIn("PACING MATH block says this is a slow-paced channel", plan, name)
+            for soft in ("does not require a cut", "does not need its own image",
+                         "can still show clearly", "cannot show clearly"):
+                self.assertNotIn(soft, plan, (name, soft))
 
     def test_inserted_sections_reach_both_steps(self):
         for name in TEMPLATES:

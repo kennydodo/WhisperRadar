@@ -32,8 +32,21 @@ _STATUS_ALIASES = {"flashback": "remembered", "memory": "remembered",
                    "past": "remembered", "future": "planned",
                    "real": "actual", "metaphor": "imagined"}
 EDITABLE = ("starts_with", "scene", "type", "motion", "who", "where", "objects", "status", "action",
-            "framing", "continuity", "doubt")
-TEXT_OPTIONAL = ("framing", "continuity")     # short free text; absent when empty; approved
+            "framing", "continuity", "positions", "counts", "layout", "screens", "doubt")
+# short free text; absent when empty; approved. `positions` ("Vernon left, Joe right") and
+# `counts` ("2 bins") are what must stay the same from row to row: the app compares them
+# between neighbouring rows and with the written prompt (context_faults).
+# `layout` is the room's furniture, stated once per place and repeated in every row of that
+# place: how many tables / desks / counters there are, where they stand against the walls,
+# where the chairs are, which side is staff and which is customers ("one table against the
+# back wall, two chairs on the near side; straight counter, staff behind it"). A table that
+# is part of the room's reference IS that table; a close shot shows more of it, never a
+# second one.
+TEXT_OPTIONAL = ("framing", "continuity", "positions", "counts", "layout")
+# names of people who are only SHOWN INSIDE a screen or a photo (a picture on a phone), not in
+# the room. They need their own reference like anyone in the image, so they are cast and
+# attached like `who`, and the prompt must name them.
+LIST_OPTIONAL = ("screens",)
 # `doubt`: the planner's note that the MEANING of the narration is uncertain. It asks for a
 # human look (a warning on the page) and is not part of the approved row, so it is not hashed.
 NOTE_ONLY = ("doubt",)
@@ -92,6 +105,7 @@ def meaning_warnings(narration: str, action: str) -> list[str]:
             out.append(why)
     return out
 OPTIONAL_MAX = 160
+OPTIONAL_LIMITS = {"layout": 240}
 
 
 def clean_optional(v) -> str:
@@ -118,6 +132,16 @@ def _names(value) -> list[str]:
         v = re.sub(r"\s+", " ", str(v)).strip()
         if v and v.lower() not in ("none", "nobody", "n/a") and v not in out:
             out.append(v)
+    return out
+
+
+def people(row: dict) -> list[str]:
+    """Everyone the image shows: who is in the room, then the people only shown inside a
+    screen or a photo (`screens`). Both are cast, named in the prompt and given a reference."""
+    out = []
+    for w in list(row.get("who") or []) + list(row.get("screens") or []):
+        if w not in out:
+            out.append(w)
     return out
 
 
@@ -149,6 +173,10 @@ def clean_row(raw, prev: dict | None = None, allowed=None) -> dict | None:
            "status": clean_status(raw.get("status")), "action": action}
     for k in TEXT_OPTIONAL + NOTE_ONLY:
         v = clean_optional(raw.get(k))
+        if v:
+            row[k] = v
+    for k in LIST_OPTIONAL:
+        v = _names(raw.get(k))
         if v:
             row[k] = v
     for k in beatsmod.SHOT_FIELDS:
@@ -209,7 +237,7 @@ def row_hash(row: dict) -> str:
     parts = [row.get("who"), row.get("where"), row.get("status"), row.get("action")]
     if row.get("objects"):          # added later: rows without objects keep their old hash
         parts.append(row["objects"])
-    for k in TEXT_OPTIONAL:         # approval covers them; rows without them keep their hash
+    for k in TEXT_OPTIONAL + LIST_OPTIONAL:   # approval covers them; rows without them keep their hash
         if row.get(k):
             parts.append([k, row[k]])
     key = json.dumps(parts, ensure_ascii=False)
@@ -277,17 +305,24 @@ def check_rows(rows, cues, allowed, cap_s, tol, profile=None, allow_reveal=False
         if not r.get("status"):
             faults.append(f"row {n}: status must be one of {', '.join(STATUSES)}.")
         for k in TEXT_OPTIONAL:
-            if len(r.get(k) or "") > OPTIONAL_MAX:
+            cap = OPTIONAL_LIMITS.get(k, OPTIONAL_MAX)
+            if len(r.get(k) or "") > cap:
                 faults.append(f"row {n}: {k} is {len(r[k])} characters; shorten it to "
-                              f"{OPTIONAL_MAX} or fewer (it is kept as written, not cut).")
+                              f"{cap} or fewer (it is kept as written, not cut).")
         if not r.get("where"):
             warnings.append(f"row {n}: no place given.")
         if known:
-            bad = [w for w in r.get("who", []) if w.lower() not in known]
+            bad = [w for w in people(r) if w.lower() not in known]
             if bad:
                 faults.append(f"row {n}: unknown character {', '.join(bad)} "
                               f"(known: {', '.join(sorted(known_names))}).")
         text = " ".join(by.get(c, "") for c in range(a, z + 1)) if a else ""
+        if a and z > a and cap_s:
+            held = beatsmod.hold(cues, a, z)
+            if held > cap_s + 1e-9:        # over the cap but inside the tolerance: advice
+                warnings.append(f"row {n}: holds {held:.1f}s, over the {cap_s:g}s cap - split "
+                                "it where a new fact, person, place or action begins if it "
+                                "can be.")
         for why in meaning_warnings(text, r.get("action") or ""):
             warnings.append(f"row {n}: the action may take the narration literally - {why}. "
                             "Check the surrounding narration.")
@@ -328,6 +363,7 @@ def check_rows(rows, cues, allowed, cap_s, tol, profile=None, allow_reveal=False
                             f"place and almost the same action - check each one adds "
                             f"something new (a reaction, a result, a different person in "
                             f"focus).")
+    faults.extend(layout_faults(rows, [f"row {i}" for i in range(1, len(rows) + 1)]))
     return starts, ranges, faults, warnings
 
 
@@ -352,7 +388,7 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         f"- `starts_with`: the first {beatsmod.QUOTE_WORDS} words of the script where this row "
         "begins, copied EXACTLY as written. A row lasts until the next row's `starts_with`. "
         "You never write subtitle cue numbers.\n"
-        f"- A row is spoken in about {cap_s:g} seconds: at most about {max_words} words. Split "
+        f"- A row is spoken in at most {cap_s:g} seconds (about {max_words} words). Split "
         "where the idea, the subject or the example changes."
         + (f" A row should last at least {min_hold_s:g} seconds"
            + (f" (about {min_words} words)" if min_words else "")
@@ -369,7 +405,13 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         '(SCN for a scene, INF, CMP, PROC, HYB or OVR for a diagram or comparison).\n'
         f'- "motion": one of {codes}. Vary it. {beatsmod.motion_hint(allowed)}\n'
         '- "who": the characters visible in this image, by the exact names of the bible or '
-        'elements below ([] when nobody; the presenter is a character like any other).\n'
+        'elements below ([] when nobody; the presenter is a character like any other). When '
+        'the same person appears at clearly different ages or versions (a child, a younger '
+        'or older self), use the separate name the elements give each version, never one '
+        'name for all of them.\n'
+        '- "screens" (optional list of names): people who are only SHOWN INSIDE a screen or a '
+        'photo (a picture of a person on a phone), not in the room. They are not in `who`; '
+        'name them here so they get their own reference. Omit it when no one is.\n'
         '- "where": the place, in a few words (kitchen, clinic waiting area, parking lot).\n'
         '- "framing" (optional, at most one short phrase): how the shot is composed when the '
         'beat needs it (over the shoulder from Mia, wide with the table in front, close on the '
@@ -379,12 +421,31 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         'stays uncertain after reading the sentences around it; leave it out otherwise.\n'
         '- "continuity" (optional, one short phrase): what must stay the same as the row before '
         'when the same people stay in the same place (who sits on which side, where the cup '
-        'is, coat on or off). Omit it when nothing carries over.\n'
+        'is, coat on or off). Omit it when nothing carries over. When something DOES change '
+        'from the row before, say what changed ("Vernon moves to the right").\n'
+        '- "positions" (optional, one short phrase): which side of the frame each person '
+        'and each listed prop is on when two or more things share the image ("Vernon left, '
+        'Joe right, bin right"). Keep it the '
+        'same in every row of the same place unless the people move; the app compares it '
+        'between rows and with the written prompt.\n'
+        '- "counts" (optional, one short phrase): how many of a thing are visible when the '
+        'number matters ("2 bins"). Keep it the same in every row of the same place unless the '
+        'narration changes it.\n'
+        '- "layout" (optional, at most 240 characters): the furniture of the place, for any '
+        'place that has a table, desk or counter the action uses: how many (one table), where '
+        'it stands against the walls, where the chairs are, which side is staff and which is '
+        'customers, whether a counter is straight. Write it ONCE per place and repeat it '
+        'exactly in every row of that place. A table or desk that is part of the place\'s '
+        'reference image is THE working table: do not plan a second surface or an extra '
+        'table in front of it; when the action needs detail, plan a closer view of the same '
+        'table (type CU, framing). Camera angle is not a reason to turn or move furniture.\n'
         '- "objects": the recurring objects clearly visible in this image (a car, a table, a '
         'mug, a document), by their exact names from the elements below, or one short name '
         'you use the SAME way every time; [] when none. An object that appears in 3 or more '
         'rows gets a reference image so it looks identical each time, so list it in every row '
-        'where it is visible. Do not list one-off props or things only mentioned.\n'
+        'where it is visible. Do not list one-off props or things only mentioned. When '
+        'two people have the same kind of object, name each with its owner ("Marisol\'s phone", '
+        '"Joe\'s phone") and use that exact name every time.\n'
         f'- "status": one of {", ".join(STATUSES)}. `actual` = it happens in the story; '
         "`hypothetical` = the narration says what WOULD happen or what someone could do; "
         "`planned` = decided but not yet done; `remembered` = an earlier event that DID happen, "
@@ -437,7 +498,8 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         "file, no canvas, no download), and nothing after it:\n"
         '{"rows": [{"starts_with": "...", "scene": 1, "type": "SCN", "motion": "ZI", '
         '"who": ["Name"], "where": "place", "objects": [], "status": "actual", "action": "...", '
-        '"framing": "optional", "continuity": "optional"}]}\n'
+        '"framing": "optional", "continuity": "optional", "positions": "optional", '
+        '"counts": "optional", "layout": "optional", "screens": ["optional"]}]}\n'
         "If you reach your output limit, stop after the last COMPLETE row. When I reply "
         '"continue", output ONLY the remaining rows in a new ```json block, no repetition, '
         "finishing the object.")
@@ -473,9 +535,809 @@ def fix_prompt(faults: list[str], rows: list[dict]) -> str:
 
 # ---- the pass-2 prompt ----------------------------------------------------------------
 
+# ---- declared context: sides, counts, undeclared props, rows that carry over ---------------
+# One set of checks for every path that produces or accepts prompts: the app's own writer,
+# a reply pasted from an external LLM, a hand-edited shotlist. Nothing here names a person,
+# a channel or a product: it only compares what the approved rows declare with what the
+# prompt (and the neighbouring rows) say.
+
+_NUM_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+              "eight": 8, "nine": 9, "ten": 10, "single": 1, "a": 1, "an": 1, "both": 2,
+              "pair": 2}
+_SIDE_FILLER = {"on", "at", "to", "in", "the", "is", "are", "stands", "sits", "side", "of",
+                "frame", "screen", "image", "seated", "standing", "still", "stays", "stay"}
+# words in a row's `continuity` that say something DID change from the row before
+_CHANGE_RE = re.compile(r"\b(?:mov(?:e|es|ed|ing)|chang(?:e|es|ed|ing)|swap(?:s|ped)?|"
+                        r"switch(?:es|ed)?|now|leav(?:e|es|ing)|left the|enter(?:s|ed)?|"
+                        r"add(?:s|ed)?|remov(?:e|es|ed)|pick(?:s|ed)?|put(?:s)?|tak(?:e|es|en)|"
+                        r"took|open(?:s|ed)?|clos(?:e|es|ed)|new)\b", re.I)
+
+
+def _singular(word: str) -> str:
+    w = word.lower()
+    if len(w) > 3 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+def parse_positions(text) -> dict:
+    """{name (lower case): "left"|"right"} from "Vernon left, Joe right" or "Joe on the
+    right". A part without a side is ignored."""
+    out: dict = {}
+    for part in re.split(r"[;,]", str(text or "")):
+        m = re.search(r"\b(left|right)\b", part, re.I)
+        if not m:
+            continue
+        rest = part[:m.start()] + " " + part[m.end():]
+        words = [w for w in re.findall(r"[A-Za-z][A-Za-z']*", rest)
+                 if w.lower() not in _SIDE_FILLER]
+        if words:
+            out[" ".join(words).lower()] = m.group(1).lower()
+    return out
+
+
+def parse_counts(text) -> dict:
+    """{singular noun: number} from "2 bins", "two blue bins, one check". The noun is the
+    last word of the phrase."""
+    out: dict = {}
+    alt = "|".join(_NUM_WORDS)
+    for part in re.split(r"[;,]|\band\b", str(text or ""), flags=re.I):
+        m = re.search(r"\b(\d+|" + alt + r")\b\s+([A-Za-z][A-Za-z' -]*)", part, re.I)
+        if not m:
+            continue
+        num = int(m.group(1)) if m.group(1).isdigit() else _NUM_WORDS[m.group(1).lower()]
+        words = re.findall(r"[a-z]+", m.group(2).lower())
+        if words:
+            out[_singular(words[-1])] = num
+    return out
+
+
+def _quantities(low: str, noun: str) -> list[int]:
+    """The numbers a prompt writes in front of `noun` ("two bins", "2 blue bins")."""
+    alt = "|".join(_NUM_WORDS)
+    pat = r"\b(\d+|" + alt + r")\s+(?:[a-z'-]+\s+){0,2}" + re.escape(noun) + r"(?:s|es)?\b"
+    out = []
+    for m in re.finditer(pat, low):
+        g = m.group(1)
+        out.append(int(g) if g.isdigit() else _NUM_WORDS[g])
+    return out
+
+
+def _nearest_side(low: str, m, stop: list[str]) -> str:
+    """The side word that belongs to the name found at match `m`: the first one after it
+    (not past another person's name), else the last one just before it."""
+    tail = low[m.end(): m.end() + 70]
+    cut = len(tail)
+    for other in stop:
+        o = re.search(r"\b" + re.escape(other) + r"(?:s|es)?\b", tail)
+        if o:
+            cut = min(cut, o.start())
+    after = re.search(r"\b(left|right)\b", tail[:cut])
+    if after:
+        return after.group(1)
+    head = low[max(0, m.start() - 40): m.start()]
+    head = re.split(r"[,.;]", head)[-1]                 # only the same clause
+    for other in stop:
+        for o in re.finditer(r"\b" + re.escape(other) + r"(?:s|es)?\b", head):
+            head = head[o.end():]                       # not past another name
+    before = list(re.finditer(r"\b(left|right)\b", head))
+    return before[-1].group(1) if before else ""
+
+
+def _object_head(name: str) -> str:
+    """The noun that names the prop: the last word, or the word before "of" ("plastic bin of
+    drawings" is a bin)."""
+    text = re.split(r"\s+(?:of|with|for)\s+", re.sub(r"['’]s\b", "", str(name).lower()))[0]
+    words = re.findall(r"[a-z]+", text)
+    return _singular(words[-1]) if words else ""
+
+
+def _has_word(low: str, head: str) -> bool:
+    return bool(head) and bool(re.search(r"\b" + re.escape(head) + r"(?:s|es)?\b", low))
+
+
+_FURNITURE = ("table", "desk", "counter")
+_LAYOUT_NUMS = dict(_NUM_WORDS, a=1, an=1, single=1, sole=1)
+
+
+def layout_counts(layout) -> dict:
+    """{"table": 1, "counter": 1} from a row's `layout` ("one table against the back wall;
+    a straight counter"). Only tables, desks and counters are counted."""
+    low = str(layout or "").lower()
+    alt = "|".join(_LAYOUT_NUMS)
+    out: dict = {}
+    for noun in _FURNITURE:
+        m = re.search(r"\b(\d+|" + alt + r")\s+(?:[a-z'-]+\s+){0,2}" + noun + r"(?:s|es)?\b",
+                      low)
+        if m:
+            g = m.group(1)
+            out[noun] = int(g) if g.isdigit() else _LAYOUT_NUMS[g]
+    return out
+
+
+_FURN_WORDS = ("table", "desk", "counter", "chair", "furniture", "layout", "room", "bench",
+               "shelf", "shelves", "sofa", "couch", "bed")
+_NEG_WORD = r"(?:no|not|without|never|nor|neither|avoid\w*|\w+n't)"
+# words that may stand between a negator and the thing it denies ("not IN THE middle of the
+# room", "without A second table"): articles and prepositions only. Anything else ("no apron
+# AT another table") means the negator belongs to a different phrase.
+_NEG_GLUE = {"a", "an", "the", "any", "in", "at", "on", "against", "by", "near", "beside",
+             "along", "of", "to", "into", "onto", "across", "as", "like", "than", "from",
+             # describing words of the SAME denied phrase ("no extra foreground table")
+             "second", "extra", "another", "additional", "separate", "spare", "new", "other",
+             "further", "more", "large", "big", "huge", "single", "foreground", "wide",
+             "long", "small"}
+_NEG_TAIL = re.compile(r"\b" + _NEG_WORD + r"\s+((?:[a-z'-]+\s+){0,3})$")
+
+
+def _negated(low: str, start: int) -> bool:
+    """True when a negator directly governs what starts at `start`: only articles or
+    prepositions sit between them, in the same clause ("no second table", "not in the middle
+    of the room", "is not rotated"). "wears no apron at another table" is NOT negated: the
+    "no" belongs to the apron."""
+    head = re.split(r"[,.;:()]", low[max(0, start - 40): start])[-1]
+    m = _NEG_TAIL.search(head)
+    return bool(m) and all(w in _NEG_GLUE for w in m.group(1).split())
+
+
+# what a continuity note must SAY to excuse a change: a verb of that kind of change, next to
+# the thing that changed, not denied ("the table does not move")
+# a change of HOW MANY (a table is added, brought in, removed) is not a change of WHERE or
+# which way (moved, pushed, rotated)
+_FURN_COUNT_VERB = (r"add\w*|remov\w+|bring\w*|brought|appear\w*|second|extra|another|"
+                    r"additional|new|two|three|four|dispos\w+|install\w*|join\w*|split|"
+                    r"fetch\w*|wheel\w*|set up|take\w* away|taken away|clear\w*|"
+                    r"fold\w*|replac\w+")
+_FURN_PLACE_VERB = (r"mov\w+|push\w*|pull\w*|drag\w*|shift\w*|rotat\w+|turn\w*|"
+                    r"reloc\w+|slid\w+|rearrang\w+|swap\w*|switch\w*|reposition\w*|"
+                    r"replac\w+")
+_COUNT_VERB = (_FURN_COUNT_VERB
+               + r"|pick\w*|tak\w+|took|put\w*|drop\w*|fill\w*|empt\w+|stack\w*")
+_POS_VERB = (r"mov\w+|swap\w*|switch\w*|chang\w+|sit\w*|sat|stand\w*|stood|go\w*|went|"
+             r"walk\w*|cross\w*|shift\w*|slid\w+|trad\w+|lean\w*|step\w*|rotat\w+|turn\w*|"
+             r"take\w* the seat|taking the seat")
+
+
+_AUX = (r"(?:is|are|was|were|be|been|being|gets?|got|has|have|had|now|also|all|both|then|"
+        r"will|just|again|together|each)")
+_OBJ_GLUE = (r"(?:in|out|up|a|an|the|another|second|extra|new|additional|spare|one|two|three|"
+             r"any|that|this|these|those|more|some)")
+
+
+def _says_change(note, keys, verbs: str, person_keys=()) -> bool:
+    """True when `note` says the thing named by one of `keys` itself changes: the key is the
+    SUBJECT of a change verb ("the tables are moved", "a second table appears") or its direct
+    OBJECT ("adds a second table", "pushes the counter"), and the verb is not denied. A
+    person doing something near the furniture ("Joe moves closer to the table", "Joe carries
+    his bag to the table") does not change it. `person_keys` are people: for them the
+    person is the subject ("Vernon and Joe swap seats") with up to four words between."""
+    text = str(note or "").lower()
+    for clause in re.split(r"[.;,]| but | while ", text):
+        for k in keys:
+            if not k:
+                continue
+            K = r"\b" + re.escape(k) + r"(?:s|es)?\b"
+            if k in person_keys:
+                pats = [K + r"(?:\s+[a-z'-]+){0,4}?\s+(" + verbs + r")\b"]
+            else:
+                pats = [K + r"(?:\s+" + _AUX + r"){0,3}\s+(" + verbs + r")\b",
+                        r"\b(" + verbs + r")\s+(?:" + _OBJ_GLUE + r"\s+){0,3}(?:[a-z-]+\s+)?"
+                        + K]
+            for pat in pats:
+                for m in re.finditer(pat, clause):
+                    if not _negated(clause, m.start(1)):
+                        return True
+    return False
+
+
+def _change_names(note, keys) -> bool:
+    """A `counts` change is excused only by a note that changes HOW MANY of the thing."""
+    furn = {"table", "desk", "counter", "chair", "bench", "shelf", "sofa", "couch", "bed"}
+    return _says_change(note, keys, _FURN_COUNT_VERB if set(keys) & furn else _COUNT_VERB)
+
+
+def _layout_diff(base: str, mine: str) -> list[tuple]:
+    """[(furniture, "count"|"place")] where two layouts differ; [] when the difference is
+    only in the wording."""
+    ca, cb = layout_counts(base), layout_counts(mine)
+    out = [(n, "count") for n in _FURNITURE if ca.get(n) != cb.get(n)]
+    for n in _FURNITURE:
+        pa = next((_place_groups(c) for c in re.split(r"[;,]", base.lower())
+                   if re.search(r"\b" + n, c)), set())
+        pb = next((_place_groups(c) for c in re.split(r"[;,]", mine.lower())
+                   if re.search(r"\b" + n, c)), set())
+        if pa != pb:
+            out.append((n, "place"))
+    return out
+
+
+def _layout_change_explained(note, base: str, mine: str) -> bool:
+    """Every difference between two layouts must be explained by the continuity note, by the
+    right kind of change: a different NUMBER of tables needs an added / removed / brought-in
+    table, a different PLACE needs a moved / pushed / rotated one. Moving the table does not
+    explain a second table."""
+    diff = _layout_diff(base, mine)
+    if not diff:
+        return _says_change(note, list(_FURN_WORDS), _FURN_COUNT_VERB + "|" + _FURN_PLACE_VERB)
+    return all(_says_change(note, [noun], _FURN_COUNT_VERB if kind == "count"
+                            else _FURN_PLACE_VERB) for noun, kind in diff)
+
+
+def _furniture_change(continuity) -> bool:
+    """A row that drops the layout must at least say the furniture changed."""
+    return _says_change(continuity, list(_FURN_WORDS),
+                        _FURN_COUNT_VERB + "|" + _FURN_PLACE_VERB)
+
+
+def layout_faults(rows, labels) -> list[str]:
+    """Rows in the same place state the same layout. A row with none where the place has one,
+    or a layout that differs from the CURRENT one of that place, is a fault unless the row's
+    `continuity` says the furniture changed. After an allowed change the new layout is the
+    one later rows are compared with."""
+    out = []
+    cur: dict = {}                       # place -> (row index, layout now in force)
+    for n, r in enumerate(rows):
+        where = (r.get("where") or "").strip().lower()
+        if not where:
+            continue
+        mine = str(r.get("layout") or "").strip()
+        if where not in cur or not cur[where][1]:
+            cur[where] = (n, mine)
+            continue
+        base_n, base = cur[where]
+        if not mine:
+            if not _furniture_change(r.get("continuity")):
+                out.append(f"{labels[n]}: the place \"{r.get('where')}\" has a layout in "
+                           f"{labels[base_n]}; repeat it in this row so the furniture stays "
+                           f"the same.")
+        elif mine.lower() != base.lower():
+            if _layout_change_explained(r.get("continuity"), base, mine):
+                cur[where] = (n, mine)     # a stated change: later rows follow the new layout
+            else:
+                out.append(f"{labels[n]}: the layout differs from {labels[base_n]} in the same "
+                           f"place. If the furniture really changes, say so in this row's "
+                           f"continuity (name the table, desk or counter and what changed); "
+                           f"otherwise make the layouts match.")
+    return out
+
+
+_EXTRA_RE = re.compile(r"\b(?:second|another|extra|additional|separate|spare)\s+"
+                       r"(?:[a-z'-]+\s+){0,2}(table|desk)s?\b")
+_FOREGROUND_RE = re.compile(r"\b(?:foreground|in front of (?:the )?(?:camera|viewer|lens))\s+"
+                            r"(?:[a-z'-]+\s+){0,2}(table|desk)\b|\b(table|desk)s?\s+"
+                            r"(?:in|across|at) the foreground\b")
+_RETURN_RE = re.compile(r"\b(l-shaped|l shaped|u-shaped|u shaped|return|perpendicular|"
+                        r"extension|extends?\s+(?:into|toward|towards|out)|corner counter|"
+                        r"wraps? around)\b")
+# where a piece of furniture stands in the ROOM (not on the frame: "left" alone is a side of
+# the picture, so a wall must be named)
+_PLACE_PATTERNS = (
+    ("back wall", r"\b(?:back|rear|far)\s+wall\b|\bback of the (?:room|shop|office|store)\b"),
+    ("left wall", r"\bleft(?:-hand)?\s+wall\b"),
+    ("right wall", r"\bright(?:-hand)?\s+wall\b"),
+    ("front wall", r"\b(?:front|near)\s+wall\b"),
+    ("centre", r"\b(?:middle|centre|center) of the (?!frame\b|image\b|shot\b|picture\b|"
+               r"scene\b)|\bin the (?:middle|centre|center)\b(?! of the (?:frame|image|"
+               r"shot|picture))|\bfree-?standing\b"),
+    ("corner", r"\bcorner\b"),
+    ("window", r"\bwindow\b"),
+    ("door", r"\bdoor\b"),
+)
+_DIAGONAL_RE = r"(?:diagonal|diagonally|askew|skewed|slanted|rotated|floating)"
+
+
+def _place_groups(text: str) -> set:
+    return {g for g, pat in _PLACE_PATTERNS if re.search(pat, text)}
+
+
+_ANCHOR_FURN = ("table", "desk", "counter", "chair", "bench", "shelf", "sofa", "couch", "bed")
+
+
+def _clauses_with(low: str, noun: str) -> list[str]:
+    return [c for c in re.split(r"[.;]", low)
+            if re.search(r"\b" + noun + r"(?:s|es)?\b", c)]
+
+
+def _noun_places(low: str, noun: str, actors) -> tuple[set, bool]:
+    """(place groups, rotated) the prompt gives to `noun`. Each place phrase belongs to the
+    nearest subject before it in its sentence (the furniture, a person, a pronoun), so "the
+    table stands against the back wall, while Joe stands in the middle of the room" puts
+    the wall on the table and the middle of the room on Joe."""
+    names = [a.lower() for a in actors if a]
+    alt = "|".join([r"(?:" + "|".join(_ANCHOR_FURN) + r")(?:s|es)?"]
+                   + [re.escape(a) for a in names] + [r"he|she|they|everyone|both"])
+    groups: set = set()
+    turned = False
+    for sent in re.split(r"[.;]", low):
+        anchors = [(m.start(), _singular(m.group(0)))
+                   for m in re.finditer(r"\b(?:" + alt + r")\b", sent)]
+        if not any(lab == noun for _, lab in anchors):
+            continue
+
+        def owner(pos):
+            before = [lab for a, lab in anchors if a < pos]
+            if before:
+                return before[-1]
+            after = [lab for a, lab in anchors if a >= pos]
+            return after[0] if after else ""
+        for g, pat in _PLACE_PATTERNS:
+            for m in re.finditer(pat, sent):
+                if owner(m.start()) == noun and not _negated(sent, m.start()):
+                    groups.add(g)
+        for m in re.finditer(r"\b" + _DIAGONAL_RE + r"\b", sent):
+            if owner(m.start()) == noun and not _negated(sent, m.start()):
+                turned = True
+    return groups, turned
+
+
+def furniture_layout_faults(r: dict, nm: str, low: str) -> list[str]:
+    """The prompt against the row's `layout`. These are WORD checks on the prompt: they catch
+    a second table written into it, a foreground surface, a count that differs, a straight
+    counter given a return, the table put somewhere else in the room, or the layout never
+    being stated. A phrase that denies the fault ("no second table", "without a return") is
+    not one. They do not show that a drawn picture is geometrically right."""
+    lay = str(r.get("layout") or "").strip()
+    if not lay:
+        return []
+    llow = lay.lower()
+    counts = layout_counts(lay)
+    out = []
+    for m in _EXTRA_RE.finditer(low):
+        noun = m.group(1)
+        if _negated(low, m.start()):
+            continue
+        if counts.get(noun, 1) <= 1 or noun not in counts:
+            out.append(f"{nm}: the prompt adds \"{m.group(0)}\", but the approved layout has "
+                       f"{counts.get(noun, 1)} {noun}. The existing {noun} is the working "
+                       f"surface: show more of it, do not add another.")
+    alt = "|".join(_LAYOUT_NUMS)
+    for noun in ("table", "desk"):
+        if noun not in counts:
+            continue
+        for m in re.finditer(r"\b(\d+|" + alt + r")\s+(?:[a-z'-]+\s+){0,2}" + noun
+                             + r"(?:s|es)\b", low):
+            g = m.group(1)
+            q = int(g) if g.isdigit() else _LAYOUT_NUMS[g]
+            if q != counts[noun] and not _negated(low, m.start()):
+                out.append(f"{nm}: the prompt shows {q} {noun}s; the approved layout has "
+                           f"{counts[noun]}.")
+    if "foreground" not in llow:
+        for m in _FOREGROUND_RE.finditer(low):
+            if not _negated(low, m.start()):
+                out.append(f"{nm}: the prompt puts a {m.group(1) or m.group(2)} in the "
+                           f"foreground, which the approved layout does not have; the room's "
+                           f"own table is the working surface.")
+    if "straight" in llow and "counter" in counts and \
+            not re.search(r"l-shaped|l shaped|u-shaped", llow):
+        for m in _RETURN_RE.finditer(low):
+            near = low[max(0, m.start() - 50): m.end() + 50]
+            if "counter" in near and not _negated(low, m.start()):
+                out.append(f"{nm}: the approved layout has a straight counter; the prompt "
+                           f"writes \"{m.group(0)}\" beside it.")
+                break
+    # the furniture the row uses must be NAMED and kept WHERE the layout puts it
+    used = " ".join([str(r.get("action") or ""), " ".join(r.get("objects") or []),
+                     str(r.get("framing") or "")]).lower()
+    closeup = (r.get("type") == "CU") or "close" in str(r.get("framing") or "").lower()
+    for noun in counts:
+        lclause = next((c for c in re.split(r"[;,]", llow)
+                        if re.search(r"\b" + noun + r"(?:s|es)?\b", c)), llow)
+        want = _place_groups(lclause)
+        mentioned = _clauses_with(low, noun)
+        if re.search(r"\b" + noun + r"(?:s|es)?\b", used) and not mentioned:
+            out.append(f"{nm}: the row uses the {noun} from its layout, but the prompt never "
+                       f"states it. Add one short sentence with the number and place of the "
+                       f"{noun}.")
+            continue
+        if not mentioned:
+            continue
+        said, turned = _noun_places(low, noun, people(r))
+        wrong = {g for g in said - want if g not in ("window", "door")} if want else set()
+        if turned:
+            wrong.add("diagonal")
+        if wrong:
+            out.append(f"{nm}: the approved layout puts the {noun} \"{lclause.strip()}\"; the "
+                       f"prompt puts it at {', '.join(sorted(wrong))}. Keep it where the layout "
+                       f"says.")
+        elif want and not closeup and not (said & want) and re.search(
+                r"\b" + noun + r"(?:s|es)?\b", used):
+            out.append(f"{nm}: the prompt names the {noun} but not where it stands; the "
+                       f"approved layout says \"{lclause.strip()}\". State that place.")
+    return out
+
+
+def carry_over_faults(rows, labels) -> list[str]:
+    """Rows that follow each other in the same place must keep the declared sides and counts
+    unless the later row's `continuity` says what changed."""
+    out = layout_faults(rows, labels)
+    for n in range(1, len(rows)):
+        a, b = rows[n - 1], rows[n]
+        where = (b.get("where") or "").strip().lower()
+        if not where or where != (a.get("where") or "").strip().lower():
+            continue
+        note = b.get("continuity")
+        pa, pb = parse_positions(a.get("positions")), parse_positions(b.get("positions"))
+        # a change is excused only when the note says the change and names that very thing
+        diff = [f"{k} {pa[k]} -> {pb[k]}" for k in pa if k in pb and pa[k] != pb[k]
+                and not _says_change(
+                    note, [k, _object_head(k), "they", "both", "everyone"], _POS_VERB,
+                    person_keys=[w.lower() for w in people(a) + people(b)]
+                    + ["they", "both", "everyone"])]
+        ca, cb = parse_counts(a.get("counts")), parse_counts(b.get("counts"))
+        diff += [f"{k}: {ca[k]} -> {cb[k]}" for k in ca if k in cb and ca[k] != cb[k]
+                 and not _change_names(note, [k])]
+        if diff:
+            out.append(f"{labels[n]}: {'; '.join(diff)} compared with the row before in the "
+                       f"same place. If that is meant, say what changed in this row's "
+                       f"continuity (moves, swaps, adds...); otherwise correct the row.")
+    return out
+
+
+def context_faults(rows, names, prompts_by_n: dict, characters: dict | None = None,
+                   objects: dict | None = None, row_refs=None) -> list[str]:
+    """What the approved rows declare against what the prompts say, and against each other:
+    a prop the row does not list but the prompt shows (it has a reference), a listed prop the
+    prompt never shows, a side or a count that differs from `positions` / `counts`, and
+    sides or counts that change between neighbouring rows with nothing to say why."""
+    faults = []
+    for n, (r, nm) in enumerate(zip(rows, names), 1):
+        p = (prompts_by_n.get(n) or {}).get("prompt", "")
+        if not p:
+            continue
+        low = p.lower()
+        declared = [o for o in (r.get("objects") or [])]
+        dlow = [o.lower() for o in declared]
+        # a prop the prompt shows that the row does not list (only props with a reference)
+        for o, ref in sorted((objects or {}).items()):
+            if not ref or not o.strip() or o.lower() in dlow:
+                continue
+            if any(o.lower() in d for d in dlow):          # "phone" inside the listed "Joe's phone"
+                continue
+            if re.search(r"\b" + re.escape(o.lower()) + r"(?:s|es)?\b", low):
+                faults.append(f"{nm}: the prompt shows \"{o}\" ({ref}), which the approved row "
+                              f"does not list in objects. Add it to the row (and its reference), "
+                              f"or take it out of the prompt.")
+        faults.extend(furniture_layout_faults(r, nm, low))
+        # a listed prop the prompt never shows
+        for o in declared:
+            head = _object_head(o)
+            if head and not _has_word(low, head):
+                faults.append(f"{nm}: the approved row lists \"{o}\" but the prompt never shows "
+                              f"it.")
+        # a person the prompt shows who is not in this row
+        here = {w.lower() for w in people(r)}
+        said = " ".join(str(r.get(k) or "") for k in ("action", "where", "continuity")).lower()
+        for cname in sorted(characters or {}):
+            c = str(cname).strip().lower()
+            if not c or c in here or any(c == h.split()[0] for h in here):
+                continue
+            if re.search(r"\b" + re.escape(c) + r"\b", low) and \
+                    not re.search(r"\b" + re.escape(c) + r"\b", said):
+                faults.append(f"{nm}: the prompt shows {cname}, who is not in this row (not in "
+                              f"who or screens, and the action does not mention them). Add them "
+                              f"to the row or take them out of the prompt.")
+        # sides
+        pos = parse_positions(r.get("positions"))
+        for name, side in pos.items():
+            others = [k for k in pos if k != name]
+            seen, ok, bad = False, False, ""
+            for m in re.finditer(r"\b" + re.escape(name) + r"(?:s|es)?\b", low):
+                seen = True
+                got = _nearest_side(low, m, others)
+                if got == side:
+                    ok = True
+                elif got:
+                    bad = got
+            if not seen:
+                continue
+            if bad and not ok:
+                faults.append(f"{nm}: the approved row puts {name} on the {side} of the frame; "
+                              f"the prompt puts them on the {bad}.")
+            elif not ok:
+                faults.append(f"{nm}: the approved row puts {name} on the {side} of the frame; "
+                              f"the prompt must say so in words next to their name.")
+        # counts
+        for noun, num in parse_counts(r.get("counts")).items():
+            seen = _quantities(low, noun)
+            if seen and any(q != num for q in seen):
+                faults.append(f"{nm}: the approved row has {num} {noun}(s); the prompt says "
+                              f"{', '.join(str(q) for q in sorted(set(seen)))}.")
+            elif not seen and num > 1 and _has_word(low, noun):
+                faults.append(f"{nm}: the approved row has {num} {noun}s; the prompt must state "
+                              f"the number.")
+            elif not seen and num > 1:
+                faults.append(f"{nm}: the approved row has {num} {noun}s; the prompt never "
+                              f"shows them.")
+    faults.extend(carry_over_faults(rows, names))
+    return faults
+
+
+def shotlist_context_faults(sb: dict, data: dict) -> list[str]:
+    """The same checks on a finished shotlist (pasted by hand, from an external LLM or
+    re-read from disk) against the saved storyboard rows. [] when the storyboard is not
+    there or not approved, or none of its rows has an asset. Every approved row needs its
+    image, every image (a reveal's own images excepted) needs an approved row, and no image
+    file may appear twice, so renaming an asset cannot skip the checks."""
+    if not sb or not sb.get("approved") or not isinstance(data, dict):
+        return []
+    rows = [r for r in sb.get("rows") or [] if r.get("asset")]
+    if not rows:
+        return []
+    images = [i for i in data.get("images") or [] if isinstance(i, dict)]
+    imgs = {}
+    faults = []
+    for i in images:
+        f = i.get("file")
+        if f in imgs:
+            faults.append(f"{f}: the image file appears more than once in the shotlist.")
+        imgs.setdefault(f, i)
+    reveal = set()
+    for sh in data.get("shots") or []:
+        rv = sh.get("reveal") if isinstance(sh, dict) else None
+        if isinstance(rv, dict):
+            reveal.update(rv.get("assets") or [])
+    assets = {r["asset"] for r in rows}
+    for r in rows:
+        if r["asset"] not in imgs:
+            faults.append(f"{r['asset']}: the approved row has no image in the shotlist.")
+    for f in imgs:
+        if f not in assets and f not in reveal:
+            faults.append(f"{f}: this image matches no approved row (renamed or extra).")
+    pairs = [(r, imgs[r["asset"]]) for r in rows if r["asset"] in imgs]
+    if not pairs:
+        return faults
+    chars, locs, objs = sb.get("characters"), sb.get("locations"), sb.get("objects")
+    mrows = [r for r, _ in pairs]
+    names = [r["asset"] for r in mrows]
+    by_n = {n: {"prompt": str(i.get("prompt") or "")} for n, (_, i) in enumerate(pairs, 1)}
+    refs = [list(i.get("refs") or []) for _, i in pairs]
+    faults += consistency_faults(mrows, names, by_n, chars, refs)
+    faults += context_faults(mrows, names, by_n, chars, objs, refs)
+    for r, i in pairs:
+        want = expected_refs(r, chars, locs, objs)
+        have = list(i.get("refs") or [])
+        missing = [x for x in want if x not in have]
+        if missing:
+            faults.append(f"{r['asset']}: the approved maps attach {', '.join(missing)} to this "
+                          f"row and the shotlist image does not carry it.")
+    return faults
+
+
+
+def duplicate_image_faults(sb: dict | None, image_dir) -> list[str]:
+    """Image files that are byte-for-byte the same but assigned to different assets, for a
+    person to review. The same people in the same place do NOT make a reuse intentional (one
+    shot signs the document, another photographs it): identical bytes are accepted silently
+    only when both assets are rows with the same approved scene (people, place, objects,
+    action, type, framing, layout, positions and counts). Any other pair, or an asset the
+    storyboard does not know, is reported with what differs. Nothing is deleted or
+    regenerated."""
+    d = Path(image_dir)
+    if not d.is_dir():
+        return []
+    by_row = {r.get("asset"): r for r in (sb or {}).get("rows") or [] if r.get("asset")}
+    groups: dict = {}
+    for p in sorted(d.iterdir()):
+        if not p.is_file() or p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+            continue
+        try:
+            digest = hashlib.sha256(p.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        groups.setdefault(digest, []).append(p.name)
+
+    def scene(r):
+        return {"people": sorted(w.lower() for w in people(r)),
+                "place": (r.get("where") or "").strip().lower(),
+                "objects": sorted(o.lower() for o in r.get("objects") or []),
+                "action": re.sub(r"\s+", " ", str(r.get("action") or "")).strip().lower(),
+                "type": r.get("type"), "framing": str(r.get("framing") or "").lower(),
+                "layout": str(r.get("layout") or "").lower(),
+                "positions": str(r.get("positions") or "").lower(),
+                "counts": str(r.get("counts") or "").lower()}
+    out = []
+    for names in groups.values():
+        if len(names) < 2:
+            continue
+        rows = [by_row.get(n) for n in names]
+        unknown = [n for n, r in zip(names, rows) if r is None]
+        if unknown:
+            why = "no approved row for " + ", ".join(unknown)
+        else:
+            sc = [scene(r) for r in rows]
+            diff = sorted({k for s_ in sc[1:] for k in s_ if s_[k] != sc[0][k]})
+            if not diff:
+                continue
+            why = "the rows differ in " + ", ".join(diff)
+        out.append(f"{', '.join(names)}: identical image files assigned to different assets "
+                   f"({why}). Compare the picture with each asset's cues before keeping it; "
+                   f"nothing was deleted or regenerated.")
+    return out
+
+
+def prompt_fingerprint(rows, narrations, style: str, row_refs, ref_defs=None, bible: str = "",
+                       judge: str = "") -> str:
+    """What a saved prompt candidate was written FROM: the approved rows (every optional
+    note included), the narration each row covers, the style and the bible, the references
+    attached to each row and what each reference shows, and whether a review is set. A saved
+    candidate is reused only while all of it is the same."""
+    key = json.dumps([rows, list(narrations or []), style, bible, row_refs,
+                      dict(ref_defs or {}), judge], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()
+
+
+def refresh_reviewed(sb: dict, data: dict) -> dict:
+    """Which stale rows may have their fingerprint refreshed: a row whose saved prompt and
+    attached references pass every check against the approved row. Nothing is written here.
+    {"refresh": [asset...], "held": {asset: [fault...]}, "compiled": {...},
+     "compiled_refs": {...}} - `compiled` and `compiled_refs` are the NEW values (the old ones
+    for rows that stay stale). A row that fails stays stale, so a mismatch is never hidden."""
+    stale = set(out_of_date(sb))
+    compiled = dict(sb.get("compiled") or {})
+    recorded = dict(sb.get("compiled_refs") or {})
+    chars, locs, objs = sb.get("characters"), sb.get("locations"), sb.get("objects")
+    faults = shotlist_context_faults(dict(sb, approved=True), data)
+    by_asset: dict = {}
+    for f in faults:
+        by_asset.setdefault(f.split(":", 1)[0], []).append(f)
+    imgs = {i.get("file"): i for i in (data or {}).get("images") or [] if isinstance(i, dict)}
+    refresh, held = [], {}
+    for r in sb.get("rows") or []:
+        a = r.get("asset")
+        if a not in stale:
+            continue
+        if a not in imgs:
+            held[a] = [f"{a}: the shotlist has no image for this row."]
+        elif by_asset.get(a):
+            held[a] = by_asset[a]
+        else:
+            refresh.append(a)
+            compiled[a] = row_hash(r)
+            if a in recorded or sb.get("compiled_refs") is not None:
+                recorded[a] = expected_refs(r, chars, locs, objs)
+    return {"refresh": refresh, "held": held, "compiled": compiled, "compiled_refs": recorded}
+
+
+def write_fingerprints(pdir, compiled: dict, compiled_refs: dict) -> bool:
+    """Store refreshed fingerprints and nothing else (rows, maps and prompts stay as they
+    are). False when the storyboard file cannot be read."""
+    def apply(d):
+        d["compiled"] = dict(compiled)
+        d["compiled_refs"] = dict(compiled_refs)
+    return _rw(pdir, apply)
+
+
+
+PROMPT_REVIEW_CRITERIA = (
+    "You are an independent reviewer of finished image prompts. Each item below gives the "
+    "APPROVED row (who, where, objects, status, action, refs), the narration it covers and "
+    "the prompt that was written for it. Judge ONLY whether the prompt shows the right "
+    "thing, not its style or wording taste. Check, for every row:\n"
+    "1. WHO DOES WHAT: the person who performs the row's action in the prompt is the person "
+    "the row (and narration) gives it to, and the person who receives it receives it. Flag any "
+    "reversed or swapped roles, or an action handed to someone else in the frame.\n"
+    "2. OWNERSHIP AND HOLDING: each object belongs to and is held or worn by the right person "
+    "and is where the narration puts it (in a pocket, on the table, in a hand). A reference "
+    "made for one person's object must not stand for another person's object of the same kind.\n"
+    "3. NAMES AND REFERENCES: every name in the prompt, its reference tag and the reference "
+    "attached belong to the same person; nobody is named or shown who the row does not place "
+    "in the shot.\n"
+    "4. CONTINUITY: rows that follow each other in the same scene keep the same clothing, "
+    "seating sides, positions, props, quantities and room; each item carries the previous "
+    "row's prompt when it is in the same place, and the row's own `positions`, `counts` and "
+    "`continuity`. Flag a row that drops or changes them without the narration saying so.\n"
+    "5. FIT: nothing in the prompt contradicts the narration, the approved row, the style, the "
+    "character bible or the channel rules given below.\n"
+    "6. REFERENCE FIT: each attached reference's definition (REFERENCE DEFINITIONS below) must "
+    "match how the prompt uses it: the person's age or version at that moment of the story, "
+    "an object's state (new or worn, whole or torn), a place's interior or exterior. Flag a "
+    "reference that shows a different age, state or version than the prompt and narration "
+    "need.\n"
+    "7. DECLARED AND SHOWN: the prompt shows every person in the row's `who` and `screens` and "
+    "every listed object, and no recurring person or object the row does not list. A person "
+    "who is only in a photo or on a screen (`screens`) is drawn only inside that screen, "
+    "never in the room. A person who is only mentioned is not shown.\n"
+    "8. OWNER AND SIDE: an object named with an owner (\"Marisol's phone\") is the owner's, "
+    "never another person's of the same kind; sides and counts match `positions` and "
+    "`counts`.\n"
+    "9. FURNITURE LAYOUT: when a row has `layout`, the prompt keeps exactly that room: the "
+    "same number of tables, desks and counters, standing where `layout` puts them, chairs "
+    "where it puts them, staff and customers on their own sides of a single counter, a "
+    "straight counter staying straight (no return or extension into the aisle). Flag a "
+    "second or extra table or desk, a foreground surface added in front of the one in the "
+    "room's reference, a furniture arrangement that differs from the row before in the same "
+    "place, people whose seat, knees or feet do not fit the table, and props out of reach or "
+    "not resting on the working surface. You read text only: say what the prompt promises, "
+    "never that a picture is geometrically correct.\n"
+    "Do not fault style, length or phrasing. Reply with ONE ```json block: {\"pass\": true|false, "
+    "\"faults\": [{\"n\": ROW_NUMBER, \"problem\": \"what is wrong\", \"fix\": \"the "
+    "corrected detail\"}]}. \"faults\" is empty when every row is right; \"pass\" is true only "
+    "then.")
+
+
+def row_context(r: dict, n: int, narration: str, ref_names=None) -> dict:
+    """ONE description of an approved row, used by the prompt writer, the reviewer and the
+    exports, so every reader gets the same facts: who, where, objects, status, action, type,
+    motion, and every optional note (framing, continuity, positions, counts, screens)."""
+    item = {"n": n, "narration": narration, "who": r.get("who") or [],
+            "where": r.get("where") or "", "objects": r.get("objects") or [],
+            "status": r.get("status"), "action": r.get("action"),
+            "type": r.get("type") or "SCN"}
+    if r.get("motion"):
+        item["motion"] = r["motion"]
+    for k in TEXT_OPTIONAL + LIST_OPTIONAL:
+        if r.get(k):
+            item[k] = r[k]
+    if ref_names is not None:
+        item["refs"] = ref_names
+    return item
+
+
+def ref_definitions_block(ref_defs, wanted=None) -> str:
+    """REFERENCE DEFINITIONS: what each reference image shows (its refPrompts), for the
+    references in use. "" when there are none."""
+    defs = {k: str(v).strip() for k, v in (ref_defs or {}).items()
+            if isinstance(v, str) and v.strip() and (wanted is None or k in wanted)}
+    if not defs:
+        return ""
+    return ("\n\nREFERENCE DEFINITIONS (what each attached reference image shows):\n"
+            + "\n".join(f"- {k}: {defs[k]}" for k in sorted(defs)))
+
+
+def prompt_review_prompt(rows, ranges, cues, names, by_n, row_refs=None,
+                         channel_context: str = "", style: str = "", bible: str = "",
+                         ref_defs=None) -> str:
+    """The independent review of finished prompts: the approved rows next to what was
+    written, so the reviewer can see who does what to whom. The writer's own checks are
+    not shown to it. The reviewer gets the same context as the writer (every approved note,
+    the style, the bible, the reference definitions) and the previous row's prompt when the
+    two rows share a place, so a side or a count that changed is visible."""
+    lines = []
+    used: set = set()
+    for n, r in enumerate(rows, 1):
+        narr = " ".join(c["text"] for c in cues
+                        if ranges[n - 1][0] <= int(c["index"]) <= ranges[n - 1][1])
+        item = row_context(r, n, narr, row_refs[n - 1] if row_refs else None)
+        item = {"n": n, "asset": names[n - 1], **{k: v for k, v in item.items() if k != "n"}}
+        if row_refs:
+            used.update(row_refs[n - 1])
+        if n > 1 and (r.get("where") or "").strip().lower() == (rows[n - 2].get("where") or "").strip().lower():
+            item["previous_prompt"] = (by_n.get(n - 1) or {}).get("prompt", "")
+        item["prompt"] = (by_n.get(n) or {}).get("prompt", "")
+        lines.append(json.dumps(item, ensure_ascii=False))
+    ctx = ("\n\nCHANNEL RULES:\n" + channel_context.strip()) if channel_context.strip() else ""
+    if (style or "").strip():
+        ctx += "\n\nCHANNEL VISUAL STYLE:\n" + style.strip()
+    if (bible or "").strip():
+        ctx += "\n\nCHARACTER / REFERENCE BIBLE:\n" + bible.strip()
+    ctx += ref_definitions_block(ref_defs, used if row_refs else None)
+    return PROMPT_REVIEW_CRITERIA + ctx + "\n\nROWS:\n" + "\n".join(lines) + "\n"
+
+
+def review_faults(verdict: dict, names) -> list[str]:
+    """The reviewer's faults as strings that start with the asset name, so the existing
+    per-row correction finds the rows to rewrite."""
+    out = []
+    for f in verdict.get("faults") or []:
+        if isinstance(f, dict):
+            try:
+                n = int(f.get("n"))
+            except (TypeError, ValueError):
+                n = 0
+            who = names[n - 1] if 1 <= n <= len(names) else "review"
+            text = str(f.get("problem") or "").strip()
+            fix = str(f.get("fix") or "").strip()
+            out.append(f"{who}: {text}" + (f" Fix: {fix}" if fix else ""))
+        elif str(f).strip():
+            out.append(f"review: {str(f).strip()}")
+    return out
+
+
 def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
                    channel_context: str = "", refs_note: str = "",
-                   ref_budget: int = 0, row_refs=None) -> str:
+                   ref_budget: int = 0, row_refs=None, ref_defs=None) -> str:
     """Prompts for an APPROVED storyboard. The casting, place, status and action of
     every row are decisions already taken."""
     from . import studio as _studio
@@ -486,13 +1348,8 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
     lines = []
     for n, (r, (a, z)) in enumerate(zip(rows, ranges), 1):
         narr = " ".join(by.get(c, "") for c in range(a, z + 1)).strip()
-        lines.append(json.dumps({
-            "n": n, "narration": narr, "who": r["who"], "where": r["where"],
-            "objects": r.get("objects") or [],
-            "status": r["status"], "action": r["action"], "motion": r["motion"],
-            "type": r.get("type") or "SCN",
-            **{k: r[k] for k in TEXT_OPTIONAL if r.get(k)},
-            **({"refs": row_refs[n - 1]} if row_refs else {})},
+        lines.append(json.dumps(
+            row_context(r, n, narr, row_refs[n - 1] if row_refs else None),
             ensure_ascii=False))
     blocks = [
         "A person has APPROVED the storyboard below. Write the finished image PROMPT for "
@@ -517,6 +1374,26 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
         "keeps what it says the same as the row before (each person on the same side, the same "
         "posture and objects in the same place). Both are part of the approved row: do not "
         "add, drop or contradict them.\n"
+        "- When the row has `positions` (who or what stands or sits on which side), writes "
+        "each person's and prop's side in words next to its name, exactly as given; when it has `counts` "
+        "(how many of a thing), writes that number in front of the thing. Never a different "
+        "side or number, and the same wording as the row before when it is the same place.\n"
+        "- When the row has `layout`, writes ONE short sentence in the prompt that states that "
+        "room: the number of tables, desks or counters and where they stand, where the chairs "
+        "are, which side is staff and which customers. Describe the arrangement you want; do "
+        "not list what to avoid. A table or desk shown in the place's reference image is the "
+        "same, only table: a closer shot shows more of it and never adds a second one. A "
+        "straight counter stays straight. People sit at the table's height with their feet "
+        "supported and knees clear; props rest on that same surface within reach. Keep the "
+        "same furniture count and positions as the row before in the same place.\n"
+        "- When the row has `screens`, those people appear ONLY inside the phone, laptop or "
+        "photo that the row shows, never standing in the room; name each next to its "
+        "reference like any other person.\n"
+        "- An object with an owner in its name (\"Marisol's phone\") is that owner's: never "
+        "give it to someone else, and do not use another owner's reference for it.\n"
+        "- A reference's definition (REFERENCE DEFINITIONS below, when given) is what it shows: "
+        "write what the story needs at that moment (age, state, condition) consistent with it, "
+        "and never describe the person or object differently from their reference.\n"
         "- Frames the shot by the row's `type`: CU opens with \"Close-up of\" and is framed close "
         "on the face, hands or key object (the place still shows behind it); SCN is a medium or "
         "wide shot and does not open with a close-up; INF, CMP, PROC, HYB and OVR keep their own "
@@ -541,6 +1418,10 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
         blocks.append(refs_note + (
             f"\nA reference description (refPrompts) must be at most {ref_budget} characters."
             if ref_budget else ""))
+    defs_block = ref_definitions_block(
+        ref_defs, {x for rr in (row_refs or []) for x in rr} if row_refs else None).strip()
+    if defs_block:
+        blocks.append(defs_block)
     blocks.append(
         "OUTPUT: ONE JSON object in ONE ```json block, as text in this chat, nothing after it:\n"
         '{"prompts": [{"n": 1, "prompt": "...", "refs": ["CH_NAME"], "continues": 0}]} '
@@ -603,7 +1484,7 @@ def consistency_faults(rows, names, prompts_by_n: dict[int, dict],
             continue
         low = p.lower()
         miss = []
-        for w in r.get("who", []):
+        for w in people(r):
             if w.lower() in low:
                 continue
             groups = required_words(w, (characters or {}).get(w))
@@ -663,7 +1544,7 @@ def name_refs(prompt: str, row: dict, refs, characters: dict | None = None,
         if m:
             out = out[:m.end()] + f" ({ref})" + out[m.end():]
 
-    for w in row.get("who") or []:
+    for w in people(row):
         crefs = [x for x in ((characters or {}).get(w) or []) if x in todo]
         if not crefs:
             continue
@@ -789,7 +1670,7 @@ def sync_characters(rows, current=None, known=(), library=None) -> dict:
     cur = {k: list(v) for k, v in (current or {}).items() if isinstance(v, (list, tuple))}
     out: dict = {}
     for r in rows:
-        for w in r.get("who") or []:
+        for w in people(r):
             if w not in out:
                 if w in cur:
                     out[w] = cur[w]
@@ -898,7 +1779,7 @@ def expected_refs(row: dict, characters: dict, locations: dict, objects: dict | 
     """The reference names the row's image must carry: its people, its place, then its
     recurring objects."""
     out: list[str] = []
-    for w in row.get("who") or []:
+    for w in people(row):
         for ref in (characters or {}).get(w) or []:
             if ref and ref not in out:
                 out.append(ref)
@@ -1115,7 +1996,13 @@ def apply_edits(rows: list[dict], form: dict) -> list[dict]:
             if key not in form:
                 continue
             v = form[key]
-            if f in ("who", "objects"):
+            if f in LIST_OPTIONAL:
+                names_ = _names(v)
+                if names_:
+                    d[f] = names_
+                else:
+                    d.pop(f, None)
+            elif f in ("who", "objects"):
                 d[f] = _names(v)
             elif f == "status":
                 d["status"] = clean_status(v)

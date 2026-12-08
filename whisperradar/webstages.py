@@ -20,6 +20,7 @@ one drives the browser (`webchat.py`), tests use a fake.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import re
 import shutil
@@ -1074,7 +1075,7 @@ def _false_hold_fault(fault: str, data: dict, cues: list[dict],
     if motion == "ST" and profile.st_max_hold is not None:
         limit = briefs.hold_limit(profile.st_max_hold, profile.st_hold_tol)
     elif profile.max_hold is not None:
-        limit = briefs.hold_limit(profile.max_hold, profile.max_hold_tol)
+        limit = briefs.row_hold_limit(profile.max_hold, rng[1] - rng[0] + 1, profile)
     else:
         return False
     return span <= limit + 1e-9
@@ -1472,7 +1473,8 @@ def run_beats(cfg, pid: int, transport, writer: str = "zai",
         f"renderer text {'enabled' if renderer_text else 'disabled'}.")
     log(f"Full beats diagnostics: {run_dir}")
     judge_open = False
-    max_words = beatsmod.words_per_beat(cap, tol, narration, plan["total_s"])
+    max_words = beatsmod.words_per_beat(cap, briefs.split_hold_tol(profile, tol), narration,
+                                        plan["total_s"])
     min_hold = getattr(profile, "min_hold", None) or 0
     min_words = (beatsmod.min_words_per_beat(min_hold, narration, plan["total_s"])
                  if min_hold else 0)
@@ -1730,7 +1732,8 @@ def _storyboard_parts(cfg, pid: int):
     ctx, plan, profile, cap, tol, allowed = _storyboard_inputs(cfg, pid)
     cues, pdir = plan["cues"], ctx["pdir"]
     narration = "\n".join(c["text"] for c in cues)
-    max_words = beatsmod.words_per_beat(cap, tol, narration, plan["total_s"])
+    max_words = beatsmod.words_per_beat(cap, briefs.split_hold_tol(profile, tol), narration,
+                                        plan["total_s"])
     min_hold = getattr(profile, "min_hold", None) or 0
     min_words = (beatsmod.min_words_per_beat(min_hold, narration, plan["total_s"])
                  if min_hold else 0)
@@ -1829,13 +1832,43 @@ def register_refs(plan_meta: dict, supplied: dict, used) -> None:
         plan_meta.get("refPrompts", {}).pop(name, None)
 
 
+PROMPT_CANDIDATE_FILE = "storyboard_prompts_candidate.json"
+
+
+def _save_prompt_candidate(path: Path, fingerprint: str, by_n: dict, plan_meta: dict) -> None:
+    """The writer's prompts, kept so a retry after an unusable review does not ask the
+    writer for all of them again."""
+    path.write_text(json.dumps({"fingerprint": fingerprint,
+                                "by_n": {str(n): v for n, v in by_n.items()},
+                                "plan_meta": plan_meta}, ensure_ascii=False, indent=1),
+                    encoding="utf-8")
+
+
+def _load_prompt_candidate(path: Path, fingerprint: str) -> dict | None:
+    """The saved candidate when it was written for exactly these approved rows, style and
+    references; anything else (a changed storyboard, a damaged file) is ignored."""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        if d.get("fingerprint") != fingerprint:
+            return None
+        by_n = {int(n): v for n, v in (d.get("by_n") or {}).items() if isinstance(v, dict)}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return {"by_n": by_n, "plan_meta": d.get("plan_meta") or {}} if by_n else None
+
+
 def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
                            log: Callable[[str], None] = print,
                            should_stop: Callable[[], bool] = lambda: False,
-                           same_chats: bool = False) -> dict:
+                           same_chats: bool = False, prompt_judge: str | None = None) -> dict:
     """Pass 2: prompts for an APPROVED storyboard only. The casting, place, status
     and action of every row are fixed; faults go back to the writer as per-row
-    prompt corrections. shotlist.json is written only when the checks pass."""
+    prompt corrections. shotlist.json is written only when the checks pass.
+
+    `prompt_judge` (a chat site, or None for no review): after the code checks pass, a second
+    chat reviews who does what, who owns what and continuity against the narration. An
+    unusable verdict holds the candidate (saved for a retry, reused without asking the writer
+    again) and leaves the active shotlist untouched."""
     from . import planning_audit
     ctx, plan, profile, cap, tol, allowed = _storyboard_inputs(cfg, pid)
     cues, pdir = plan["cues"], ctx["pdir"]
@@ -1947,20 +1980,41 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
             rows, ranges, cues, style, ctx["bible"],
             channel_context=ep.prompt_writer_context(
                 cfg, ctx, plan, "The storyboard rows below are approved; write their prompts."),
-            refs_note=refs_note, ref_budget=ref_budget, row_refs=row_refs)
+            refs_note=refs_note, ref_budget=ref_budget, row_refs=row_refs,
+            ref_defs=plan_meta.get("refPrompts"))
         dump("storyboard_prompts_prompt", text)
         return text
 
-    kept = adopt_chats(cfg, pid, transport, {writer}, log) if same_chats else set()
-    reply, _ = _send_in(transport, writer, build, log, writer in kept, ready=_has_json)
     parse_p = lambda body: (lambda r: r if r[0] else None)(sbmod.parse_prompts(body))
-    got, meta = _collect_list(transport, writer, reply, log, dump, "storyboard_prompts",
-                              "prompts", parse_p, sbmod.prompt_ident, PROMPTS_CONTINUE)
-    by_n.update(got)
-    for k, v in (meta or {}).items():
-        if v:
-            plan_meta.setdefault(k, {}).update(v)
-    log(f"{writer}: {len(by_n)} prompt(s) of {len(rows)} received")
+    cand_path = pdir / PROMPT_CANDIDATE_FILE
+    # a saved candidate is reused only while everything it was written from is the same: the
+    # rows (with every note), the narration under each row, the style, the bible, the
+    # references of each row and what each reference shows, and the review setting
+    row_narr = [" ".join(c["text"] for c in cues
+                         if ranges[i][0] <= int(c["index"]) <= ranges[i][1])
+                for i in range(len(rows))]
+    fingerprint = sbmod.prompt_fingerprint(
+        rows, row_narr, style, row_refs, plan_meta.get("refPrompts"), ctx["bible"],
+        prompt_judge or "")
+    saved = _load_prompt_candidate(cand_path, fingerprint) if prompt_judge else None
+    if saved:
+        by_n.update(saved["by_n"])
+        for k, v in (saved.get("plan_meta") or {}).items():
+            if isinstance(v, dict) and v:
+                plan_meta.setdefault(k, {}).update(v)
+        log(f"reusing the saved candidate ({len(by_n)} prompt(s)): the writer is not asked "
+            "again; only the review runs")
+    else:
+        kept = adopt_chats(cfg, pid, transport, {writer}, log) if same_chats else set()
+        reply, _ = _send_in(transport, writer, build, log, writer in kept, ready=_has_json)
+        got, meta = _collect_list(transport, writer, reply, log, dump, "storyboard_prompts",
+                                  "prompts", parse_p, sbmod.prompt_ident, PROMPTS_CONTINUE)
+        by_n.update(got)
+        for k, v in (meta or {}).items():
+            if v:
+                plan_meta.setdefault(k, {}).update(v)
+        log(f"{writer}: {len(by_n)} prompt(s) of {len(rows)} received")
+    judge_open = False
     # Contradiction flags live apart from the prompts: a repair round replaces a row's
     # entry in by_n, and a reply that leaves `flag` out must not clear what was reported.
     flags_by_n: dict = {}
@@ -1986,6 +2040,11 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
         faults = sbmod.consistency_faults(
             rows, names, by_n, characters,
             [final_refs(by_n, n) for n in range(1, len(rows) + 1)] if plan["allow_refs"] else None)
+        # what the approved rows declare (sides, counts, props, people on screens) against what
+        # the prompts say and against the rows around them
+        faults += sbmod.context_faults(
+            rows, names, by_n, characters, objects if plan["allow_refs"] else None,
+            [final_refs(by_n, n) for n in range(1, len(rows) + 1)] if plan["allow_refs"] else None)
         beats = merged_beats(by_n)
         data, _ = beatsmod.build_shotlist(beats, ranges, style, plan_meta, cues)
         if plan["allow_refs"]:
@@ -2005,6 +2064,49 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
                 faults.extend(str(x) for x in (loc or []))
             except (ep.PromptError, RuntimeError, ValueError) as e:
                 faults.append(f"Code checks could not run: {e}")
+        if not faults and prompt_judge:
+            if should_stop():
+                raise StageFailed("Stopped by you.")
+            log(f"round {rnd}: code checks passed; asking {prompt_judge} to review who does "
+                "what, ownership and continuity")
+
+            def build_review(files):
+                text_ = sbmod.prompt_review_prompt(
+                    rows, ranges, cues, names, by_n, row_refs if plan["allow_refs"] else None,
+                    channel_context=ep.prompt_writer_context(
+                        cfg, ctx, plan, "Review the finished prompts for these approved rows."),
+                    style=style, bible=ctx["bible"], ref_defs=plan_meta.get("refPrompts"))
+                dump(f"storyboard_prompts_judge_prompt_round{rnd}", text_)
+                return text_
+            try:
+                raw, _ = _send_in(transport, prompt_judge, build_review, log, judge_open,
+                                  ready=_is_shotlist_verdict)
+                dump(f"storyboard_prompts_judge_round{rnd}", raw)
+                verdict = studio._parse_json_object(raw, want=("pass", "faults"))
+                if not verdict:
+                    raw = _nudge_judge(transport, prompt_judge, log, _is_shotlist_verdict)
+                    dump(f"storyboard_prompts_judge_round{rnd}_retry", raw)
+                    verdict = studio._parse_json_object(raw, want=("pass", "faults"))
+            except Exception:
+                # the judge chat is unavailable (closed, signed out, stopped): keep the
+                # candidate so a retry only repeats the review, then report as usual
+                _save_prompt_candidate(cand_path, fingerprint, by_n, plan_meta)
+                log(f"{prompt_judge} could not be reached - candidate kept for a retry")
+                raise
+            jf = sbmod.review_faults(verdict, names) if verdict else []
+            # usable = a boolean "pass" and a "faults" list that agree with each other
+            usable = (bool(verdict) and isinstance(verdict.get("faults"), list)
+                      and isinstance(verdict.get("pass"), bool)
+                      and (verdict["pass"] is bool(not jf)))
+            if not usable:
+                _save_prompt_candidate(cand_path, fingerprint, by_n, plan_meta)
+                log(f"{prompt_judge} gave no usable verdict - candidate kept for a retry")
+                raise StageFailed(
+                    f"The review by {prompt_judge} returned no usable verdict. shotlist.json "
+                    f"was not changed; the candidate is saved ({PROMPT_CANDIDATE_FILE}) and a "
+                    "retry reuses it without asking the writer again.")
+            judge_open = True
+            faults.extend(jf)
         if not faults:
             # The writer saw the narration and an approved row disagree. That is the
             # person's call: keep the candidate, show it on the storyboard page and do not
@@ -2051,6 +2153,7 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
                        compiled_refs=compiled_refs)
             sbmod.set_prompt_faults(pdir, [])
             (pdir / "shotlist_flagged_candidate.json").unlink(missing_ok=True)
+            cand_path.unlink(missing_ok=True)
             log(f"round {rnd}: no faults - shotlist saved ({len(data['shots'])} shots)"
                 + (f"; coverage gap: {gap}" if gap else "; next stage unlocked"))
             return data
@@ -2076,17 +2179,23 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
                       status=rows[n - 1]["status"], action=rows[n - 1]["action"],
                       objects=rows[n - 1].get("objects") or [],
                       type=rows[n - 1].get("type") or "SCN",
-                      **{k: rows[n - 1][k] for k in sbmod.TEXT_OPTIONAL if rows[n - 1].get(k)},
+                      **{k: rows[n - 1][k] for k in sbmod.TEXT_OPTIONAL + sbmod.LIST_OPTIONAL
+                         if rows[n - 1].get(k)},
                       **({"refs": row_refs[n - 1]} if plan["allow_refs"] else {}),
                       prompt=(by_n.get(n) or {}).get("prompt", "")) for n in bad[:60]]
         msg = ("Fix ONLY these rows' prompts. Every field of the rows below except `prompt` is "
                "the APPROVED scene specification and is fixed: keep who, where, objects, status, "
-               "action, type, framing, continuity and refs exactly as given, show every listed "
+               "action, type, framing, continuity, positions, counts, layout, screens and refs exactly as "
+               "given, show every listed "
                "object, write each ref's name after its subject, and change only the prompt "
                "wording. Reply with ONE ```json block: {\"prompts\": [{\"n\": N, \"prompt\": "
                "\"...\", \"refs\": [...]}]} containing ONLY the rows below.\n\nFAULTS:\n"
                + "\n".join(lines) + "\n\nROWS:\n"
                + "\n".join(json.dumps(a, ensure_ascii=False) for a in asked) + "\n")
+        if plan["allow_refs"]:      # the same reference definitions the first write was given
+            msg += sbmod.ref_definitions_block(
+                plan_meta.get("refPrompts"),
+                {r_ for n in bad[:60] for r_ in row_refs[n - 1]}) + "\n"
         dump(f"storyboard_prompts_fix_prompt_round{rnd}", msg)
         reply = transport.ask(writer, msg, (), new_chat=False, ready=_has_json)
         try:
@@ -2124,11 +2233,13 @@ def storyboard_prompts_job(cfg, pid: int, writer: str, judge: str, log,
                            options: dict | None = None) -> None:
     options = dict(options or {})
     same_chats = bool(options.pop("beats_same_chats", False))
+    review = bool(options.pop("prompt_judge", False))
     with web_transport(cfg, log, options) as t:
         log(f"settings: {t.options}")
         t.set_stop(should_stop)
         try:
-            run_storyboard_prompts(cfg, pid, t, writer, log, should_stop, same_chats=same_chats)
+            run_storyboard_prompts(cfg, pid, t, writer, log, should_stop, same_chats=same_chats,
+                                   prompt_judge=judge if review else None)
         finally:
             save_chats(cfg, pid, t)
 

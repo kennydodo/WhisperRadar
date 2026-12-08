@@ -2124,6 +2124,32 @@ def upscale_images_locally(cfg, pid_dir: Path, tier=None,
     return result
 
 
+DUPLICATE_REPORT = "image_duplicates_review.json"
+
+
+def duplicate_review(pdir: Path, log=None) -> list[str]:
+    """Report exact duplicate images assigned to different assets (see
+    storyboard.duplicate_image_faults). Only writes its own review file; it never deletes or
+    regenerates an image."""
+    from . import storyboard as sbmod
+    try:
+        faults = sbmod.duplicate_image_faults(sbmod.load(pdir), Path(pdir) / "images")
+    except Exception:  # noqa: BLE001 - a review aid must never break an adoption
+        return []
+    report = Path(pdir) / DUPLICATE_REPORT
+    try:
+        if faults:
+            report.write_text(json.dumps({"review": faults}, ensure_ascii=False, indent=1),
+                              encoding="utf-8")
+        else:
+            report.unlink(missing_ok=True)
+    except OSError:
+        pass
+    for f in faults:
+        _safe_log(log, "DUPLICATE IMAGE (review): " + f)
+    return faults
+
+
 def _adopt_flowbatch_outputs(pdir: Path, names: list[str],
                                  tier: str) -> list[str]:
     """Copy FlowBatch's results into images\\ under the shotlist's own
@@ -2629,7 +2655,11 @@ def run_flowbatch_recover(cfg, pid_dir: Path, pid: int,
     adopted = _adopt_flowbatch_outputs(pid_dir, names, tier or "off")
     still_missing = [n for n in names
                      if not (pid_dir / "images" / n).exists()]
-    return {"recovered": adopted, "still_missing": still_missing}
+    result = {"recovered": adopted, "still_missing": still_missing}
+    dup = duplicate_review(pid_dir, log)
+    if dup:                       # only present when there is something to review
+        result["duplicates"] = dup
+    return result
 
 
 def continuation_ready(pid_dir: Path, skip_motion=None) -> list[str]:
@@ -2800,6 +2830,7 @@ def _run_imagegen_flowbatch_once(cfg, pid_dir: Path, pid: int,
             + f" - state is kept in its state\\wr-{pid}.json so a re-run "
               f"resumes")
     adopted = _adopt_flowbatch_outputs(pid_dir, names, tier or "off")
+    duplicate_review(pid_dir, log)
     if not adopted:
         raise RuntimeError("FlowBatch produced no images - check the log "
                            "and its debug\\ folder")
@@ -6431,7 +6462,7 @@ def shotlist_pacing(data: dict, cues: list[dict],
     # an "every cue" channel gives each cue its own shot: a long cue cannot be split
     long = [] if prof.per_cue else sorted(
         (h for h in holds
-         if h[0] > briefs.hold_limit(cap, prof.max_hold_tol) + 1e-9), reverse=True)
+         if h[0] > briefs.row_hold_limit(cap, h[4] - h[3] + 1, prof) + 1e-9), reverse=True)
     if long:
         SHOWN_CAP = 80
         lines = []
@@ -6463,7 +6494,7 @@ def shotlist_pacing(data: dict, cues: list[dict],
                 f"but most cues are shorter), so splitting every long hold drives "
                 f"the real count WELL ABOVE {floor} - do not "
                 f"stop near that number. ")
-        top = briefs.hold_limit(cap, prof.max_hold_tol)
+        top = briefs.hold_limit(cap, briefs.split_hold_tol(prof))
         listed_desc = ("every shot over the maximum" if not omitted
                        else f"the {len(lines)} worst of {len(long)} (the rest "
                             "follow the identical rule)")

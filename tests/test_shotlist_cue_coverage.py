@@ -80,11 +80,15 @@ class CoverageTests(unittest.TestCase):
                 autorun.stage_action(self.cfg, self.pid, stage)["action"],
                 "pause", stage)
 
+    def _ver(self):
+        from whisperradar.webapp import _file_version
+        return _file_version(Path(self.cfg.studio_dir) / str(self.pid) / "shotlist.json")
+
     def test_manual_save_is_not_accepted_with_a_gap(self):
         self._save(30)
         client = create_app(self.cfg).test_client()
         resp = client.post(f"/studio/{self.pid}/shotlist/save",
-                           data={"shotlist": json.dumps(_shotlist(22))})
+                           data={"shotlist": json.dumps(_shotlist(22)), "base_version": self._ver()})
         self.assertIn("NOT", resp.headers["Location"])
         conn = db.connect(self.cfg.db_path)
         try:
@@ -95,7 +99,7 @@ class CoverageTests(unittest.TestCase):
             conn.close()
         self.assertNotIn("shots", steps)
         ok = client.post(f"/studio/{self.pid}/shotlist/save",
-                         data={"shotlist": json.dumps(_shotlist(30))})
+                         data={"shotlist": json.dumps(_shotlist(30)), "base_version": self._ver()})
         self.assertNotIn("NOT", ok.headers["Location"])
 
     def test_render_route_refuses_a_gap(self):

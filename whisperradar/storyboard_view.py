@@ -246,7 +246,7 @@ h.addEventListener('dblclick',function(){cols[i].style.width=DEF[i]+'px';save()}
 
 def render_edit_html(sb: dict, title: str, pid: int, cues: dict[int, str],
                      statuses, types, stale=(), msg: str = "", error: str = "",
-                     provided=(), cap: int = 20, library=None) -> str:
+                     provided=(), cap: int = 20, library=None, version: str = "") -> str:
     """The storyboard as one editable form. Saving checks it again and clears
     the approval; Approve is a separate button."""
     rows = sb.get("rows") or []
@@ -328,8 +328,17 @@ def render_edit_html(sb: dict, title: str, pid: int, cues: dict[int, str],
         out.append("<div class='note' style='background:#fef0c7'>"
                    f"{len(stale)} shot(s) changed after their prompt was written: "
                    f"{_e(', '.join(sorted(stale)[:12]))}{'...' if len(stale) > 12 else ''}. "
-                   "Run 'Write prompts from the approved storyboard' again.</div>")
+                   "Run 'Write prompts from the approved storyboard' again, or, when you "
+                   "already corrected those prompts by hand, check them against the approved "
+                   "rows: "
+                   f"<form method='post' action='/studio/{pid}/storyboard/refresh' "
+                   "style='display:inline'>"
+                   f"<input type='hidden' name='base_version' value='{_e(version)}'>"
+                   "<button type='submit'>Check and refresh these shots</button></form> "
+                   "Only the shots whose saved prompt and references pass every check are "
+                   "refreshed; the others stay listed with the reason.</div>")
     out.append(f"<form method='post' action='/studio/{pid}/storyboard/save'>"
+               f"<input type='hidden' name='base_version' value='{_e(version)}'>"
                "<div class='btns'><button class='s' type='submit'>Save and check</button>"
                f"<button class='p' type='submit' formaction='/studio/{pid}/storyboard/approve'>"
                "Approve storyboard</button></div>"
@@ -366,6 +375,10 @@ def render_edit_html(sb: dict, title: str, pid: int, cues: dict[int, str],
             f"<td><textarea name='action_{n}'>{_e(r.get('action'))}</textarea>"
             f"<input class='c' name='framing_{n}' placeholder='framing (optional)' value='{_e(r.get('framing'))}'>"
             f"<input class='c' name='continuity_{n}' placeholder='continuity from the row before (optional)' value='{_e(r.get('continuity'))}'>"
+            f"<input class='c' name='positions_{n}' placeholder='positions of people and props, e.g. Vernon left, Joe right, bin right (optional)' value='{_e(r.get('positions'))}'>"
+            f"<input class='c' name='counts_{n}' placeholder='counts, e.g. 2 bins (optional)' value='{_e(r.get('counts'))}'>"
+            f"<input class='c' name='layout_{n}' placeholder='furniture layout of the place, same in every row of it, e.g. one table against the back wall, two chairs near side; straight counter, staff behind (optional)' value='{_e(r.get('layout'))}'>"
+            f"<input class='c' name='screens_{n}' placeholder='people only shown on a screen or photo (optional)' value='{_e(', '.join(r.get('screens') or []))}'>"
             f"<input class='c' name='doubt_{n}' placeholder='meaning doubt (clear when resolved)' value='{_e(r.get('doubt'))}'>"
             f"{flags}</td>"
             f"<td style='white-space:nowrap'><input class='c' style='width:34px;padding:4px 2px;text-align:center' name='scene_{n}' value='{_e(r.get('scene'))}'> "

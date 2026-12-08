@@ -15,14 +15,14 @@ Hold one image (do NOT make a new one) when:
 - **items of a list or parts of a body are named in turn**: one overview image held across them.
 - **a single sentence belongs to a larger visual idea**: no infographic of its own.
 
-Start a new image when the current composition can no longer communicate the developing beat clearly; a new detail alone does not require a cut. That usually happens when:
-- **a number, statistic or price arrives** that the current picture cannot show clearly;
-- **a second character, object or location enters** and the viewer must now see it;
+Start a new image when:
+- **a number, statistic or price arrives**;
+- **a second character, object or location enters**;
 - **the narration pivots**: problem → evidence, question → answer, claim → example, description → instruction;
 - **the action changes**, from describing a state to doing something, or back;
 - **a list ends** and its payoff or application begins.
 
-A new concrete detail the current composition can still show clearly does not need its own image. Where the PACING MATH block says this is a slow-paced channel that groups ideas into longer shots, follow it.
+Each new concrete detail deserves its own visual, unless the PACING MATH block says this is a slow-paced channel that groups ideas into longer shots.
 
 Reuse an existing image (same file, no new generation) only when the narrator restates the same visual concept. Never reuse when the concept changed, and never make an image because time passed or for variety.
 

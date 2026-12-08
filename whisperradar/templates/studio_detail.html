@@ -1104,6 +1104,7 @@
               onsubmit="return wrConfirmSubmit(this, 'Write the image prompts from the approved storyboard? This replaces shotlist.json when the checks pass (the old one is kept as shotlist_before_storyboard.json).')">
           <label>Writer <select name="writer"><option value="deepseek_writer">DeepSeek</option><option value="zai">z.ai</option><option value="chatgpt">ChatGPT</option></select></label>
           <label title="Continue in the same chat as the storyboard"><input type="checkbox" name="same_chats" checked> Same chats</label>
+          <label style="flex-basis:100%" title="A second chat reviews the finished prompts after the code checks pass: who does what, who owns and holds each object, continuity between connected rows. Its faults go back to the writer. If its verdict cannot be read, shotlist.json is left unchanged and the candidate is kept, so a retry only repeats the review. Untick to accept prompts that only pass the code checks."><input type="checkbox" name="prompt_judge" checked> Review the prompts with a judge (roles, owners, continuity)</label>
           <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Write prompts from the approved storyboard</button>
         </form>
         {% endif %}
@@ -1228,12 +1229,14 @@
       </details>
       {% endif %}
       <form method="post" action="/studio/{{ prod['id'] }}/shotlist/save">
+        <input type="hidden" name="base_version" value="{{ shotlist_version }}">
         <textarea name="shotlist" style="min-height:200px" placeholder="shotlist.json - plan it with the LLM or write it by hand">{{ shotlist_text }}</textarea>
         <div class="muted" data-counter-for="shotlist" style="font-size:12px;margin-top:4px"></div>
         <script>(function(){var t=document.currentScript.parentNode.querySelector('textarea[name="shotlist"]'),o=document.querySelector('[data-counter-for="shotlist"]');if(!t||!o)return;function u(){var v=t.value||'',w=(v.trim().match(/\S+/g)||[]).length;o.textContent=w.toLocaleString()+' words · '+v.length.toLocaleString()+' characters';}t.addEventListener('input',u);u();})();</script>
         <div id="shotcount" class="muted" style="font-size:12px; margin-top:3px"></div>
         <div class="actions">
           <button type="submit" {{ 'disabled' if job.running else '' }}>Save shotlist</button>
+          <label class="muted" style="font-size:12px" title="The shotlist is checked against the approved storyboard (sides, counts, props, people on screens, references). A failing check stops the save unless this is ticked."><input type="checkbox" name="accept_faults" value="1"> Save even if the checks fail</label>
           {% if batch_sheet %}
           <a class="btn secondary" style="font-size:12px" href="/studio/file/{{ prod['id'] }}/batch_sheet.txt" target="_blank">View batch sheet</a>
           {% endif %}

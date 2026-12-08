@@ -309,6 +309,15 @@ def _save_state(pdir, st: dict) -> None:
         k: (sorted(set(v)) if isinstance(v, list) else v) for k, v in st.items()}})
 
 
+def _try_save(pdir, st: dict) -> None:
+    """Save the computed list, but a failed write (a locked or read-only file) must not
+    lose the answer: the list stays valid in memory for this call."""
+    try:
+        _save_state(pdir, st)
+    except OSError:
+        pass
+
+
 def _suggest(pdir, cat: dict, text: str) -> list[str]:
     bases = _base_names(cat)
     return sorted({s for s, e in cat.items() if matches(s, e, text, bases)} | used_stems(pdir))
@@ -328,7 +337,7 @@ def active_stems(pdir) -> set[str] | None:
             return None
         st = {"text_hash": hashlib.sha1(text.encode("utf-8")).hexdigest(),
               "auto": _suggest(pdir, cat, text), "added": [], "removed": [], "rules": RULES}
-        _save_state(pdir, st)
+        _try_save(pdir, st)
     elif text.strip():
         h = hashlib.sha1(text.encode("utf-8")).hexdigest()
         if st.get("rules") != RULES:
@@ -337,13 +346,32 @@ def active_stems(pdir) -> set[str] | None:
             st["auto"] = _suggest(pdir, cat, text)
             st["text_hash"] = h
             st["rules"] = RULES
-            _save_state(pdir, st)
+            _try_save(pdir, st)
         elif h != st["text_hash"]:
             st["auto"] = sorted(set(st["auto"]) | set(_suggest(pdir, cat, text)))
             st["text_hash"] = h
-            _save_state(pdir, st)
+            _try_save(pdir, st)
     always = {s for s, e in cat.items() if e["always"]}
     return (set(st["auto"]) | always | set(st["added"])) - set(st["removed"])
+
+
+def _fail_closed(pdir, names: list[str]) -> list[str]:
+    """The active list could not be worked out. With a catalog, keep what the saved list
+    already says (never reopen a reference the user excluded); with no catalog or no saved
+    list there is nothing to honour, so every name stays."""
+    if not has_catalog(pdir):
+        return list(names)
+    try:
+        st = _state(pdir)
+    except (OSError, ValueError):
+        st = None
+    if not st:
+        return list(names)
+    removed = set(st["removed"])
+    allowed = (set(st["auto"]) | set(st["added"])) - removed
+    if allowed:
+        return [n for n in names if Path(n).stem in allowed]
+    return [n for n in names if Path(n).stem not in removed]
 
 
 def filter_names(pdir, names: list[str]) -> list[str]:
@@ -351,7 +379,7 @@ def filter_names(pdir, names: list[str]) -> list[str]:
     try:
         active = active_stems(pdir)
     except (OSError, ValueError):
-        return list(names)
+        return _fail_closed(pdir, names)
     if active is None:
         return list(names)
     return [n for n in names if Path(n).stem in active]

@@ -55,7 +55,7 @@ def words_per_beat(cap_s: float, tol: float, script: str, total_s: float) -> int
     """A rough ceiling of words for one beat so its hold stays under the limit."""
     n = len(tokens(script))
     wps = (n / total_s) if total_s > 0 and n else 2.6
-    return max(12, int(briefs.hold_limit(cap_s, tol) * wps * 0.8))
+    return max(12, int(briefs.hold_limit(cap_s, tol) * wps * 0.8))   # tol: the split tolerance
 
 
 _HINTS = {"ST": "ST holds still", "ZI": "ZI pushes in on a subject",
@@ -396,18 +396,21 @@ def hold(cues: list[dict], a: int, b: int) -> float:
     return _secs(by[b]["end"]) - _secs(by[a]["start"])
 
 
-def hold_faults(beats, ranges, cues, cap_s: float, tol: float) -> list[str]:
-    top = briefs.hold_limit(cap_s, tol)
+def hold_faults(beats, ranges, cues, cap_s: float, tol: float, profile=None) -> list[str]:
+    """A beat of two or more cues can be split at a cue boundary, so it only gets the
+    narrow split tolerance; a single cue cannot be split and keeps the wider `tol`."""
     out = []
     for n, (a, b) in enumerate(ranges, 1):
         if not a:
             continue
+        top = briefs.row_hold_limit(cap_s, b - a + 1, profile, tol)
         h = hold(cues, a, b)
         if h > top:
+            what = ("a single subtitle line that cannot be split" if b == a else
+                    "split it into two or more beats at a change of idea")
             out.append(
                 f"beat {n} (cues {a}-{b}) lasts {h:.1f}s, over the {top:.1f}s limit "
-                f"({cap_s:g}s plus the accepted tolerance): split it into two or more beats "
-                f"at a change of idea.")
+                f"({cap_s:g}s plus the accepted tolerance): {what}.")
     return out
 
 
@@ -517,7 +520,7 @@ def check(beats, cues, allowed, cap_s, tol, allow_reveal=False, profile=None) ->
     faults = f1 + f2
     faults += motion_faults(beats, allowed, allow_reveal)
     if not f1 and not f2:
-        faults += hold_faults(beats, ranges, cues, cap_s, tol)
+        faults += hold_faults(beats, ranges, cues, cap_s, tol, profile)
         if profile is not None:
             faults += short_hold_faults(beats, ranges, cues, profile)
         for n, (b, (a, z)) in enumerate(zip(beats, ranges), 1):

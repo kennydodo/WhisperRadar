@@ -2058,7 +2058,9 @@ def recover_images(cfg, pid: int, log=None, cancel=None) -> dict:
                  if recovered else "")
               + f", {len(still_missing)} still missing"
               + f", took {format_duration(time.monotonic() - t0)}"
-              + upscale_note)
+              + upscale_note
+              + (f"; {len(result.get('duplicates') or [])} identical-image pair(s) to review "
+                 f"(image_duplicates_review.json)" if result.get("duplicates") else ""))
     conn = _connect(cfg)
     try:
         db.add_step(conn, pid, "images", "manual", detail=detail,

@@ -46,13 +46,33 @@ DEFAULT_PACING_TOLERANCE = 0.05
 # near-miss does not cost a whole re-plan round. Shares of shots have their own
 # tolerance above (SHARE_TOLERANCE).
 ST_HOLD_TOLERANCE = 0.20       # ST maximum hold
-MAX_HOLD_TOLERANCE = 0.20      # the channel's maximum hold per shot
+MAX_HOLD_TOLERANCE = 0.20      # the channel's maximum hold per shot, for a SINGLE cue only
+# A shot or row made of two or more cues CAN be split at a cue boundary, so it only gets
+# this much leniency (a share of the cap): 12 s -> 12.6 s. A single long cue cannot be
+# split and keeps MAX_HOLD_TOLERANCE. The channel's custom motion box overrides it.
+SPLIT_HOLD_TOLERANCE = 0.05
 STATIC_LONG_TOLERANCE = 0.20   # the "long static hold is never acceptable" floor
 
 
 def hold_limit(seconds: float, tolerance: float) -> float:
     """`seconds` plus the tolerated overshoot, in seconds."""
     return float(seconds) * (1.0 + tolerance)
+
+
+def split_hold_tol(profile=None, tol=None) -> float:
+    """The tolerance for a shot/row of two or more cues (it can be split at a cue
+    boundary): the channel's own value, else the small default, never above the
+    single-cue tolerance (a channel that set that to 0 is strict everywhere)."""
+    single = tol if tol is not None else getattr(profile, "max_hold_tol", MAX_HOLD_TOLERANCE)
+    own = getattr(profile, "max_hold_split_tol", None)
+    return min(single, SPLIT_HOLD_TOLERANCE if own is None else own)
+
+
+def row_hold_limit(cap: float, n_cues: int, profile=None, tol=None) -> float:
+    """The longest hold accepted for a shot or row of `n_cues` cues: a single cue cannot
+    be split, so it keeps the wider tolerance; two or more cues get the narrow one."""
+    single = tol if tol is not None else getattr(profile, "max_hold_tol", MAX_HOLD_TOLERANCE)
+    return hold_limit(cap, single if n_cues <= 1 else split_hold_tol(profile, single))
 
 
 
@@ -156,6 +176,7 @@ class MotionProfile:
     # how far over each hold limit the checks still pass (a share of the
     # limit); the channel's custom motion box sets them, 0 = strict
     max_hold_tol: float = MAX_HOLD_TOLERANCE
+    max_hold_split_tol: float | None = None      # None: SPLIT_HOLD_TOLERANCE, never above max_hold_tol
     st_hold_tol: float = ST_HOLD_TOLERANCE
     static_hold_tol: float = STATIC_LONG_TOLERANCE
     # the renderer draws text itself (shotlist "overlays"): no text in the images
@@ -370,9 +391,10 @@ ZOOMS_ONLY = MotionProfile(
     code_max_share=0.65, code_share_overrides={},
     slots={
         "HOLD_RULE": (
-            "A hold that runs long (roughly 15 seconds or more) is "
+            "A hold that runs up to the channel's maximum is "
             "acceptable only when the idea keeps developing - every shot "
-            "carries motion on this channel (Section 7)."),
+            "carries motion on this channel (Section 7). Never hold longer "
+            "than the maximum."),
         "MOTION_SECTION": """\
 ### Motion — zooms only
 
@@ -572,6 +594,7 @@ def normalize_custom(spec) -> dict | None:
         **{key: _frac(spec.get(key)) for key in CODE_GROUPS},
         "rules": str(spec.get("rules") or "").strip(),
         "tol_max": _tol(spec.get("tol_max")),
+        "tol_split": _tol(spec.get("tol_split")),
         "tol_st": _tol(spec.get("tol_st")),
         "tol_static": _tol(spec.get("tol_static")),
         "short_hold_share": _tol(spec.get("short_hold_share")),
@@ -679,7 +702,8 @@ def custom_profile(spec) -> MotionProfile:
     moving = [c for c in allowed if c != "ST"]
     has_st = "ST" in allowed
     tols = {name: spec[key] for name, key in (
-        ("max_hold_tol", "tol_max"), ("st_hold_tol", "tol_st"),
+        ("max_hold_tol", "tol_max"), ("max_hold_split_tol", "tol_split"),
+        ("st_hold_tol", "tol_st"),
         ("static_hold_tol", "tol_static")) if spec.get(key) is not None}
     st_share, cap, overrides, groups = _caps(spec)
     tolerance = spec["share_tolerance"] if spec["share_tolerance"] is not None else DEFAULT_MIX_TOLERANCE
@@ -769,9 +793,10 @@ def custom_profile(spec) -> MotionProfile:
             "long holds are acceptable only where the idea keeps developing "
             "- every shot carries motion on this channel.")
         slots["HOLD_RULE"] = (
-            "A hold that runs long (roughly 15 seconds or more) is "
+            "A hold that runs up to the channel's maximum is "
             "acceptable only when the idea keeps developing - every shot "
-            "carries motion on this channel (Section 7).")
+            "carries motion on this channel (Section 7). Never hold longer "
+            "than the maximum.")
     return MotionProfile(
         key=CUSTOM_KEY, label=CUSTOM_LABEL, description=CUSTOM_DESCRIPTION,
         allowed=None if len(allowed) == len(MOTION_CODES) else allowed,
@@ -1404,10 +1429,24 @@ PROMPT_REFERENCE_RULES = (
     "An image carries at most 10 references; "
     "INF and PROC diagrams carry none.")
 
+# Planning sections (1-4, 6C) are not sent to the prompt writer, so the two rules from 6C that
+# decide whether a picture is RIGHT, not just complete, are stated here in code. Channel
+# neutral: nothing in them depends on a channel's settings.
+PROMPT_ROLE_RULES = (
+    "WHO DOES WHAT: the approved row's action says who acts, who receives and who holds or "
+    "owns each object. Give every action, line and object to the person the row gives it to, "
+    "and never reverse two people's roles or hand one person's action to someone else in the "
+    "frame (if the row has Ana hand Ben the keys, Ana holds them out and Ben receives them). "
+    "An object belongs to one owner: a reference made for one person's phone, bag or car is "
+    "theirs alone and is never attached to another person's object of the same kind. Show an "
+    "object where the narration puts it (in a pocket, on the table, in a hand). Rows in the "
+    "same scene keep the same clothing, seating sides, positions, props and room for as long as "
+    "the scene lasts; state each person's side of the frame in words.")
+
 PROMPT_CHECKLIST = (
     "BEFORE YOU OUTPUT, check each prompt against its row and narration:\n"
     "1. It shows the row's people, place, objects, status and action as ONE moment, and "
-    "nothing the row does not have.\n"
+    "nothing the row does not have; each action and object is with the right person.\n"
     "2. Content only: no style language (the style is added separately), within the "
     "length limit, every attached reference named as `Name (REF_NAME)`.\n"
     "3. Content policy (Section 11A): nothing the image generator refuses; anything dark "
@@ -1451,7 +1490,8 @@ def prompt_brief(text: str) -> str:
         if sid in PROMPT_SECTIONS:
             kept.append(_section6_for_prompts(body) if sid == "6" else body)
     head = "\n\n".join(kept) if kept else (text or "").strip()
-    return "\n\n".join([head, PROMPT_REFERENCE_RULES, NARRATION_FIDELITY, PROMPT_CHECKLIST])
+    return "\n\n".join([head, PROMPT_REFERENCE_RULES, PROMPT_ROLE_RULES, NARRATION_FIDELITY,
+                         PROMPT_CHECKLIST])
 
 
 # ---- rendering ---------------------------------------------------------------

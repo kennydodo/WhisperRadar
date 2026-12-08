@@ -590,7 +590,8 @@ class RunTests(unittest.TestCase):
             {"n": 1, "prompt": "Joe walks into a restaurant."},
             {"n": 2, "prompt": "A man carries a tray."},                  # Joe missing
             {"n": 3, "prompt": "Joe packs a leather bag in the workshop."}])
-        fix = self.prompts([{"n": 2, "prompt": "Joe carries a tray past the restaurant counter."}])
+        # the fix must also show the listed bag: a listed prop the prompt never shows is a fault
+        fix = self.prompts([{"n": 2, "prompt": "Joe carries a tray and a bag past the restaurant counter."}])
         ws, pdir, asked, saved, t = self.setup([first, fix])
         sb.save(pdir, rows, [(1, 2), (3, 4), (5, 6)], "Flat doodles", approved=True)
         ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)
@@ -600,7 +601,28 @@ class RunTests(unittest.TestCase):
         self.assertIn('"continuity": "tray in his right hand"', msg)
         self.assertIn('"type": "SCN"', msg)
         self.assertIn("APPROVED scene specification", msg)
-        self.assertIn("objects, status, action, type, framing, continuity and refs", msg)
+        self.assertIn("objects, status, action, type, framing, continuity, positions, counts, "
+                      "layout, screens and refs", msg)
+
+    def test_declared_count_and_side_are_enforced_and_repaired(self):
+        """What the approved row declares (sides, counts) is checked against the prompt like
+        the cast and the place: a wrong one starts a repair round that carries the notes."""
+        rows = [dict(r) for r in THREE]
+        rows[1].update(objects=["bin"], counts="2 bins", positions="Joe left")
+        first = self.prompts([
+            {"n": 1, "prompt": "Joe walks into a restaurant."},
+            {"n": 2, "prompt": "Joe on the right carries one bin past the restaurant counter."},
+            {"n": 3, "prompt": "Joe packs a leather bag in the workshop."}])
+        fix = self.prompts([{"n": 2, "prompt": "Joe on the left carries two bins past the "
+                                               "restaurant counter."}])
+        ws, pdir, asked, saved, t = self.setup([first, fix])
+        sb.save(pdir, rows, [(1, 2), (3, 4), (5, 6)], "Flat doodles", approved=True)
+        ws.run_storyboard_prompts(None, 1, t, "zai", log=lambda m: None)
+        msg = asked[1]
+        self.assertIn('"positions": "Joe left"', msg)
+        self.assertIn('"counts": "2 bins"', msg)
+        self.assertIn("puts joe on the left", msg.lower())
+        self.assertEqual(len(saved), 1)
 
     def test_repair_round_carries_the_decided_references(self):
         ws, pdir, asked, saved, t = self.setup([])
@@ -688,6 +710,8 @@ class RouteTests(unittest.TestCase):
             for k in sb.EDITABLE:
                 f[f"{k}_{n}"] = (", ".join(r.get(k) or []) if k in ("who", "objects")
                                  else str(r.get(k, "")))
+        from whisperradar.webapp import _file_version
+        f["base_version"] = _file_version(sb.path(self.pdir))
         f.update(over)
         return f
 

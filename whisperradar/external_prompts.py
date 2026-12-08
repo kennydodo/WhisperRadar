@@ -592,8 +592,9 @@ def storyboard_pacing(profile, total_s: float, max_hold: float) -> str:
     floor = int(total_s // max_hold) + (1 if total_s % max_hold else 0)
     min_hold = getattr(profile, "min_hold", None) or 0
     head = (f"PACING FOR THIS CHANNEL: the script runs about {total_s:.0f} seconds. A row may "
-            f"hold at most {max_hold:g} seconds (the app rejects a longer row), so you need "
-            f"at least {floor} rows. ")
+            f"hold at most {max_hold:g} seconds (the app rejects a longer row; only a row that "
+            f"is one single subtitle line, which cannot be split, may run slightly over), so "
+            f"you need at least {floor} rows. ")
     if min_hold:
         hi = max(floor, int(math.ceil(total_s / min_hold)))
         return (head + f"This is a slow-paced channel: rows are meant to hold {min_hold:g}-"
@@ -653,9 +654,11 @@ def _hard_rules(plan: dict, eff: dict, ctx: dict, n_cues: int) -> str:
         "\"images\" (by \"file\"); no two image prompts are identical.",
         f"MAXIMUM HOLD: no shot holds longer than {cap:g}s. A shot's hold "
         f"is the time from the start of its first cue to the end of its last "
-        f"cue. A shot over {briefs.hold_limit(cap, profile.max_hold_tol):.1f}s "
-        f"(the {cap:g}s limit plus the accepted tolerance) is a hard fault "
-        f"whether or not it has motion. Holds up to that are NOT faults: do "
+        f"cue. A shot of two or more cues over "
+        f"{briefs.hold_limit(cap, briefs.split_hold_tol(profile)):.1f}s (the {cap:g}s limit "
+        f"plus a small tolerance), or a single-cue shot over "
+        f"{briefs.hold_limit(cap, profile.max_hold_tol):.1f}s (it cannot be split), is a hard "
+        f"fault whether or not it has motion. Holds up to those are NOT faults: do "
         f"not report them.",
     ]
     if profile.per_cue:       # a cue cannot be split, so a long cue is not a fault here
@@ -855,6 +858,7 @@ def storyboard_judge_prompt(cfg, pid: int,
         allow_reveal=profile.reveal)
     local = list(faults) + [f"warning: {w}" for w in warns]
     ids = sbmod.row_ids(rows)
+    local += sbmod.carry_over_faults(rows, ids)
     by = {int(c["index"]): c.get("text", "") for c in cues}
     items = []
     for r, i, (a, z) in zip(rows, ids, ranges):
@@ -865,7 +869,8 @@ def storyboard_judge_prompt(cfg, pid: int,
             "type": r.get("type"), "motion": r.get("motion"), "who": r.get("who") or [],
             "where": r.get("where") or "", "objects": r.get("objects") or [],
             "status": r.get("status") or "", "action": r.get("action") or "",
-            **{k: r[k] for k in sbmod.TEXT_OPTIONAL + sbmod.NOTE_ONLY if r.get(k)}})
+            **{k: r[k] for k in sbmod.TEXT_OPTIONAL + sbmod.LIST_OPTIONAL + sbmod.NOTE_ONLY
+               if r.get(k)}})
     # surrounding narration, for MEANING only: each row is still judged on its own narration
     for k, item in enumerate(items):
         if k:
@@ -877,12 +882,14 @@ def storyboard_judge_prompt(cfg, pid: int,
             "objects": {k: v for k, v in (sb.get("objects") or {}).items() if v}}
     rows_json = json.dumps({"rows": items, "reference_maps": maps},
                            ensure_ascii=False, indent=1)
-    top = briefs.hold_limit(cap, profile.max_hold_tol)
+    top = briefs.hold_limit(cap, briefs.split_hold_tol(profile))
     rules = [
         f"COVERAGE: the rows follow the narration in order with no gaps; every row has an "
         f"action, a status, who and where.",
         f"MAXIMUM HOLD: no row lasts longer than {cap:g}s (up to {top:.1f}s with tolerance is "
-        f"not a fault). Each row's \"seconds\" is given: trust it, do not recompute.",
+        f"not a fault; a row that is a single subtitle line cannot be split and may run to "
+        f"{briefs.hold_limit(cap, profile.max_hold_tol):.1f}s). Each row's \"seconds\" is "
+        f"given: trust it, do not recompute.",
         f"MOTION CODES: only {', '.join(allowed)} are allowed.",
     ]
     if profile.min_hold:
@@ -943,6 +950,21 @@ def storyboard_judge_prompt(cfg, pid: int,
         "narration or the channel rules rule out, or a continuity that contradicts the row "
         "before it (people swapped sides, an object that moved or changed state for no "
         "reason);\n"
+        "- `positions` (which side each person and prop is on), `counts` (how many of a thing) and "
+        "`screens` (people only shown inside a phone, laptop or photo, not in the room) are "
+        "optional notes: a fault is one that contradicts the narration or the row before it "
+        "in the same place, a person in `who` who is only in a photo or on a call, a person "
+        "in `screens` who stands in the room, or an object that two people own (two phones) "
+        "listed under one name instead of with its owner;\n"
+        "- `layout` is the furniture of the place (how many tables, desks and counters, where "
+        "they stand, where the chairs are, which side is staff and which customers). It must "
+        "be the same in every row of one place unless `continuity` says what changed; a fault "
+        "is a layout that differs between rows of one place, or one that contradicts the "
+        "action (people at a table the layout does not have). A table or desk in the place's "
+        "reference image is the table: do not ask for a second one;\n"
+        "- a person who appears at clearly different ages or versions (a child, a younger or "
+        "older self) must have a separate name and reference for each version in "
+        "reference_maps;\n"
         + sbmod.MEANING_RULES.replace("READ THE MEANING BEFORE CHOOSING THE SCENE",
                                       "MEANING (each row's `context_before` and `context_after` "
                                       "are the neighbouring narration, given only so that "
@@ -975,6 +997,36 @@ def storyboard_judge_prompt(cfg, pid: int,
     return prompt, local
 
 
+def _approved_notes_block(sb: dict, data: dict) -> str:
+    """The approved storyboard's notes for each shot (sides, counts, people shown only on a
+    screen, framing, continuity) and what each attached reference shows, so a judge of the
+    shotlist sees the same facts the prompt writer was given. "" when nothing was declared."""
+    from . import storyboard as sbmod
+    keep = ("who", "screens", "objects", "framing", "continuity", "positions", "counts",
+            "layout")
+    items = []
+    used: set = set()
+    imgs = {i.get("file"): i for i in data.get("images") or [] if isinstance(i, dict)}
+    for r in sb.get("rows") or []:
+        a = r.get("asset")
+        if not a or a not in imgs:
+            continue
+        extra = {k: r[k] for k in keep if r.get(k)}
+        if any(k in extra for k in ("screens", "framing", "continuity", "positions", "counts",
+                                    "layout")):
+            items.append({"asset": a, **extra})
+        used.update(imgs[a].get("refs") or [])
+    defs = sbmod.ref_definitions_block(data.get("refPrompts"), used).strip()
+    if not items and not defs:
+        return ""
+    out = ("APPROVED STORYBOARD NOTES (fixed by a person; the prompt must follow them: the "
+           "same sides, the same counts, the same furniture layout (one table stays one table, a "
+           "straight counter stays straight), people shown only on a screen drawn only inside it, "
+           "and every reference used as its definition describes):\n")
+    out += "\n".join(json.dumps(i, ensure_ascii=False) for i in items)
+    return out + (("\n\n" + defs) if defs else "")
+
+
 def shotlist_judge_prompt(cfg, pid: int, shotlist_text: str,
                           files: list | None = None) -> tuple[str, list[str]]:
     """(prompt, local_faults). `local_faults` are the app's own code checks
@@ -1000,6 +1052,18 @@ def shotlist_judge_prompt(cfg, pid: int, shotlist_text: str,
     if local is not None and getattr(cfg, "studio_prompt_fidelity", False):
         from . import fidelity
         local = local + fidelity.faults(data, cues)
+    # the approved storyboard (when there is one) against this shotlist: the same checks the
+    # app's own prompt writer must pass, so a pasted shotlist cannot skip them
+    approved_notes = ""
+    if data is not None:
+        from . import storyboard as sbmod
+        try:
+            saved_sb = sbmod.load(ctx["pdir"]) if ctx.get("pdir") else None
+        except (OSError, ValueError, TypeError):
+            saved_sb = None
+        if saved_sb and saved_sb.get("approved"):
+            local = (local or []) + sbmod.shotlist_context_faults(saved_sb, data)
+            approved_notes = _approved_notes_block(saved_sb, data)
     rules = _hard_rules(plan, eff, ctx, n)
     audit = (_alignment_rules(ctx["visual_style"])
              + studio.density_audit_block(ctx["density"]))
@@ -1054,6 +1118,8 @@ def shotlist_judge_prompt(cfg, pid: int, shotlist_text: str,
                       f"(read all of it).")
     else:
         json_block = f"SHOTLIST JSON:\n{shot_json}"
+    if approved_notes:
+        json_block += "\n\n" + approved_notes
     prompt = _gate(out_files, extra) + (
         "You are an independent reviewer of a video SHOTLIST, before any "
         "image is rendered. You are given the narration (one line per cue: "

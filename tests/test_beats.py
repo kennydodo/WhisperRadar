@@ -199,15 +199,21 @@ class HoldAndBuildTests(unittest.TestCase):
         bl = [beat("You can sit in a"), beat("It is the industry behind")]
         starts, ranges, faults = beats.check(bl, cues, ["ZI", "ZO"], 12, 0.2)
         self.assertEqual(ranges, [(1, 4), (5, 6)])
-        self.assertEqual(len(faults), 1)                       # 16s > 14.4s
+        self.assertEqual(len(faults), 1)                       # 16s > 12.6s (a splittable beat)
         self.assertIn("beat 1", faults[0])
-        self.assertIn("14.4s", faults[0])
+        self.assertIn("12.6s", faults[0])
 
     def test_hold_within_tolerance_is_not_a_fault(self):
-        cues = make_cues(4.5)       # 3 cues = 13.5s <= 14.4s
+        cues = make_cues(4.1)       # 3 cues = 12.3s <= 12.6s (cap + the 5% split tolerance)
         bl = [beat("You can sit in a"), beat("and the reason is not")]
         _, _, faults = beats.check(bl, cues, ["ZI"], 12, 0.2)
         self.assertEqual(faults, [])
+
+    def test_a_beat_that_could_be_split_gets_no_20_percent_margin(self):
+        cues = make_cues(4.5)       # 3 cues = 13.5s: inside 14.4s, over 12.6s
+        bl = [beat("You can sit in a"), beat("and the reason is not")]
+        _, _, faults = beats.check(bl, cues, ["ZI"], 12, 0.2)
+        self.assertTrue(faults and all("12.6s limit" in f for f in faults), faults)
 
     def test_bad_motion_code_is_a_fault(self):
         _, _, faults = beats.check([beat("You can sit in a", motion="ST")], make_cues(1.0), ["ZI", "ZO"], 12, 0.2)
