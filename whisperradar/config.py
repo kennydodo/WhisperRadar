@@ -116,6 +116,20 @@ class Config:
             or str(base_dir / "engines" / "flowbatch")
         self.renderly_api_dir = studio.get("renderly_api_dir") \
             or str(base_dir / "engines" / "renderly-api")
+        # Flow's model menu names: refs always use the standard one, a production's images
+        # the newer one only when its checkbox is on (flow_models.py)
+        self.flow_ref_model = (studio.get("flow_ref_model") or "").strip() or None
+        self.flow_image_model_v3 = (studio.get("flow_image_model_v3") or "").strip() or None
+        # images stage: a shot whose reference has no picture waits (an error naming it) instead of
+        # rendering without it; studio.hold_missing_refs: false restores the old behaviour
+        self.hold_missing_refs = bool(studio.get("hold_missing_refs", True))
+        # plan v2: later shots of a scene continue an approved master image of that scene
+        self.plan2_branch = bool(studio.get("plan2_branch", True))
+        # plan v2: share of wide shots above which a plan gets a warning (a channel profile can set its own)
+        try:
+            self.plan2_max_wide_share = float(studio["plan2_max_wide_share"]) if studio.get("plan2_max_wide_share") else None
+        except (TypeError, ValueError):
+            self.plan2_max_wide_share = None
         self.flowbatch_project_url = \
             (studio.get("flowbatch_project_url") or "").strip() or None
         self.studio_manifest_brief = studio.get("manifest_brief") or None

@@ -24,7 +24,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import briefs, motion, flow_accounts, prodfiles, refcatalog
+from . import briefs, motion, flow_accounts, flow_models, prodfiles, refcatalog
 
 log = logging.getLogger("whisperradar")
 
@@ -1136,6 +1136,46 @@ def over_budget_text(budget: int, over: list, shown: int = 5) -> str:
     return "; ".join(parts) + (f"; and {more} more" if more > 0 else "")
 
 
+REFERENCE_STYLE_LEAD = (
+    "REFERENCE IMAGE: only the named subject, fully visible, nothing around it that is not described. "
+    "A character or an object: alone on a plain flat neutral background, with no furniture, scene, other "
+    "people or props. A place (BG_): the empty place with its fixed furniture and layout exactly as "
+    "described, no people and no loose props. In every case: no readable text, speech bubbles or scene "
+    "that is not part of the subject.")
+# a style sentence that talks about scenes, framing, the cast, text or layout is for the shots,
+# never for a reference image
+_REF_STYLE_DROP = re.compile(
+    r"\b(scenes?|backgrounds?|environments?|frames?|framing|composition|compositions|"
+    r"comparisons?|diagrams?|bible|references?|bubbles?|balloons?|dialogue|captions?|"
+    r"panels?|text|words|letters|labels|logos|signage|numerals?|percentages|dates?|data|"
+    r"financial|full-bleed|edge-to-edge|borders?|margins?|letterboxing|bars|camera|wide|"
+    r"medium|close|views?|expressions?|actions?|homes|workplaces|streets|shops|quantities|"
+    r"proportions or quantities|negative prompt|layout|furniture|speech|gestures|"
+    r"matches|vary|varied|16:9|split|gaps|dividers|joe|"
+    r"morning daylight|lamplight|idea|shots?|objects?|surfaces?|duplicate|tables?)\b", re.I)
+
+
+def reference_style(style: str) -> str:
+    """The art direction a REFERENCE image is drawn with. The channel style is written for
+    shots (scenes, the cast, framing, text rules); sent whole with a one-object prompt it
+    makes the generator build a scene around the subject (a cooler drawn with Joe at a
+    table). A reference gets a one-subject lead plus only the style sentences about how
+    things are drawn (outlines, color, shading, palette, banned looks)."""
+    text = (style or "").strip()
+    if not text:
+        return ""
+    kept = []
+    for para in re.split(r"\n+", text):
+        if re.search(r"negative prompt", para, re.I):   # a whole block of shot-level bans
+            continue
+        for part in re.split(r"(?<=\.)\s+", para):
+            part = part.strip()
+            if part and (re.match(r"No photorealism", part, re.I)
+                         or not _REF_STYLE_DROP.search(part)):
+                kept.append(re.sub(r"\s*,?\s*(?:or )?checkerboard backgrounds", "", part))
+    return (REFERENCE_STYLE_LEAD + (" " + " ".join(kept) if kept else "")).strip()
+
+
 def ref_prompts_over_budget(prompts: dict, style: str = "",
                             names=None) -> tuple[int, list]:
     """(per-prompt budget, [(ref name, length, chars over)] worst first) for
@@ -1144,7 +1184,7 @@ def ref_prompts_over_budget(prompts: dict, style: str = "",
     A reference is generated with the same style + one prompt limit as a shot,
     so a ref prompt over the budget makes the style get dropped from that ref.
     `names` limits the check to the refs that are actually generated."""
-    style = (style or "").strip()
+    style = reference_style(style)
     budget = FLOWBATCH_MAX_PROMPT_CHARS - (len(style) + 1 if style else 0)
     over = []
     for name, text in (prompts or {}).items():
@@ -1410,7 +1450,7 @@ def _write_refs_job(cfg, pdir: Path, pid: int, refs: dict) -> Path:
     if not style.strip():
         style_path = find_style(pdir)
         style = style_path.read_text(encoding="utf-8") if style_path else ""
-    style = style.strip()
+    style = reference_style(style)
     longest = max((len(r["prompt"]) for r in refs.values()), default=0)
     job: dict = {
         "name": f"wr-{pid}-refs",
@@ -1420,8 +1460,11 @@ def _write_refs_job(cfg, pdir: Path, pid: int, refs: dict) -> Path:
         # title mapping for older projects and a rename that Flow cannot confirm.
         "nameAssets": True,
         "recordAssetTitles": True,
+        # reference images are ALWAYS made with the standard model, whatever the
+        # production's images use
         "defaults": {"mode": "image", "agent": False, "aspectRatio": "16:9",
-                     "outputs": 1, "refMode": "reuse"},
+                     "outputs": 1, "refMode": "reuse",
+                     "model": flow_models.ref_model(cfg)},
         "images": [{"file": f"{name}.png", "prompt": r["prompt"]}
                    for name, r in refs.items()],
     }
@@ -1674,7 +1717,7 @@ def run_renderly_refs(cfg, pdir: Path, pid: int, refs: dict, channel=None,
     if not style.strip():
         style_path = find_style(pdir)
         style = style_path.read_text(encoding="utf-8") if style_path else ""
-    style = style.strip()
+    style = reference_style(style)
     if style:
         budget, over = ref_prompts_over_budget(
             {n: r["prompt"] for n, r in refs.items()}, style)
@@ -1838,6 +1881,35 @@ def _continuity_copy(pid_dir: Path, anchor_path: Path, ref_name: str) -> Path:
     return target.resolve()
 
 
+def flow_images_model(cfg, pid: int) -> str:
+    """The Flow model for this production's images: the newer one when the production's
+    checkbox is on, else the standard one (sent explicitly, so Flow's project default
+    goes back too)."""
+    from . import db
+    use_newer = False
+    try:
+        conn = db.connect(cfg.db_path)
+        try:
+            use_newer = flow_models.use_newer(db.get_production(conn, pid))
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - a missing database must not stop the job; standard model
+        pass
+    return flow_models.image_model(cfg, use_newer)
+
+
+def missing_refs(refs, registry: dict) -> list[str]:
+    """The refs of a shot that resolve to no file on disk: never generated, not declared, or declared
+    with a path that does not exist."""
+    def present(r) -> bool:
+        path = registry.get(str(r))
+        try:
+            return bool(path) and Path(str(path)).is_file()
+        except OSError:
+            return False
+    return [str(r) for r in (refs or []) if not present(r)]
+
+
 def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
                               project_url: str | None = None,
                               skip_motion=None) -> tuple[Path, list[str]]:
@@ -1873,6 +1945,7 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
     existing = {p.name for p in img_dir.iterdir() if p.is_file()}
     todo = []
     held = []
+    held_refs = []
     vertical = production_frame(cfg, pid) == "9:16"
     skip = {m.upper() for m in skip_motion} if skip_motion else set()
     for item in data.get("images", []):
@@ -1903,15 +1976,28 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
         if flow_aspect:
             entry["aspectRatio"] = flow_aspect
         if item.get("refs"):
-            # only attach refs that actually resolve to a file (registry or
-            # refs\\ folder); a ref that was never generated must not stall
-            # the whole batch - the image renders from its inline prompt
+            # a shot renders only with ALL its refs: without its character, place or object
+            # picture it would be drawn from the words alone. It waits for a later batch
+            # (studio.hold_missing_refs: false restores "attach what resolves, render the rest").
+            gone = missing_refs(item["refs"], registry)
+            if gone and getattr(cfg, "hold_missing_refs", True):
+                held_refs.append((item["file"], gone))
+                continue
             usable = [str(r) for r in item["refs"] if str(r) in registry]
             if usable:
                 entry["refs"] = usable
         if anchor_ref:
             entry["refs"] = [*entry.get("refs", []), anchor_ref]
         todo.append(entry)
+    if held_refs:
+        names = sorted({r for _, gone in held_refs for r in gone})
+        log.warning("FlowBatch: %d image(s) wait for references with no picture yet: %s%s",
+                    len(held_refs), ", ".join(names[:12]), " ..." if len(names) > 12 else "")
+        if not todo and not held:
+            raise RuntimeError(
+                f"{len(held_refs)} image(s) need references that have no picture yet "
+                f"({', '.join(names[:10])}{' ...' if len(names) > 10 else ''}): run the references stage "
+                f"first. Nothing was rendered. (studio.hold_missing_refs: false renders without them.)")
     for file, anchor in held:
         log.warning("FlowBatch: %s continues %s, which is not accepted in images\\ yet - "
                     "left for a later batch", file, anchor)
@@ -1932,7 +2018,8 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
         "refs": registry,
         "defaults": {"mode": "image", "agent": False,
                      "aspectRatio": "9:16" if vertical else "16:9",
-                     "outputs": 1, "refMode": "reuse"},
+                     "outputs": 1, "refMode": "reuse",
+                     "model": flow_images_model(cfg, pid)},
         "images": todo,
     }
     url, source = flow_project_url_for(cfg, pid, project_url)

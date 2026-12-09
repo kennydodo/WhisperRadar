@@ -1,0 +1,216 @@
+"""plan2 step 5: breakdown.json -> shotlist.json (the file the rest of the pipeline reads).
+
+Everything here is derived by code from the approved breakdown: cue ranges
+from the SRT timing, asset names, motion and type codes, the reference list
+of each shot (capped), and an image prompt assembled from the shot's action,
+its placement and its place's layout. Nothing knows a name, age or place.
+"""
+from __future__ import annotations
+
+import re
+
+from . import breakdown as B
+
+FRAMING_PHRASE = {"wide": "Wide shot", "medium": "Medium shot", "tight": "Close-up"}
+FLOW_LIMIT = 2420      # Flow takes style + one prompt together (studio.FLOWBATCH_MAX_PROMPT_CHARS)
+DEVICE_WORDS = ("laptop", "phone", "screen", "tablet", "monitor", "computer", "calculator")
+DEFAULT_MAX_REFS = 6
+DEFAULT_MOTIONS = ("ZI", "ZO")
+MAX_MOTION_RUN = 3
+
+
+def _title(reg: dict, ident: str) -> str:
+    info = reg["refs"].get(ident) or {}
+    return str(info.get("description") or ident).title()
+
+
+# ---- cues ---------------------------------------------------------------------------
+
+def cue_ranges(shots: list[dict], sentences: list[dict], cues: list[dict]) -> tuple[list[str], list[str]]:
+    """'a-b' cue ranges that tile 1..len(cues) exactly, one per shot. A cue
+    shared by two sentences goes to the shot that speaks more of it."""
+    by_id = {s["id"]: s for s in sentences}
+    last_cue = len(cues)
+    cuts: list[int] = []
+    faults: list[str] = []
+    for i, sh in enumerate(shots):
+        a = by_id[sh["to"]]
+        if i == len(shots) - 1:
+            cuts.append(last_cue)
+            continue
+        b = by_id[sh["to"] + 1]
+        cut = a["cue_last"]
+        if a["cue_last"] == b["cue_first"]:
+            c = cues[a["cue_last"] - 1]
+            mid = (c["start_ms"] + c["end_ms"]) / 2
+            cut = a["cue_last"] if b["start_ms"] > mid else a["cue_last"] - 1
+        cuts.append(cut)
+    out, prev = [], 0
+    for i, cut in enumerate(cuts):
+        if cut <= prev:                       # a shot inside one shared cue
+            cut = prev + 1
+            cuts[i] = cut
+            faults.append(f"{shots[i]['id']}: all its words sit in one shared cue; given cue {cut}")
+        out.append(f"{prev + 1}-{cut}")
+        prev = cut
+    if prev > last_cue:
+        faults.append("cue ranges run past the last cue")
+    return out, faults
+
+
+# ---- motion and type ----------------------------------------------------------------
+
+def motions(shots: list[dict], codes=DEFAULT_MOTIONS, max_run: int = MAX_MOTION_RUN) -> list[str]:
+    """tight pushes in, wide pulls out, medium alternates; never more than
+    ``max_run`` of the same code in a row."""
+    codes = tuple(codes) or DEFAULT_MOTIONS
+    if len(codes) == 1:
+        return [codes[0]] * len(shots)
+    zi, zo = codes[0], codes[1]
+    out: list[str] = []
+    for sh in shots:
+        f = sh.get("framing")
+        m = zi if f == "tight" else zo if f == "wide" else (zo if out and out[-1] == zi else zi)
+        if len(out) >= max_run and all(x == m for x in out[-max_run:]):
+            m = zo if m == zi else zi
+        out.append(m)
+    return out
+
+
+# ---- prompt ---------------------------------------------------------------------------
+
+_TAG = re.compile(r"\s*\[((?:CH|BG|OBJ)_[A-Z0-9_]+)\]")
+
+
+def _prompt_text(text: str, reg: dict, chosen: dict[str, str]) -> str:
+    """Names in ``text`` get the id of the version used in this shot, in
+    parentheses; names of things that are not in the shot lose their tag."""
+    tagged = B.tag_names(text, reg)
+
+    def sub(m):
+        fam = reg["refs"].get(m.group(1), {}).get("family", m.group(1))
+        ident = chosen.get(fam)
+        return f" ({ident})" if ident else ""
+    return _TAG.sub(sub, tagged)
+
+
+def shot_refs(sh: dict, place: str | None, max_refs: int) -> tuple[list[str], list[str]]:
+    """People first, then the place, then objects; the list is cut at max_refs."""
+    seen: list[str] = []
+    for i in list(sh.get("who", [])) + ([place] if place else []) + list(sh.get("objects", [])):
+        if i and i not in seen:
+            seen.append(i)
+    dropped = seen[max_refs:]
+    return seen[:max_refs], dropped
+
+
+def build_prompt(sh: dict, scene: dict, st: dict | None, reg: dict, refs: list[str], *,
+                 budget: int = 10_000, first_in_scene: bool = False) -> str:
+    """Framing, place and action always; then, while they fit ``budget``, the
+    positions (as words, else just the left-to-right order), the camera and,
+    for the first shot of a scene, the place layout."""
+    chosen = {reg["refs"][i].get("family", i): i for i in refs if i in reg["refs"]}
+    place = scene.get("place")
+    head = FRAMING_PHRASE.get(sh.get("framing"), "Shot")
+    if place and place in reg["refs"]:
+        head += f", {_title(reg, place)} ({place})"
+    text = head + ". " + _prompt_text(sh["action"].strip().rstrip("."), reg, chosen) + "."
+    view = None
+    if st and st.get("views"):
+        view = next((v for v in st["views"] if v["id"] == sh.get("view")), st["views"][0])
+    def add(piece: str) -> bool:
+        nonlocal text
+        if len(text) + 1 + len(piece) <= budget:
+            text += " " + piece
+            return True
+        return False
+
+    pos = sh.get("positions") or {}
+    if st and pos:
+        order = [x for x in (view or {}).get("left_to_right", []) if x in pos]
+        add("Positions: " + B.describe_placement(st, sh.get("view"), pos) + ".") \
+            or add("Left to right: " + ", ".join(pos[x] for x in order) + ".")
+    if view and view.get("label"):
+        add("Camera " + view["label"].rstrip(".") + ".")
+    if first_in_scene and st and st.get("layout") and st.get("slots"):
+        add("Layout: " + st["layout"].rstrip(".") + ".")
+    return text
+
+
+# ---- the export -----------------------------------------------------------------------
+
+def export(breakdown: dict, sentences: list[dict], cues: list[dict], reg: dict, *,
+           style: str = "", max_refs: int = DEFAULT_MAX_REFS,
+           motion_codes=DEFAULT_MOTIONS, flow_limit: int = FLOW_LIMIT,
+           written: dict | None = None) -> tuple[dict, list[str]]:
+    """Returns (shotlist, notes). ``notes`` are things worth a look; none blocks.
+    ``written``: shot id -> prompt from the prompt-writer step; used instead of the draft."""
+    written = written or {}
+    notes: list[str] = []
+    sets = breakdown.get("sets", {})
+    reg = B.add_new_places(reg, sets)
+    flat = [(sc, sh) for sc in breakdown["scenes"] for sh in sc["shots"]]
+    shots_only = [sh for _, sh in flat]
+    ranges, faults = cue_ranges(shots_only, sentences, cues)
+    notes += faults
+    mot = motions(shots_only, motion_codes)
+    out_shots, out_images = [], []
+    used: set[str] = set()
+    style = style.strip()
+    budget = flow_limit - (len(style) + 1 if style else 0) - 5
+    scene_seen: set[str] = set()
+    for (sc, sh), cr, m in zip(flat, ranges, mot):
+        place = sc.get("place")
+        st = sets.get(place) if place else None
+        refs, dropped = shot_refs(sh, place, max_refs)
+        if dropped:
+            notes.append(f"{sh['id']}: over {max_refs} refs, left out {', '.join(dropped)}")
+        used.update(refs)
+        sh = {**sh, "objects": [o for o in sh.get("objects", []) if o in refs]}   # objects follow the refs
+        kind = "CU" if sh["framing"] == "tight" else "SCN"
+        asset = f"{sh['id']}_{kind}_{m}.png"
+        names = [_title(reg, i) for i in sh.get("who", [])]
+        text = sh["action"]
+        if sh["id"] not in written and re.search(r"[$%]", text) and not any(
+                w in (text + " " + " ".join(_title(reg, o) for o in sh.get("objects", []))).lower()
+                for w in DEVICE_WORDS):
+            notes.append(f"{sh['id']}: the action shows an amount but no screen or device carries it: {text[:90]}")
+        rec = {
+            "cues": cr, "asset": asset, "scene": sc["id"], "motion": m, "framing": sh["framing"],
+            "action": text, "note": f"{', '.join(names) or 'no people'}, {sc.get('status', '')}".strip(", "),
+            "who": names, "where": _title(reg, place) if place else "",
+            "objects": [_title(reg, o) for o in sh.get("objects", [])],
+        }
+        if sh.get("positions"):
+            rec["positions"] = {k: _title(reg, v) for k, v in sh["positions"].items()}
+        if st and st.get("layout") and st.get("slots"):
+            rec["layout"] = st["layout"]
+        out_shots.append(rec)
+        draft = build_prompt(sh, sc, st, reg, refs, budget=budget, first_in_scene=sc["id"] not in scene_seen)
+        if written and sh["id"] not in written:
+            notes.append(f"{sh['id']}: no written prompt, the draft is used")
+        scene_seen.add(sc["id"])
+        out_images.append({"file": asset, "prompt": written.get(sh["id"]) or draft,
+                           "refs": refs, "continues": None})
+    for sc in breakdown["scenes"]:
+        if sc.get("place"):
+            used.add(sc["place"])
+        else:
+            notes.append(f"{sc['id']} (shots {sc['shots'][0]['id']}-{sc['shots'][-1]['id']}) has no place ref, "
+                         f"so no background ref and no position lock: {sc.get('summary', '')[:80]}")
+    chars = {_title(reg, i): [i] for i in sorted(used) if reg["refs"].get(i, {}).get("kind") == "CH"}
+    locs = {_title(reg, i): i for i in sorted(used) if reg["refs"].get(i, {}).get("kind") == "BG"}
+    objs = {_title(reg, i): i for i in sorted(used) if reg["refs"].get(i, {}).get("kind") == "OBJ"}
+    ref_prompts = {}
+    for i in sorted(used):
+        text = str(reg["refs"].get(i, {}).get("new_ref") or "").strip()
+        if text:
+            if "no people" not in text.lower():
+                text = text.rstrip(".") + ". No people, no readable text."
+            ref_prompts[i] = text
+    if ref_prompts:
+        notes.append("new places whose reference picture has to be generated: " + ", ".join(ref_prompts))
+    shotlist = {"style": style.strip(), "shots": out_shots, "images": out_images,
+                "refs": {i: reg["refs"].get(i, {}).get("file") for i in sorted(used)}, "refPrompts": ref_prompts,
+                "characters": chars, "locations": locs, "objects": objs}
+    return shotlist, notes

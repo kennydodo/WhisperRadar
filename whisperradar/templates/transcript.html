@@ -20,6 +20,16 @@
   button.secondary { background:#565d6b; }
   pre { background:var(--panel); border:1px solid var(--border); border-radius:10px;
         padding:20px; white-space:pre-wrap; word-wrap:break-word; font:14px/1.7 Georgia, serif; }
+  .analyse { display:flex; flex-wrap:wrap; align-items:flex-end; gap:12px 14px; background:var(--panel);
+             border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin-bottom:6px; }
+  .analyse label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted); }
+  .analyse span[data-site], .analyse div[data-wrw] { display:inline-flex; align-items:flex-end; gap:12px; flex-wrap:wrap; }
+  .analyse span[data-site] > .muted { display:none; }
+  .analyse select { background:#12151c; color:var(--text); border:1px solid var(--border); border-radius:7px;
+                    padding:7px 10px; font:13px "Segoe UI", system-ui, sans-serif; min-width:130px; }
+  .analyse select:focus { outline:none; border-color:var(--accent); }
+  .analyse button { margin-left:auto; align-self:flex-end; }
+  .analyse-note { color:var(--muted); font-size:12px; margin:0 0 20px; }
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}">
 </head>
@@ -30,8 +40,10 @@
      {% if row["duration"] %}&middot; {{ row["duration"] | dur }}{% endif %}
      &middot; {{ row["language"] or "?" }} &middot; <a href="{{ row['url'] }}" target="_blank">open on YouTube</a></div>
   <div class="bar">
+    <a class="btn secondary" href="/" id="backbtn">&larr; Back</a>
     <a class="btn" href="/file/{{ row['video_id'] }}">Download .txt</a>
-    <a class="btn secondary" href="/">Back to dashboard</a>
+    
+    <a class="btn secondary" href="/">Dashboard</a>
   </div>
   {% if msg %}<div style="margin-bottom:12px;color:#3fb96f">{{ msg }}</div>{% endif %}
   {% if error %}<div style="margin-bottom:12px;color:#e05c5c">{{ error }}</div>{% endif %}
@@ -51,9 +63,14 @@
   {% if analysis.takeaways %}<p style="margin:4px 0"><b>Techniques to reuse</b></p>
   <ul>{% for t in analysis.takeaways %}<li>{{ t }}</li>{% endfor %}</ul>{% endif %}
   {% endif %}
-  <form method="post" action="/transcript/{{ row['video_id'] }}/analyze" style="margin-bottom:20px">
-    <button type="submit" {{ 'disabled' if analysis_running }}>{{ 'Analyse again' if analysis else 'Analyse why it works' }}</button>
-    <span class="meta">uses a web chat (z.ai by default), no credits</span>
+  <form method="post" action="/transcript/{{ row['video_id'] }}/analyze">
+    <div class="analyse">
+      <label>LLM <select name="writer">{% for key, name in chat_sites %}<option value="{{ key }}"{{ ' selected' if key == (analysis.writer if analysis and analysis.writer in chat_sites|map('first')|list else 'zai') else '' }}>{{ name }}</option>{% endfor %}</select></label>
+      <label>z.ai model <select name="zai_model" title="Used when z.ai is the LLM"><option value="flash">GLM-5.3-Flash</option><option value="5.3">GLM-5.3</option><option value="5.2">GLM-5.2</option></select></label>
+      <label>Deep Think <select name="zai_thinking" title="Used when z.ai is the LLM. Low is fastest"><option value="Low">Low</option><option value="High">High</option><option value="Max">Max</option></select></label>
+      <button type="submit" {{ 'disabled' if analysis_running }}>{{ 'Analyse again' if analysis else 'Analyse why it works' }}</button>
+    </div>
+    <p class="analyse-note">Runs in the chosen web chat (a browser window opens), no credits.</p>
   </form>
   <pre class="copyable">{{ text }}</pre>
 </div>
@@ -93,6 +110,17 @@
       });
       wrap.appendChild(btn);
     });
+  })();
+</script>
+{% include "_webchat_extra.html" %}
+<script>
+  (function () {
+    var b = document.getElementById('backbtn');
+    if (!b) return;
+    var same = false;
+    try { same = document.referrer && new URL(document.referrer).origin === location.origin; } catch (e) {}
+    if (same) b.addEventListener('click', function (e) { e.preventDefault(); history.back(); });
+    else b.style.display = 'none';
   })();
 </script>
 </body>

@@ -1,0 +1,844 @@
+"""plan2 step 4a: the BREAKDOWN - the first planner step.
+
+The planner (any model, webchat or a pasted chat - same prompt, same parser)
+splits the narration into scenes and shots. It reads the script sentences with
+their timing (from the SRT alignment, step 2); the SRT's own words never appear.
+
+The same reply also says WHERE people are (named slots of the place) and HOW each
+shot is framed (wide, medium, tight). Code owns what can be checked: coverage, ids,
+holds, refs, slots, positions and framing. The model owns only what to show. Faults name exact ids, and a fix prompt carries only the faulty
+items. Nothing here knows a story, a name, an age or a place.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+PLAN_DIR = "plan_v2"
+BREAKDOWN_FILE = "breakdown.json"
+DEFAULT_MIN_HOLD = 2.5
+DEFAULT_MAX_HOLD = 12.0
+CHUNK_SENTENCES = 60
+ACTION_WARN_CHARS = 260
+FRAMINGS = ("wide", "medium", "tight")
+MAX_SEATED_RUN = 6            # more than this many seated shots in a row is an error (4 is the aim)
+NEW_REF_MAX = 450             # a reference prompt shares Flow's limit with the style
+NEW_PLACE_ID = re.compile(r"^BG_[A-Z0-9]+(?:_[A-Z0-9]+)*$")
+MAX_SEATED_SHARE = 0.4        # more than this share of all shots seated is a warning
+SAME_FRAMING_RUN = 5          # more than this many identical framings in a row is a warning
+
+
+# ---- chunking ------------------------------------------------------------------
+
+def chunks(sentences: list[dict], max_sentences: int = CHUNK_SENTENCES) -> list[tuple[int, int]]:
+    """Inclusive (first_id, last_id) ranges of at most ``max_sentences``, cut at
+    paragraph boundaries when one is near, so a chat reply stays a reasonable size."""
+    n = len(sentences)
+    out, start = [], 0
+    while start < n:
+        end = min(start + max_sentences, n)
+        if end < n:
+            lo = start + max_sentences // 2
+            for k in range(end, lo, -1):          # last paragraph start inside the window
+                if sentences[k]["paragraph"] != sentences[k - 1]["paragraph"]:
+                    end = k
+                    break
+        out.append((sentences[start]["id"], sentences[end - 1]["id"]))
+        start = end
+    return out
+
+
+# ---- the prompt ------------------------------------------------------------------
+
+SCHEMA = """{
+  "sets": {
+    "BG_... place id (ONLY places that have no set yet)": {
+      "layout": "one sentence: the fixed furniture and where it stands, e.g. 'one long table against the left wall, three chairs on its near side'",
+      "slots": [ {"id": "driver", "label": "driver seat"}, {"id": "passenger", "label": "front passenger seat"} ],
+      "views": [ {"id": "front", "label": "from the dashboard looking back", "left_to_right": ["passenger", "driver"]} ],
+      "new_ref": "ONLY for a NEW place that is not in the PLACES list: one sentence describing the EMPTY place for its reference picture"
+    }
+  },
+  "scenes": [
+    {
+      "place": "BG_... id from the list, or null when no place needs to be shown",
+      "summary": "one line: what happens in this scene",
+      "status": "actual | remembered | hypothetical | imagined",
+      "shots": [
+        {
+          "from": 1,
+          "to": 3,
+          "framing": "wide | medium | tight",
+          "view": "view id of the place (leave out for the first view)",
+          "action": "ONE visible action, plain words, present tense",
+          "who": ["CH_... ids in the picture"],
+          "positions": {"slot id": "CH_... id sitting or standing there"},
+          "moved": ["CH_... ids that changed slot since the previous shot of this scene"],
+          "objects": ["OBJ_... ids in the picture"]
+        }
+      ]
+    }
+  ]
+}"""
+
+FRAMING_GUIDE = """CAMERA FRAMING (every shot has one):
+- wide: the whole place is visible and people are small. Use it to open a new place, when the layout or who sits where matters, for groups of three or more, and when someone moves through the space.
+- medium: people from about the waist up with their gestures and the objects between them. This is the normal choice for one to three people talking or doing something together.
+- tight: one face, a pair of hands or one object fills the frame. Use it for a turning point, a strong line, a reaction, or a detail the narration points at (a document, a screen). Show ONE subject; at most two people.
+Mix them. Open each new place with a wide shot. Do not use the same framing more than five times in a row."""
+
+PLACEMENT_GUIDE = """PLACES, SLOTS AND POSITIONS:
+- A slot is a named seat or fixed spot in a place (a seat, a stool, a doorway). Define the slots of each place ONCE in "sets", the first time the place appears. Places listed under ALREADY DEFINED keep their slots; do not define them again.
+- A view is a camera angle on the place. "left_to_right" lists the slots in the order they appear from that angle. Never write "left" or "right" in an action; the code works that out from the view.
+- In every shot, "positions" says which slot each person in "who" is in. People stay in their slot from shot to shot of a scene. If someone changes slot, put them in "moved" in the first shot where they are in the new slot.
+- A place with no seats or fixed spots (open ground, an abstract scene) gets "slots": [] and no positions.
+- A place with seats also gets standing slots (a counter, a doorway, a window, a spot by a door or a wall), so people can stand there.
+
+VARIETY: people are not seated shot after shot. Show each narrated action where and how it happens: standing, walking, carrying, leaning, working with their hands, in a doorway, in the yard, on the street, in a car, at work, at a shop or office, whenever the narration says or suggests it. Use the standing slots of a place before its seats. Aim for no more than four shots in a row where most people are seated (six at most, and only when the narration stays on a conversation at a table); then change the slot, the place or the action. A scene that happens indoors still needs standing and moving shots. Use a different place whenever the narration moves there (outside the house, the street, a car, the workplace) instead of keeping the scene at a table."""
+
+NEW_PLACES_GUIDE = """NEW PLACES: when the narration is somewhere that is not in the PLACES list (the front yard, a street, a shop, a library, a studio, another house, a room of a house), define a NEW place in "sets" and use it as the scene's place. Give it a BG_ id built from the real location and the part of it, in capital letters, digits and underscores only, like the existing ones (BG_<LOCATION>_<PART>); when it is another version of a place that exists (night, empty, winter), add one word to that place's id. Give the new set a "new_ref": one plain sentence describing the EMPTY place as a reference picture (what it looks like and where its fixed furniture stands, with no people, no readable text and no numbers; at most 400 characters). Reuse a new place that an earlier part or this part already defined instead of making a similar one. Use null as the place only when no place is shown at all."""
+
+PLACEMENT_GUIDE = PLACEMENT_GUIDE + "\n\n" + NEW_PLACES_GUIDE
+
+SELF_CHECK = """BEFORE YOU REPLY, CHECK EACH OF THESE AND FIX ANYTHING THAT FAILS:
+1. Every sentence number in the range appears in exactly one shot: no gap, no overlap, in order.
+2. Each shot's "from" is the previous shot's "to" plus 1. The first starts at the first number given and the last ends at the last number given.
+3. No shot is longer than the MAX HOLD or shorter than the MIN HOLD, unless it is a single sentence that cannot be split or joined.
+4. Every id in "who", "objects" and "place" is copied exactly from the lists given above in this message. Do not invent ids.
+5. A shot shows ONE visible action. If the narration changes who is doing what, where it happens or what is on screen, start a new shot.
+6. Sentences that carry the same idea in the same place are ONE shot, not one shot per sentence.
+7. Every shot has a framing (wide, medium or tight), and the first shot in a new place is wide.
+8. Every place used has a set (here or already defined). In every shot each person in "who" has a slot in "positions", no slot holds two people, and nobody changes slot without being listed in "moved".
+9. The reply is the JSON object only."""
+
+
+def _ref_lines(reg: dict) -> tuple[list[str], list[str], list[str]]:
+    ch, bg, ob = [], [], []
+    for fam, members in sorted(reg["families"].items()):
+        info = reg["refs"][fam]
+        extra = f" (also: {', '.join(m for m in members if m != fam)})" if len(members) > 1 else ""
+        line = f"- {fam}{extra}: {info['description']}" + (" [new place: its picture will be made]" if info.get("new_ref") else "")
+        {"CH": ch, "BG": bg, "OBJ": ob}.get(info["kind"], ch).append(line)
+    return ch, bg, ob
+
+
+FIRST_NAME_ALIASES: set[str] = set()   # short forms: only matched when capitalised
+
+
+def _name_patterns(reg: dict) -> tuple[re.Pattern | None, dict]:
+    """One regex over every family's name (longest first) and name -> id."""
+    names: dict[str, str] = {}
+    for fam in reg["families"]:
+        desc = str(reg["refs"][fam].get("description") or "").strip().lower()
+        for n in {desc, re.sub(r"^\d+\s+", "", desc)}:
+            if n and n not in names:
+                names[n] = fam
+    # first name of a multi-word person, when only one person has it
+    firsts: dict[str, list[str]] = {}
+    for n, fam in list(names.items()):
+        if reg["refs"][fam]["kind"] == "CH" and " " in n:
+            firsts.setdefault(n.split()[0], []).append(fam)
+    for w, fams in firsts.items():
+        if len(fams) == 1 and w not in names and len(w) > 2:
+            names[w] = fams[0]
+            FIRST_NAME_ALIASES.add(w)
+    for n, fam in list(names.items()):  # "joe sedan" also as "joe's sedan"
+        w = n.split(" ", 1)
+        if len(w) == 2:
+            for q in ("'", "\u2019"):
+                names.setdefault(f"{w[0]}{q}s {w[1]}", fam)
+    if not names:
+        return None, names
+    alt = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.compile(r"(?<![\w\[])(" + alt + r")(?!\w)", re.I), names
+
+
+def tag_names(text: str, reg: dict) -> str:
+    """Put the id after every name that belongs to a registry id: "Joe" ->
+    "Joe [CH_JOE]". The longest name wins ("Joe sedan" is the sedan, not Joe)."""
+    pat, names = _name_patterns(reg)
+    if not pat or not text:
+        return text
+    def put(m):
+        word = m.group(1)
+        if word.lower() in FIRST_NAME_ALIASES and word[0].islower():
+            return word          # "soccer game" is not the person "Soccer Dad"
+        return f"{word} [{names[word.lower()]}]"
+    return pat.sub(put, text)
+
+
+def build_prompt(sentences: list[dict], first: int, last: int, reg: dict, *,
+                 style: str = "", bible: str = "", notes: str = "",
+                 min_hold: float = DEFAULT_MIN_HOLD, max_hold: float = DEFAULT_MAX_HOLD,
+                 previous: str = "", sets: dict | None = None) -> str:
+    """The self-contained prompt for sentences first..last (ids, inclusive).
+    ``sets``: places already defined by earlier chunks."""
+    ch, bg, ob = _ref_lines(reg)
+    rows = []
+    for s in sentences:
+        if first <= s["id"] <= last:
+            dur = (s["end_ms"] - s["start_ms"]) / 1000
+            rows.append(f"[{s['id']}] ({dur:.1f}s) {tag_names(s['text'], reg)}")
+    parts = [
+        "You are planning the pictures of a narrated video. Split the NARRATION below into "
+        "SCENES (one place, one stretch of story time) and SHOTS (one image each, held on "
+        "screen while its sentences are spoken). You decide WHAT each shot shows. You do not "
+        "write image prompts.",
+        f"HOLD LIMITS: a shot stays on screen at least {min_hold:g}s and at most {max_hold:g}s. "
+        "Each sentence below shows its spoken length in seconds; a shot's hold is the sum of its "
+        "sentences.",
+        "GROUPING: merge neighbouring sentences into one shot while they carry the same idea in "
+        "the same place. Start a new shot when the action, the person, the place or the point "
+        "changes. Start a new scene when the place or the time changes.",
+    ]
+    if notes.strip():
+        parts.append("CREATOR DIRECTION (follow it):\n" + tag_names(notes.strip(), reg))
+    if style.strip():
+        parts.append("VISUAL STYLE (for context only):\n" + style.strip())
+    if bible.strip():
+        parts.append("BIBLE (who and what exists in this story):\n" + bible.strip())
+    parts.append("CHARACTERS AND PEOPLE (use these ids in \"who\"):\n" + ("\n".join(ch) or "(none)"))
+    parts.append("PLACES (use these ids in \"place\"):\n" + ("\n".join(bg) or "(none)"))
+    parts.append("OBJECTS (use these ids in \"objects\"):\n" + ("\n".join(ob) or "(none)"))
+    parts.append("NAMES AND IDS: in the direction, the narration and the notes below, a name that "
+                 "is in the lists above is followed by its id in square brackets, e.g. \"Joe [CH_JOE]\". "
+                 "Use exactly that id for that name; never pick another person, place or object. When "
+                 "the id has versions (listed as \"also\"), choose the version that fits the time of the story.")
+    parts.append(FRAMING_GUIDE)
+    parts.append(PLACEMENT_GUIDE)
+    if sets:
+        parts.append("ALREADY DEFINED PLACES (reuse their slots and views; do not define them again):\n"
+                     + tag_names(describe_sets(sets), reg))
+    if previous.strip():
+        parts.append("WHAT WAS ALREADY PLANNED BEFORE THIS PART (do not repeat it; continue from it):\n"
+                     + tag_names(previous.strip(), reg))
+    parts.append(f"NARRATION, sentences {first} to {last} (each line: [number] (seconds) text):\n"
+                 + "\n".join(rows))
+    parts.append("REPLY FORMAT: one JSON object, nothing else.\n" + SCHEMA)
+    parts.append(SELF_CHECK)
+    return "\n\n".join(parts)
+
+
+# ---- parsing ---------------------------------------------------------------------
+
+def extract_json(text: str):
+    """The first complete JSON object in a chat reply (code fences and chat
+    text around it are ignored). Raises ValueError when there is none."""
+    text = re.sub(r"```(?:json)?", "", text)
+    start = text.find("{")
+    while start != -1:
+        depth, in_str, esc = 0, False, False
+        for i in range(start, len(text)):
+            c = text[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    in_str = False
+            elif c == '"':
+                in_str = True
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        return json.loads(text[start:i + 1])
+                    except ValueError:
+                        break
+        start = text.find("{", start + 1)
+    raise ValueError("no JSON object found in the reply")
+
+
+def _clean_ids(v) -> list[str]:
+    if isinstance(v, str):
+        v = [v]
+    return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
+
+
+def _clean_shot(sh: dict) -> dict:
+    pos = sh.get("positions")
+    pos = {str(k).strip(): str(v).strip() for k, v in pos.items() if str(k).strip() and str(v).strip()} \
+        if isinstance(pos, dict) else {}
+    out = {"from": sh.get("from"), "to": sh.get("to"),
+           "framing": str(sh.get("framing") or "").strip().lower(),
+           "action": str(sh.get("action") or "").strip(),
+           "who": _clean_ids(sh.get("who")), "positions": pos,
+           "moved": _clean_ids(sh.get("moved")), "objects": _clean_ids(sh.get("objects"))}
+    view = str(sh.get("view") or "").strip()
+    if view:
+        out["view"] = view
+    return out
+
+
+def parse_sets(data) -> dict:
+    """The 'sets' of a reply: {place id: {layout, slots, views}}, tolerant of shape."""
+    raw = data.get("sets") if isinstance(data, dict) else None
+    out: dict = {}
+    if not isinstance(raw, dict):
+        return out
+    for place, st in raw.items():
+        if not isinstance(st, dict):
+            continue
+        for key in ("slots", "views"):
+            if any(not isinstance(x, dict) for x in st.get(key) or []):
+                raise ValueError(f"set {place}: every entry of '{key}' must be an object "
+                                 + ('{"id": ..., "label": ...}' if key == "slots"
+                                    else '{"id": ..., "label": ..., "left_to_right": [slot ids]}'))
+        slots = [{"id": str(x.get("id") or "").strip(), "label": str(x.get("label") or "").strip()}
+                 for x in st.get("slots") or []]
+        views = [{"id": str(x.get("id") or "").strip(), "label": str(x.get("label") or "").strip(),
+                  "left_to_right": _clean_ids(x.get("left_to_right"))}
+                 for x in st.get("views") or []]
+        item = {"layout": str(st.get("layout") or "").strip(), "slots": slots, "views": views}
+        if str(st.get("new_ref") or "").strip():
+            item["new_ref"] = str(st["new_ref"]).strip()
+        out[str(place).strip()] = item
+    return out
+
+
+def parse_reply(text: str, with_sets: bool = False):
+    """Scenes from a reply (without ids; the code assigns them). With
+    ``with_sets`` returns (scenes, sets)."""
+    data = extract_json(text)
+    scenes = data.get("scenes") if isinstance(data, dict) else None
+    if not isinstance(scenes, list) or not scenes:
+        raise ValueError("the reply has no scenes[]")
+    out = []
+    for sc in scenes:
+        if not isinstance(sc, dict) or not isinstance(sc.get("shots"), list):
+            raise ValueError("every scene needs a shots[] list")
+        shots = []
+        for sh in sc["shots"]:
+            if not isinstance(sh, dict):
+                raise ValueError("a shot is not an object")
+            shots.append(_clean_shot(sh))
+        place = sc.get("place")
+        out.append({"place": (str(place).strip() or None) if place else None,
+                    "summary": str(sc.get("summary") or "").strip(),
+                    "status": str(sc.get("status") or "actual").strip().lower(),
+                    "shots": shots})
+    return (out, parse_sets(data)) if with_sets else out
+
+
+def number(scenes: list[dict], first_scene: int = 1) -> list[dict]:
+    """Assign ids: scenes S01.., shots S01_01.. (code owns ids)."""
+    for i, sc in enumerate(scenes, first_scene):
+        sc["id"] = f"S{i:02d}"
+        for j, sh in enumerate(sc["shots"], 1):
+            sh["id"] = f"{sc['id']}_{j:02d}"
+    return scenes
+
+
+def merge_chunks(parts: list[list[dict]]) -> list[dict]:
+    """Chunk results (each parsed, unnumbered) into one numbered plan."""
+    return number([sc for part in parts for sc in part])
+
+
+# ---- sets and placement -----------------------------------------------------------------
+
+def describe_sets(sets: dict) -> str:
+    lines = []
+    for place, st in sorted(sets.items()):
+        slots = ", ".join(f"{x['id']} ({x['label']})" if x["label"] else x["id"] for x in st["slots"]) or "none"
+        views = "; ".join(f"{v['id']}: {' | '.join(v['left_to_right'])}" for v in st["views"]) or "none"
+        lines.append(f"- {place}: slots: {slots}. views (left to right): {views}. layout: {st['layout'] or '-'}")
+    return "\n".join(lines)
+
+
+def place_name(ident: str) -> str:
+    """'BG_MAIN_STREET_CROSSWALK' -> 'main street crosswalk' (the same style the registry uses)."""
+    return re.sub(r"^BG_", "", ident).replace("_", " ").lower()
+
+
+def add_new_places(reg: dict, sets: dict | None) -> dict:
+    """A copy of the registry that also lists the places the planner proposed
+    (sets with a ``new_ref`` whose id the registry does not have)."""
+    out = {**reg, "refs": dict(reg["refs"]), "families": dict(reg["families"])}
+    for place, st in (sets or {}).items():
+        if isinstance(st, dict) and st.get("new_ref") and place not in out["refs"]:
+            out["refs"][place] = {"kind": "BG", "description": place_name(place), "always": False,
+                                  "family": place, "file": None, "new_ref": st["new_ref"]}
+            out["families"][place] = [place]
+    return out
+
+
+def merge_sets(base: dict, new: dict) -> list[str]:
+    """Add the places of ``new`` that ``base`` does not have. Returns the places
+    the reply defined a second time (kept as first defined)."""
+    again = []
+    for place, st in new.items():
+        if place in base:
+            again.append(place)
+        else:
+            base[place] = st
+    return again
+
+
+def validate_sets(sets: dict, reg: dict | None = None) -> list[dict]:
+    faults = []
+    for place, st in sets.items():
+        def f(level, msg):
+            faults.append({"level": level, "id": place, "msg": msg, "shots": [], "scenes": []})
+        if reg is not None and place not in reg["refs"]:
+            if not st.get("new_ref"):
+                f("error", f"set {place}: not in the PLACES list. For a new place add a \"new_ref\" sentence "
+                           f"describing the empty place, or use a place from the list")
+            elif not NEW_PLACE_ID.match(place):
+                f("error", f"set {place}: a new place id must be BG_ followed by capital letters, digits and "
+                           f"underscores only")
+            elif len(st["new_ref"]) > NEW_REF_MAX:
+                f("error", f"set {place}: new_ref is {len(st['new_ref'])} characters; at most {NEW_REF_MAX}")
+        elif reg is not None and reg["refs"][place]["kind"] != "BG":
+            f("error", f"set {place}: not a BG_ reference in the registry")
+        if st.get("new_ref") and (reg is None or place in reg["refs"]) and reg is not None \
+                and not reg["refs"][place].get("new_ref"):
+            f("warning", f"set {place}: new_ref is ignored because this place already exists")
+        ids = [x["id"] for x in st["slots"]]
+        if any(not i for i in ids) or len(set(ids)) != len(ids):
+            f("error", f"set {place}: slot ids must be present and different")
+        if not st["layout"]:
+            f("warning", f"set {place}: no layout sentence")
+        if st["slots"] and not st["views"]:
+            f("error", f"set {place}: has slots but no view (needed to say left and right)")
+        for v in st["views"]:
+            if not v["id"] or any(x not in ids for x in v["left_to_right"]):
+                f("error", f"set {place}: view {v['id']!r} lists a slot that is not defined")
+    return faults
+
+
+def describe_placement(st: dict, view_id: str | None, positions: dict) -> str:
+    """Words for a shot's placement, e.g. 'front passenger seat: CH_B (left of frame); driver seat: CH_A (right)'.
+    Left and right come from the view, never from the model."""
+    view = next((v for v in st["views"] if v["id"] == view_id), None) or (st["views"][0] if st["views"] else None)
+    label = {x["id"]: (x["label"] or x["id"]) for x in st["slots"]}
+    order = [x for x in (view["left_to_right"] if view else []) if x in positions]
+    n = len(order)
+    names = {1: ["centre"], 2: ["left", "right"], 3: ["left", "centre", "right"]}
+    out = []
+    for i, slot in enumerate(order):
+        side = names.get(n, [f"{k + 1} of {n} from the left" for k in range(n)])[i]
+        out.append(f"{label.get(slot, slot)}: {positions[slot]} ({side} of frame)")
+    out += [f"{label.get(sl, sl)}: {who}" for sl, who in positions.items() if sl not in order]
+    return "; ".join(out)
+
+
+# ---- validation --------------------------------------------------------------------
+
+def _fault(level, ident, msg, shots=(), scenes=()):
+    return {"level": level, "id": ident, "msg": msg,
+            "shots": list(shots), "scenes": list(scenes)}
+
+
+def validate(scenes: list[dict], sentences: list[dict], reg: dict | None = None, *,
+             min_hold: float = DEFAULT_MIN_HOLD, max_hold: float = DEFAULT_MAX_HOLD,
+             first: int | None = None, last: int | None = None,
+             sets: dict | None = None) -> list[dict]:
+    """Faults of a numbered plan. Each fault names ids so a fix can target them.
+    ``first``/``last`` limit coverage to a chunk (default: the whole script).
+    ``sets`` (places defined so far) switches on the slot and position checks."""
+    by_id = {s["id"]: s for s in sentences}
+    first = first if first is not None else sentences[0]["id"]
+    last = last if last is not None else sentences[-1]["id"]
+    faults: list[dict] = []
+    nxt = first
+    prev_id = None
+    refs = (reg or {}).get("refs", {})
+    run_framing, run_len, prev_place = None, 0, "\0"
+    for sc in scenes:
+        slot_of: dict[str, str] = {}
+        scene_variants: dict[str, set] = {}
+        mix_warned = False
+        st = (sets or {}).get(sc.get("place")) if sets is not None and sc.get("place") else None
+        if sets is not None and sc.get("place") and st is None and any(sh.get("who") for sh in sc["shots"]):
+            faults.append(_fault("error", sc["id"], f"scene {sc['id']}: place {sc['place']} has no set "
+                                                    f"(define its slots and views in 'sets')", scenes=[sc["id"]]))
+        if not sc.get("place") and any(sh.get("who") for sh in sc["shots"]):
+            faults.append(_fault("error", sc["id"], f"scene {sc['id']}: people are shown but the scene has no place. "
+                                 f"Pick the place from the PLACES list or define a NEW place in \"sets\" (with a "
+                                 f"\"new_ref\"), make it the scene's place, and give every person a slot in "
+                                 f"positions in every shot of the scene. Replace the shots {', '.join(sh['id'] for sh in sc['shots'])} "
+                                 f"with the same sentences", [sh["id"] for sh in sc["shots"]], [sc["id"]]))
+        new_place = sc.get("place") != prev_place
+        prev_place = sc.get("place")
+        if not sc["shots"]:
+            faults.append(_fault("error", sc["id"], f"scene {sc['id']} has no shots", scenes=[sc["id"]]))
+        place = sc.get("place")
+        if place and reg is not None:
+            r = refs.get(place)
+            if r is None:
+                faults.append(_fault("error", sc["id"], f"scene {sc['id']}: place {place} is not in the registry",
+                                     scenes=[sc["id"]]))
+            elif r["kind"] != "BG":
+                faults.append(_fault("error", sc["id"], f"scene {sc['id']}: place {place} is not a BG_ reference",
+                                     scenes=[sc["id"]]))
+        for sh in sc["shots"]:
+            sid = sh["id"]
+            a, b = sh.get("from"), sh.get("to")
+            ok = all(isinstance(v, int) and not isinstance(v, bool) for v in (a, b))
+            if not ok or a > b or a < first or b > last or a not in by_id or b not in by_id:
+                faults.append(_fault("error", sid, f"{sid}: from/to must be sentence numbers {first}-{last} with from <= to "
+                                                   f"(got {a!r}-{b!r})", [sid], [sc["id"]]))
+                prev_id = sid
+                continue
+            if a != nxt:
+                kind = "gap" if a > nxt else "overlap"
+                lo, hi = (nxt, a - 1) if a > nxt else (a, nxt - 1)
+                faults.append(_fault("error", sid, f"{kind} at sentences {lo}-{hi} before {sid}"
+                                                   + (f" (after {prev_id})" if prev_id else ""),
+                                     [x for x in (prev_id, sid) if x], [sc["id"]]))
+            nxt = b + 1
+            prev_id = sid
+            hold = (by_id[b]["end_ms"] - by_id[a]["start_ms"]) / 1000
+            n_sent = b - a + 1
+            if hold > max_hold:
+                lvl = "error" if n_sent > 1 else "warning"
+                faults.append(_fault(lvl, sid, f"{sid}: holds {hold:.1f}s, over the {max_hold:g}s limit"
+                                               + (" - split it between sentences" if n_sent > 1
+                                                  else " (one sentence; cannot be split)"), [sid], [sc["id"]]))
+            elif hold < min_hold:
+                faults.append(_fault("warning", sid, f"{sid}: holds {hold:.1f}s, under the {min_hold:g}s minimum - "
+                                                     f"join it to a neighbour if the idea is the same", [sid], [sc["id"]]))
+            if not sh.get("action"):
+                faults.append(_fault("error", sid, f"{sid}: no action", [sid], [sc["id"]]))
+            elif len(sh["action"]) > ACTION_WARN_CHARS:
+                faults.append(_fault("warning", sid, f"{sid}: action is {len(sh['action'])} characters; "
+                                                     f"keep it to ONE visible action", [sid], [sc["id"]]))
+            if reg is not None:
+                fams: dict[str, set] = {}
+                for ref in sh.get("who", []):
+                    if ref in refs:
+                        fams.setdefault(refs[ref]["family"], set()).add(ref)
+                        scene_variants.setdefault(refs[ref]["family"], set()).add(ref)
+                for fam, ids in fams.items():
+                    if len(ids) > 1:
+                        faults.append(_fault("warning", sid, f"{sid}: {' and '.join(sorted(ids))} are versions of the "
+                                                             f"same person but both are in one shot", [sid], [sc["id"]]))
+                if not mix_warned:
+                    for fam, ids in scene_variants.items():
+                        if len(ids) > 1:
+                            faults.append(_fault("warning", sid, f"scene {sc['id']}: {' and '.join(sorted(ids))} both "
+                                                                 f"appear; check the version is right in every shot",
+                                                 [sid], [sc["id"]]))
+                            mix_warned = True
+                            break
+            fr = sh.get("framing")
+            if fr not in FRAMINGS:
+                faults.append(_fault("error", sid, f"{sid}: framing must be wide, medium or tight (got {fr!r})",
+                                     [sid], [sc["id"]]))
+            else:
+                if fr == "tight" and len(sh.get("who", [])) > 2:
+                    faults.append(_fault("warning", sid, f"{sid}: tight framing with {len(sh['who'])} people; "
+                                                         f"tight shows one subject, at most two", [sid], [sc["id"]]))
+                if new_place and sh is sc["shots"][0] and sc.get("place") and fr != "wide":
+                    faults.append(_fault("warning", sid, f"{sid}: the first shot in a new place should be wide",
+                                         [sid], [sc["id"]]))
+                run_len = run_len + 1 if fr == run_framing else 1
+                run_framing = fr
+                if run_len == SAME_FRAMING_RUN + 1:
+                    faults.append(_fault("warning", sid, f"{sid}: more than {SAME_FRAMING_RUN} {fr} shots in a row; "
+                                                         f"vary the framing", [sid], [sc["id"]]))
+            if st is not None and not st["slots"] and sh.get("positions"):
+                faults.append(_fault("error", sid, f"{sid}: positions are given but {sc['place']} has no slots; "
+                                                   f"define its slots in 'sets' or leave positions empty",
+                                     [sid], [sc["id"]]))
+            if st is not None and st["slots"]:
+                ids = [x["id"] for x in st["slots"]]
+                pos, moved = sh.get("positions", {}), set(sh.get("moved", []))
+                if sh.get("view") and sh["view"] not in [v["id"] for v in st["views"]]:
+                    faults.append(_fault("error", sid, f"{sid}: view {sh['view']!r} is not a view of {sc['place']}",
+                                         [sid], [sc["id"]]))
+                for slot in pos:
+                    if slot not in ids:
+                        faults.append(_fault("error", sid, f"{sid}: slot {slot!r} is not a slot of {sc['place']} "
+                                                           f"(slots: {', '.join(ids)})", [sid], [sc["id"]]))
+                who = sh.get("who", [])
+                holders = list(pos.values())
+                for person in who:
+                    if person not in holders:
+                        faults.append(_fault("error", sid, f"{sid}: {person} is in the shot but has no slot in positions",
+                                             [sid], [sc["id"]]))
+                for person in set(holders):
+                    if person not in who:
+                        faults.append(_fault("error", sid, f"{sid}: {person} has a slot but is not in 'who'",
+                                             [sid], [sc["id"]]))
+                    if holders.count(person) > 1:
+                        faults.append(_fault("error", sid, f"{sid}: {person} is in more than one slot",
+                                             [sid], [sc["id"]]))
+                for slot, person in pos.items():
+                    before = slot_of.get(person)
+                    if before and before != slot and person not in moved:
+                        faults.append(_fault("error", sid, f"{sid}: {person} changes from slot {before} to {slot} "
+                                                           f"but is not listed in 'moved'", [sid], [sc["id"]]))
+                    slot_of[person] = slot
+                for person in moved:
+                    if person not in pos.values():
+                        faults.append(_fault("warning", sid, f"{sid}: {person} is listed in 'moved' but has no slot",
+                                             [sid], [sc["id"]]))
+            if reg is not None:
+                for key, want in (("who", {"CH", "other"}), ("objects", {"OBJ"})):
+                    for ref in sh.get(key, []):
+                        r = refs.get(ref)
+                        if r is None:
+                            faults.append(_fault("error", sid, f"{sid}: {ref} in {key} is not in the registry",
+                                                 [sid], [sc["id"]]))
+                        elif r["kind"] not in want:
+                            faults.append(_fault("error", sid, f"{sid}: {ref} cannot be in {key}", [sid], [sc["id"]]))
+            low = [i for i in range(a, b + 1) if by_id[i].get("flagged")]
+            if low:
+                faults.append(_fault("warning", sid, f"{sid}: timing of sentence(s) {', '.join(map(str, low))} is "
+                                                     f"uncertain (low alignment confidence)", [sid], [sc["id"]]))
+    if nxt != last + 1:
+        faults.append(_fault("error", prev_id or "plan", f"sentences {nxt}-{last} are not covered by any shot",
+                             [prev_id] if prev_id else []))
+    if sets is not None:
+        faults.extend(seating_faults(scenes, sets))
+    return faults
+
+
+_SEAT_WORDS = re.compile(r"\b(chair|seat|stool|bench|sofa|couch|booth|passenger|driver)\b", re.I)
+_SIT_VERBS = re.compile(r"\b(sit|sits|sitting|seated|sat)\b", re.I)
+
+
+def _seat_slots(st: dict | None) -> tuple[set, bool]:
+    """(ids of the slots that are seats, whether the place also has a standing slot)."""
+    if not st:
+        return set(), False
+    seats = {x["id"] for x in st.get("slots", []) if _SEAT_WORDS.search(str(x.get("label") or x["id"]))}
+    return seats, any(x["id"] not in seats for x in st.get("slots", []))
+
+
+def seating_faults(scenes: list[dict], sets: dict | None) -> list[dict]:
+    """Too many shots in a row where everybody sits (an error naming the shots
+    after the allowed run) and too large a share of seated shots (a warning).
+    Places with no standing slot (a car, two chairs) are left out: nobody can stand there."""
+    seated_flags: list[tuple[dict, dict, bool]] = []
+    for sc in scenes:
+        st = (sets or {}).get(sc.get("place")) if sc.get("place") else None
+        seats, can_stand = _seat_slots(st)
+        exempt = st is not None and not can_stand
+        for sh in sc["shots"]:
+            pos = sh.get("positions") or {}
+            if exempt:
+                seated = False
+            elif pos:
+                seated = sum(slot in seats for slot in pos) * 2 >= len(pos)     # at least half of them sit
+            else:
+                seated = bool(_SIT_VERBS.search(sh.get("action", "")))
+            seated_flags.append((sc, sh, seated))
+    faults, run = [], []
+    for sc, sh, seated in seated_flags + [(None, None, False)]:
+        if seated:
+            run.append((sc, sh))
+            continue
+        if len(run) > MAX_SEATED_RUN:
+            tail = run[MAX_SEATED_RUN:]
+            ids = [x[1]["id"] for x in tail]
+            faults.append(_fault(
+                "error", ids[0],
+                f"{ids[0]} to {ids[-1]}: {len(run)} shots in a row where most people are seated (the limit is "
+                f"{MAX_SEATED_RUN}). Change the shots {', '.join(ids)}: show the action standing, walking or "
+                f"working (use a standing slot of the place and list the person in 'moved'), or in another place "
+                f"where the narration allows (outside, the street, a car, work). Keep the same sentences. The shots after these stay as they are, so list a person in 'moved' again if they sit back down.",
+                ids, sorted({x[0]["id"] for x in tail})))
+        run = []
+    total = len(seated_flags)
+    n = sum(1 for _, _, f in seated_flags if f)
+    if total >= 10 and n / total > MAX_SEATED_SHARE:
+        faults.append(_fault("warning", "plan", f"{n} of {total} shots ({n / total:.0%}) show most people seated; "
+                             f"vary the actions and the places"))
+    return faults
+
+
+# ---- fix: only the faulty items -------------------------------------------------------
+
+FIX_SCHEMA = """{
+  "fixes": [
+    {"replaces": ["S03_02", "S03_03"],
+     "shots": [ {"from": 14, "to": 16, "framing": "medium", "action": "...", "who": [], "positions": {}, "moved": [], "objects": []} ]},
+    {"scene": "S03", "place": "BG_... or null", "summary": "...", "status": "actual"},
+    {"sets": {"BG_...": {"layout": "...", "slots": [{"id": "chair_1", "label": "first chair at the table"}],
+                         "views": [{"id": "wide", "label": "from the doorway", "left_to_right": ["chair_1"]}],
+                         "new_ref": "only for a NEW place"}}}
+    (in "positions" the KEY is the slot id and the VALUE is the person id: {"chair_1": "CH_..."})
+  ]
+}"""
+
+
+def build_fix_prompt(scenes: list[dict], faults: list[dict], sentences: list[dict], reg: dict, *,
+                     min_hold: float = DEFAULT_MIN_HOLD, max_hold: float = DEFAULT_MAX_HOLD,
+                     sets: dict | None = None) -> str:
+    """A prompt about ONLY the faulty shots and scenes, plus the neighbours a
+    coverage fault needs. The model returns only those items."""
+    errs = [f for f in faults if f["level"] == "error"]
+    bad_shots = list(dict.fromkeys(s for f in errs for s in f["shots"]))
+    bad_scenes = list(dict.fromkeys(s for f in errs for s in f["scenes"] if not f["shots"]))
+    by_id = {s["id"]: s for s in sentences}
+    flat = [(sc, sh) for sc in scenes for sh in sc["shots"]]
+    out = ["Some items of the plan you made have faults. Correct ONLY the items below. "
+           "Do not return any other item.", ""]
+    out.append("FAULTS:\n" + "\n".join(f"- {f['msg']}" for f in errs))
+    pairs = []
+    shot_by_id = {sh["id"]: sh for sc in scenes for sh in sc["shots"]}
+    for f in errs:
+        if len(f["shots"]) == 2 and all(i in shot_by_id for i in f["shots"]):
+            x, y = (shot_by_id[i] for i in f["shots"])
+            if all(isinstance(v.get(k), int) for v in (x, y) for k in ("from", "to")):
+                pairs.append(f"- {f['shots'][0]} and {f['shots'][1]} must be replaced TOGETHER: your replacement "
+                             f"must cover sentences {min(x['from'], y['from'])}-{max(x['to'], y['to'])} exactly.")
+    if pairs:
+        out.append("HOW TO FIX THE GAPS AND OVERLAPS:\n" + "\n".join(pairs))
+    out.append("")
+    out.append("THE ITEMS TO CORRECT (current content):")
+    for sc, sh in flat:
+        if sh["id"] in bad_shots:
+            a, b = sh.get("from"), sh.get("to")
+            out.append(f"{sh['id']} (scene {sc['id']}, place {sc.get('place')}): " + json.dumps(
+                {k: sh.get(k) for k in ("from", "to", "framing", "view", "action", "who", "positions", "moved",
+                                        "objects") if k in sh}, ensure_ascii=False))
+            if isinstance(a, int) and isinstance(b, int) and a in by_id and b in by_id:
+                for i in range(a, b + 1):
+                    s = by_id[i]
+                    out.append(f"    [{i}] ({(s['end_ms'] - s['start_ms']) / 1000:.1f}s) {s['text']}")
+    for sc in scenes:
+        if sc["id"] in bad_scenes:
+            out.append(f"scene {sc['id']}: " + json.dumps({k: sc.get(k) for k in ("place", "summary", "status")},
+                                                          ensure_ascii=False))
+    places = {sc.get("place") for sc in scenes if sc.get("place")
+              and (sc["id"] in bad_scenes or any(sh["id"] in bad_shots for sh in sc["shots"]))}
+    if sets is not None:
+        known = {p: sets[p] for p in places if p in sets}
+        if known:
+            out.append("")
+            out.append("THE SETS OF THESE PLACES:\n" + describe_sets(known))
+        missing = sorted(p for p in places if p not in sets)
+        if missing:
+            out.append("")
+            out.append("THESE PLACES HAVE NO SET YET (define each in 'sets'): " + ", ".join(missing))
+    ids = sorted({r for r in reg["refs"]})
+    out.append("")
+    out.append(f"HOLD LIMITS: {min_hold:g}s to {max_hold:g}s per shot. Valid ids: " + ", ".join(ids))
+    out.append("")
+    if any("no place" in f["msg"] or "NEW place" in f["msg"] for f in errs):
+        out.append(NEW_PLACES_GUIDE)
+        out.append("")
+    out.append("RULES: a replacement for one or more consecutive shots must cover exactly the same "
+               "sentence numbers as the shots it replaces, with no gap or overlap. A shot may be "
+               "split into several or joined with a neighbour listed above. Reply with one JSON "
+               "object only:\n" + FIX_SCHEMA)
+    return "\n".join(out)
+
+
+def apply_fix(scenes: list[dict], reply_text: str, sets: dict | None = None,
+              notes: list[str] | None = None) -> tuple[list[dict], list[str]]:
+    """Merge a fix reply into the plan. Returns (new plan, problems). When there
+    are problems the plan (and ``sets``) are returned unchanged. A fix may add or
+    replace the set of a place when ``sets`` is given."""
+    problems: list[str] = []
+    try:
+        data = extract_json(reply_text)
+    except ValueError as exc:
+        return scenes, [str(exc)]
+    fixes = data.get("fixes") if isinstance(data, dict) else None
+    if not isinstance(fixes, list) or not fixes:
+        return scenes, ["the reply has no fixes[]"]
+    new = json.loads(json.dumps(scenes))
+    new_sets: dict = {}
+    for fx in fixes:
+        if not isinstance(fx, dict):
+            problems.append("a fix is not an object")
+            continue
+        if "sets" in fx:
+            if sets is None:
+                problems.append("this plan has no sets to change")
+            else:
+                try:
+                    new_sets.update(parse_sets({"sets": fx["sets"]}))
+                except ValueError as exc:
+                    problems.append(str(exc))
+            continue
+        if "replaces" in fx:
+            ids = fx.get("replaces")
+            if not isinstance(ids, list) or not ids:
+                problems.append("'replaces' must list shot ids")
+                continue
+            loc = [(si, hi) for si, sc in enumerate(new) for hi, sh in enumerate(sc["shots"]) if sh.get("id") in ids]
+            if len(loc) != len(set(ids)):
+                problems.append(f"unknown shot id in {ids}")
+                continue
+            if len({si for si, _ in loc}) != 1 or [h for _, h in loc] != list(range(loc[0][1], loc[0][1] + len(loc))):
+                problems.append(f"{ids} are not consecutive shots of one scene")
+                continue
+            si, h0 = loc[0]
+            old = new[si]["shots"][h0:h0 + len(loc)]
+            try:
+                repl = parse_reply(json.dumps({"scenes": [{"shots": fx.get("shots")}]}))[0]["shots"]
+            except ValueError as exc:
+                problems.append(f"{ids}: {exc}")
+                continue
+            if not repl:
+                problems.append(f"{ids}: no replacement shots")
+                continue
+            if (repl[0]["from"], repl[-1]["to"]) != (old[0]["from"], old[-1]["to"]):
+                problems.append(f"{ids}: the replacement must cover sentences {old[0]['from']}-{old[-1]['to']}")
+                continue
+            new[si]["shots"][h0:h0 + len(loc)] = repl
+            for sh in repl:
+                sh["_fixed"] = True
+        elif "scene" in fx:
+            sc = next((s for s in new if s["id"] == fx["scene"]), None)
+            if sc is None:
+                problems.append(f"unknown scene {fx['scene']}")
+                continue
+            if "place" in fx:
+                sc["place"] = (str(fx["place"]).strip() or None) if fx["place"] else None
+            for k in ("summary", "status"):
+                if k in fx:
+                    sc[k] = str(fx[k]).strip()
+        else:
+            problems.append("a fix needs 'replaces', 'scene' or 'sets'")
+    if problems:
+        return scenes, problems
+    if sets is not None:
+        sets.update(new_sets)
+    for sc in new:                        # the shot after a replaced block was not part of the fix:
+        shots = sc["shots"]               # a person it moves is moved because of the fix, so note it
+        last = {}                          # person -> slot, from the replaced shots
+        for sh in shots:
+            if sh.get("_fixed"):
+                last.update({who: k for k, who in (sh.get("positions") or {}).items()})
+            else:
+                for k, who in (sh.get("positions") or {}).items():
+                    if who in last:
+                        if last[who] != k and who not in sh.get("moved", []):
+                            sh.setdefault("moved", []).append(who)
+                            if notes is not None:
+                                notes.append(f"{who} is now listed in 'moved' in a shot after the fix "
+                                             f"(it moves from {last[who]} to {k})")
+                        last.pop(who)          # only the first shot after the fix needs the note
+        for sh in shots:
+            sh.pop("_fixed", None)
+    for sc in new:                        # renumber shot ids inside scenes
+        for j, sh in enumerate(sc["shots"], 1):
+            sh["id"] = f"{sc['id']}_{j:02d}"
+    return new, []
+
+
+# ---- files ---------------------------------------------------------------------------
+
+def save(pdir, scenes: list[dict], approved: bool = False, sets: dict | None = None) -> Path:
+    out = Path(pdir) / PLAN_DIR
+    out.mkdir(parents=True, exist_ok=True)
+    p = out / BREAKDOWN_FILE
+    p.write_text(json.dumps({"approved": approved, "sets": sets or {}, "scenes": scenes}, indent=1,
+                            ensure_ascii=False),
+                 encoding="utf-8")
+    return p
+
+
+def load(pdir) -> dict | None:
+    p = Path(pdir) / PLAN_DIR / BREAKDOWN_FILE
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None

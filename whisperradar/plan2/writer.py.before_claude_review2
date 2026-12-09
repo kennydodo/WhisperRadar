@@ -1,0 +1,247 @@
+"""Step 4: the prompt-writer pass. The planner decided WHAT is in each shot; this
+pass writes the image prompt for it under the channel's policy, with any model.
+
+Same loop as the breakdown: a prompt for a group of shots, one JSON reply,
+code validates, and a fix prompt carries only the faulty shots. The policy is
+text in the prompt AND checked by code, so a model that ignores it is caught.
+"""
+from __future__ import annotations
+
+import json
+import re
+
+from . import breakdown as B, export as X
+
+GROUP_SHOTS = 30
+
+POLICY = """CHANNEL POLICY (applies to every prompt):
+1. READABLE TEXT: the picture has no readable words at all: no signs, labels, captions, logos, book or
+   screen text, no speech bubbles. A sign, banner, label, document or notebook is drawn blank
+   or turned away. Never write quoted words or "reading ..." / "labeled ..." / "says ..." in a prompt.
+2. FIGURES: a figure (amount, percentage, rate, date) from the narration may be shown in only one way:
+   on the screen of a phone, laptop, tablet or calculator that the viewer can see, with the figure
+   exactly as the narration says it. Never on paper, a check, a receipt, a document, a sign or any
+   other prop (those are drawn blank). If no device fits the moment, leave the figure out of the
+   prompt and show the action without it. Never invent a figure the narration does not say.
+3. CONTENT: nothing an image generator refuses. Dark or painful moments are shown by implication
+   (faces, posture, a closed door), never graphic.
+4. ACTION: one believable everyday moment, no metaphor made literal, no filler gesture. Every person
+   and object does what the row says, and the people keep their positions."""
+
+SCHEMA = """{"prompts": [{"id": "S01_01", "prompt": "..."}]}"""
+
+_ID = re.compile(r"\b((?:CH|BG|OBJ)_[A-Z0-9]+(?:_[A-Z0-9]+)*)\b")
+_TAGGED = re.compile(r"\(((?:CH|BG|OBJ)_[A-Z0-9]+(?:_[A-Z0-9]+)*)\)")
+_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?"
+# amounts, percentages, comma or decimal numbers, dates; bare numbers (house numbers, ages) are not figures
+_FIGURE = re.compile(rf"[$\u20ac\u00a3]\d[\d,]*(?:\.\d+)?|\d[\d,.]*\s?%|\d{{1,3}}(?:,\d{{3}})+|\d+\.\d+|"
+                     rf"{_MONTH} \d+|\d+(?:st|nd|rd|th)\b|\d+(?= (?:dollars?|percent|per cent)\b)")
+_TEXTY = re.compile(r"\"|“|\b(?:reads|reading|says|saying|labell?ed|captioned|inscribed|written)\b", re.I)
+
+
+def _norm(tok: str) -> str:
+    return re.sub(r"[^\d.]", "", tok).rstrip(".")
+
+
+_UNITS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+    "seventeen eighteen nineteen".split())}
+_UNITS.update({"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8,
+               "ninth": 9, "tenth": 10, "eleventh": 11, "twelfth": 12, "thirteenth": 13, "fourteenth": 14,
+               "fifteenth": 15, "sixteenth": 16, "seventeenth": 17, "eighteenth": 18, "nineteenth": 19,
+               "twentieth": 20, "thirtieth": 30})
+_TENS = {w: 10 * (i + 2) for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split())}
+_WORD = re.compile(r"[a-z]+(?:-[a-z]+)?")
+
+
+def _spoken_numbers(text: str) -> set[str]:
+    """Numbers said in words ("four thousand", "three seventy-five", "point three") as digit strings."""
+    toks = re.findall(r"[a-z]+|\d[\d,.]*|[.,;:!?]", text.lower().replace("-", " "))
+    out, cur, total, seen, i = set(), 0, 0, False, 0
+    def flush():
+        nonlocal cur, total, seen
+        if seen:
+            out.add(str(total + cur))
+        cur = total = 0
+        seen = False
+    while i < len(toks):
+        t = toks[i]
+        if t in _UNITS:
+            if i and toks[i - 1] in _UNITS:
+                flush()
+            cur += _UNITS[t]; seen = True
+        elif t in _TENS:
+            cur += _TENS[t]; seen = True
+        elif t == "hundred" and seen:
+            cur = (cur or 1) * 100
+        elif t in ("thousand", "million") and seen:
+            total += (cur or 1) * (1000 if t == "thousand" else 1_000_000); cur = 0
+        elif t == "point" and seen:
+            flush_val = total + cur
+            j, frac = i + 1, ""
+            while j < len(toks) and toks[j] in _UNITS and _UNITS[toks[j]] < 10:
+                frac += str(_UNITS[toks[j]]); j += 1
+            if frac:
+                out.add(f"{flush_val}.{frac}"); cur = total = 0; seen = False; i = j; continue
+            flush()
+        elif t == "and" and seen:
+            pass
+        else:
+            flush()
+        i += 1
+    flush()
+    return out
+
+
+def _figures(text: str) -> set[str]:
+    out = set()
+    for m in _FIGURE.finditer(text):
+        tok = m.group(0)
+        if re.match(_MONTH, tok):                      # "October 4": the day is the figure
+            tok = tok.split()[-1]
+        n = _norm(tok)
+        if n:
+            out.add(n)
+    return out
+
+
+def _said(text: str) -> set[str]:
+    """Figures the narration says, as digits or in words."""
+    return _figures(text) | _spoken_numbers(text)
+
+
+def group_shots(flat: list, size: int = GROUP_SHOTS) -> list[list]:
+    """Groups of whole scenes, about ``size`` shots each."""
+    out, cur, n = [], [], 0
+    last = None
+    for item in flat:
+        sc = item["scene"]["id"]
+        if n >= size and sc != last:
+            out.append(cur)
+            cur, n = [], 0
+        cur.append(item)
+        n += 1
+        last = sc
+    if cur:
+        out.append(cur)
+    return out
+
+
+def items(breakdown: dict, sentences: list[dict], reg: dict, *, style: str = "",
+          max_refs: int = X.DEFAULT_MAX_REFS, flow_limit: int = X.FLOW_LIMIT) -> tuple[list[dict], int]:
+    """One entry per shot: its facts, its refs and a draft prompt. Also the prompt budget."""
+    sets = breakdown.get("sets", {})
+    reg = B.add_new_places(reg, sets)
+    budget = flow_limit - (len(style.strip()) + 1 if style.strip() else 0) - 5
+    by_id = {s["id"]: s for s in sentences}
+    out, seen = [], set()
+    for sc in breakdown["scenes"]:
+        place = sc.get("place")
+        st = sets.get(place) if place else None
+        for sh in sc["shots"]:
+            refs, _ = X.shot_refs(sh, place, max_refs)
+            sh2 = {**sh, "objects": [o for o in sh.get("objects", []) if o in refs]}
+            draft = X.build_prompt(sh2, sc, st, reg, refs, budget=budget, first_in_scene=sc["id"] not in seen)
+            seen.add(sc["id"])
+            narr = " ".join(by_id[i]["text"] for i in range(sh["from"], sh["to"] + 1) if i in by_id)
+            out.append({"id": sh["id"], "scene": sc, "shot": sh2, "refs": refs, "draft": draft, "narration": narr,
+                        "place_title": X._title(reg, place) if place else ""})
+    return out, budget
+
+
+def build_prompt(group: list[dict], budget: int, *, previous: str = "") -> str:
+    rows = []
+    for it in group:
+        figs = sorted(_said(it["narration"]))
+        rows.append(f"{it['id']} [{it['shot'].get('framing')}] refs: {', '.join(it['refs'])}\n"
+                    f"  narration: {it['narration']}\n"
+                    f"  figures in the narration: {', '.join(figs) if figs else 'none'}\n"
+                    f"  draft: {it['draft']}")
+    return (
+        "You write the final image prompt for each shot of a storyboard. The storyboard already decided who "
+        "is in each shot, where, who stands where and what happens. Keep all of that. Your job is to say it "
+        "clearly as one picture and to obey the channel policy.\n\n" + POLICY + "\n\n"
+        f"RULES\n- Each prompt is at most {budget} characters (hard limit) and describes content only: no style words, "
+        "the channel style is added separately.\n"
+        "- Start from the draft: keep its framing, place, positions and camera. Name every ref right after the words "
+        "that describe it as `Name (REF_ID)`, spelled exactly, for exactly the refs listed for the shot and no other "
+        "ids. Do not attach an id to anyone or anything not in the shot.\n"
+        "- Keep each person on the side of the frame the draft gives.\n"
+        "- Reply with ONE json code block and nothing else: " + SCHEMA + "\n\n"
+        "SHOTS\n" + "\n\n".join(rows))
+
+
+def parse_reply(text: str) -> dict[str, str]:
+    data = B.extract_json(text)
+    rows = data.get("prompts") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("the reply has no prompts[]")
+    out = {}
+    for r in rows:
+        if not isinstance(r, dict) or not r.get("id") or not isinstance(r.get("prompt"), str):
+            raise ValueError("every entry needs an id and a prompt string")
+        out[str(r["id"])] = r["prompt"].strip()
+    return out
+
+
+def check_prompt(it: dict, text: str, budget: int) -> list[str]:
+    """What is wrong with one written prompt (empty list = fine)."""
+    bad = []
+    if not text:
+        return ["the prompt is empty"]
+    if len(text) > budget:
+        bad.append(f"{len(text)} characters, the limit is {budget}")
+    tags = set(_TAGGED.findall(text))
+    for i in it["refs"]:
+        if i not in tags:
+            bad.append(f"ref {i} is attached to the shot but not named as (ID) in the prompt")
+    for i in set(_ID.findall(text)) - set(it["refs"]):
+        bad.append(f"{i} is not a ref of this shot; remove it")
+    plain = _TAGGED.sub("", text)
+    if it["place_title"]:
+        plain = plain.replace(it["place_title"], "")
+    if _TEXTY.search(plain):
+        bad.append("it asks for readable text (quotes, reading, says, labeled, written); draw signs, labels and documents blank")
+    figs = _figures(plain)
+    allowed = _said(it["narration"])
+    for f in sorted(figs - allowed):
+        bad.append(f"the figure {f} is not in the narration; never invent figures")
+    if figs and not any(w in plain.lower() for w in X.DEVICE_WORDS):
+        bad.append("it shows a figure without a phone, laptop, tablet or calculator screen carrying it; "
+                   "put it on a visible device screen or leave the figure out")
+    if plain.count("$") or plain.count("%"):
+        if not any(w in plain.lower() for w in X.DEVICE_WORDS):
+            bad.append("an amount or percentage is written in the prompt with no device screen carrying it")
+    return bad
+
+
+def validate(group: list[dict], written: dict[str, str], budget: int) -> dict[str, list[str]]:
+    """shot id -> faults, only for shots with faults."""
+    faults: dict[str, list[str]] = {}
+    ids = {it["id"] for it in group}
+    for it in group:
+        if it["id"] not in written:
+            faults[it["id"]] = ["no prompt for this shot"]
+        else:
+            f = check_prompt(it, written[it["id"]], budget)
+            if f:
+                faults[it["id"]] = f
+    for extra in sorted(set(written) - ids):
+        faults[extra] = ["this id is not in this group; remove it"]
+    return faults
+
+
+def build_fix_prompt(group: list[dict], written: dict[str, str], faults: dict[str, list[str]], budget: int) -> str:
+    by = {it["id"]: it for it in group}
+    rows = []
+    for sid, f in faults.items():
+        it = by.get(sid)
+        if not it:
+            continue
+        rows.append(f"{sid} [{it['shot'].get('framing')}] refs: {', '.join(it['refs'])}\n"
+                    f"  narration: {it['narration']}\n"
+                    f"  your prompt: {written.get(sid, '(none)')}\n"
+                    f"  faults: " + "; ".join(f))
+    return ("Some of the prompts you wrote break the rules. Rewrite ONLY these, nothing else.\n\n" + POLICY +
+            f"\n\nEach prompt is at most {budget} characters, names every listed ref as `Name (REF_ID)` and no other id.\n"
+            "Reply with ONE json code block and nothing else: " + SCHEMA + "\n\nSHOTS TO FIX\n" + "\n\n".join(rows))

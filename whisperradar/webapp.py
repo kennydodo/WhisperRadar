@@ -606,6 +606,21 @@ def create_app(cfg) -> Flask:
         return redirect("/settings?tab=Production+%26+images&msg=" + quote(
             f"Flow Account {account}: sign in in the browser window. Refresh this page for status."))
 
+    @app.post("/studio/<int:pid>/image-model")
+    def production_image_model_save(pid):
+        conn = db.connect(cfg.db_path)
+        try:
+            if db.get_production(conn, pid) is None:
+                abort(404)
+            on = request.form.get("banana3") == "on"
+            db.update_production(conn, pid, banana3=1 if on else 0)
+        finally:
+            conn.close()
+        from . import flow_models
+        std, new = flow_models.model_names(cfg)
+        return _studio_url(pid, msg=(f"Images will use {new}; references stay on {std}." if on
+                                     else f"Images will use {std}."))
+
     @app.post("/studio/<int:pid>/flow-account")
     def production_flow_account_save(pid):
         conn = db.connect(cfg.db_path)
@@ -3298,7 +3313,9 @@ def create_app(cfg) -> Flask:
         if not path.exists():
             abort(404)
         text = path.read_text(encoding="utf-8")
+        from . import webchat
         return render_template("transcript.html", row=row, text=text,
+                               chat_sites=[(k, v.name) for k, v in webchat.SITES.items()],
                                analysis=source_analysis.load(cfg, video_id),
                                analysis_running=research_job.running,
                                msg=request.args.get("msg"),
@@ -4156,6 +4173,8 @@ def create_app(cfg) -> Flask:
             _glob = settings.load(conn)
             simple_mode = bool(_glob.get("simple_mode"))
             show_storyboard = bool(_glob.get("show_storyboard", True))
+            show_plan2 = bool(_glob.get("show_plan2", True))
+            show_shotlist = bool(_glob.get("show_shotlist", True))
             own_channels = db.list_own_channels(conn)
             prod_label = db.production_label(prod, db.channel_codes(own_channels))
             steps = db.latest_steps(conn, pid)
@@ -4368,6 +4387,8 @@ def create_app(cfg) -> Flask:
             human_review=human_review.load(pdir),
             simple_mode=simple_mode,
             show_storyboard=show_storyboard,
+            show_plan2=show_plan2,
+            show_shotlist=show_shotlist,
             ref_catalog=(refcatalog.overview(pdir) if refcatalog.has_catalog(pdir) else []),
             ref_catalog_off=(not refcatalog.has_catalog(pdir)
                              and bool(refcatalog.images_in(pdir / "refs"))),
@@ -5739,7 +5760,7 @@ def create_app(cfg) -> Flask:
         writer chat and a judge chat, the judge's feedback going back to the
         writer. Uses the external-LLM prompts; the API loop is not involved."""
         if stage not in ("script", "shots", "elements", "beats", "storyboard",
-                         "storyboard-prompts"):
+                         "storyboard-prompts", "plan2"):
             return _studio_url(pid, error="Unknown web-chat stage")
         redirected_to_storyboard = False
         if stage in ("shots", "beats") and request.form.get("ignore_storyboard") != "on":
@@ -5778,7 +5799,8 @@ def create_app(cfg) -> Flask:
         log = sjob.log.append
         run = {"script": webstages.script_job, "elements": webstages.elements_job,
                "beats": webstages.beats_job, "storyboard": webstages.storyboard_job,
-               "storyboard-prompts": webstages.storyboard_prompts_job
+               "storyboard-prompts": webstages.storyboard_prompts_job,
+               "plan2": webstages.plan2_job
                }.get(stage, webstages.shotlist_job)
 
         job = sjob._real()
@@ -5787,7 +5809,7 @@ def create_app(cfg) -> Flask:
         if stage == "beats":
             options["beats_quality_judge"] = request.form.get("quality_judge") == "on"
             options["beats_same_chats"] = request.form.get("same_chats") == "on"
-        if stage in ("storyboard", "storyboard-prompts"):
+        if stage in ("storyboard", "storyboard-prompts", "plan2"):
             options["beats_same_chats"] = request.form.get("same_chats") == "on"
         if stage == "storyboard-prompts":
             # an independent review of the finished prompts (who does what, ownership,
@@ -5800,7 +5822,7 @@ def create_app(cfg) -> Flask:
 
         def worker():
             if stage in ("script", "elements", "beats", "storyboard",
-                         "storyboard-prompts"):
+                         "storyboard-prompts", "plan2"):
                 run(cfg, pid, writer, judge, log, lambda: job.cancel,
                     options)
             else:
@@ -5809,7 +5831,8 @@ def create_app(cfg) -> Flask:
 
         label = {"script": "script", "elements": "elements", "beats": "beats",
                  "storyboard": "storyboard",
-                 "storyboard-prompts": "prompts from the storyboard"}.get(stage, "shotlist")
+                 "storyboard-prompts": "prompts from the storyboard",
+                 "plan2": "plan v2 (shotlist without a manifest)"}.get(stage, "shotlist")
         sjob.start(worker, f"{label} in web chat ({writer} writes, "
                            f"{judge} judges)")
         return _studio_url(pid, msg=f"Web-chat {label} run started - a "
@@ -5991,6 +6014,57 @@ def create_app(cfg) -> Flask:
         finally:
             conn.close()
         return _studio_url(pid, msg="Shotlist saved")
+    @app.post("/studio/<int:pid>/plan2/adopt")
+    def studio_plan2_adopt(pid):
+        """Use the finished plan v2 (plan_v2\\shotlist.json) as this production's shotlist.json.
+        Only on your click; the shotlist it replaces is kept; the same checks as a saved edit."""
+        if sjob.running:
+            return _studio_url(pid, error="A job is already running")
+        pdir = studio.prod_dir(cfg, pid)
+        src = pdir / "plan_v2" / "shotlist.json"
+        if not src.is_file():
+            return _studio_url(pid, error="No plan v2 shotlist yet: run Plan v2 first")
+        try:
+            text = src.read_text(encoding="utf-8")
+            data = json.loads(text)
+            srt = pdir / "subtitles.srt"
+            cues = studio.parse_srt_cues(srt.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            return _studio_url(pid, error=f"Could not read plan v2 or the subtitles: {exc}")
+        faults = studio.shotlist_structural_faults(data, len(cues))
+        if faults:
+            return _studio_url(pid, error=("Plan v2 does not pass the shotlist checks, so shotlist.json "
+                                           "was not changed: " + " | ".join(faults[:6]))[:1500])
+        current = pdir / "shotlist.json"
+        stale = []
+        try:
+            from .plan2 import stale as _plan2_stale
+            old = json.loads(current.read_text(encoding="utf-8")) if current.is_file() else None
+            stale = _plan2_stale.stale_images(old, data, pdir / "images", pdir / "flow_images")
+        except (OSError, ValueError):
+            stale = []
+        if current.is_file() and current.read_text(encoding="utf-8", errors="replace") != text:
+            shutil.copyfile(current, pdir / f"shotlist_before_plan2_{time.strftime('%Y%m%d_%H%M%S')}.json")
+        textfiles.write_text(current, text if text.endswith("\n") else text + "\n")
+        gap = autorun.coverage_gap(pdir)
+        if gap:
+            return _studio_url(pid, error="Plan v2 copied to shotlist.json but NOT accepted: " + gap)
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            db.add_step(conn, pid, "shots", "manual",
+                        detail=f"plan v2 adopted ({len(data.get('images', []))} image(s))")
+            autorun._advance(cfg, pid, "shots")
+        finally:
+            conn.close()
+        note = ""
+        if stale:
+            (pdir / "plan_v2" / "stale_images.txt").write_text("\n".join(stale) + "\n", encoding="utf-8")
+            note = (f". {len(stale)} existing image(s) belong to shots whose prompt, refs or style changed "
+                    f"(listed in plan_v2\\stale_images.txt). The images stage skips files that exist "
+                    f"(in images and flow_images), so delete those you want drawn again")
+        return _studio_url(pid, msg="Plan v2 is now this production's shotlist (the old one was kept)" + note)
+
     def _images_params(pid, form):
         """mode/engine/upscale/channel for the images stage, from a form (the
         Render images button) or the production's settings (form = {})."""
