@@ -4,9 +4,11 @@ Pairs Whisper word/segment timestamps with frame-level acoustic analysis of the
 original recording (decoded via ffmpeg to 16 kHz mono PCM) so the exported
 script preserves how it was actually spoken:
 
-- Real breaks & pauses (breath pauses, beat pauses, long breaks)
-- Vocal pitch relative to the speaker's own median (high / low, rising / falling)
-- Loudness / energy shifts (louder / softer) and stressed words (*emphasis*)
+- Real breaks & pauses, labelled short / medium / long (seconds only when long)
+- Vocal pitch relative to the speaker's own median (high / low) and rising tone
+  (a falling tone is the default sentence ending, so it is never tagged)
+- Loudness / energy shifts (louder / softer) and the few strongest stressed
+  content words per phrase (*emphasis*)
 - Speaking pace shifts (fast / slow relative to speaker baseline)
 
 All metrics are self-normalized per recording in perceptually meaningful units
@@ -31,22 +33,38 @@ MIN_F0_HZ = 75.0
 MAX_F0_HZ = 420.0
 
 # Pause thresholds (seconds)
-INLINE_PAUSE_S = 0.35       # short breath / beat inside a flow
-LINE_BREAK_PAUSE_S = 0.45   # starts a new spoken line
-BEAT_PAUSE_S = 0.75         # explicit [pause X.Xs] beat marker
+INLINE_PAUSE_S = 0.35       # short breath / beat inside a flow -> [short pause]
+LINE_BREAK_PAUSE_S = 0.45   # starts a new spoken line (the new line is the short pause)
+MEDIUM_PAUSE_S = 0.60       # own marker line -> [pause]
+BEAT_PAUSE_S = 0.75         # counted as a "beat" in the summary
+LONG_PAUSE_S = 1.00         # [long pause X.Xs]
 PARAGRAPH_BREAK_S = 1.50    # explicit [break X.Xs] + blank line
 
 # Delivery tag thresholds (relative to the speaker's own baseline)
-PITCH_HIGH_ST = 2.0         # semitones above median pitch
-PITCH_LOW_ST = -2.0         # semitones below median pitch
-CONTOUR_RISE_ST = 2.2       # end-minus-start semitones
-CONTOUR_FALL_ST = -2.2
-ENERGY_LOUD_DB = 2.5        # dB above median speech energy
-ENERGY_SOFT_DB = -3.0       # dB below median speech energy
-PACE_FAST_RATIO = 1.25      # speaking rate vs speaker median
-PACE_SLOW_RATIO = 0.78
+PITCH_HIGH_ST = 3.0         # semitones above median pitch
+PITCH_LOW_ST = -3.0         # semitones below median pitch
+CONTOUR_RISE_ST = 2.5       # end-minus-start semitones (rising only; falling is never tagged)
+ENERGY_LOUD_DB = 3.0        # dB above median speech energy
+ENERGY_SOFT_DB = -3.5       # dB below median speech energy
+PACE_FAST_RATIO = 1.30      # speaking rate vs speaker median
+PACE_SLOW_RATIO = 0.72
 WORD_EMPHASIS_DB = 3.2      # word louder than its own phrase
 WORD_EMPHASIS_ST = 2.6      # word higher than its own phrase
+MAX_EMPHASIS_SHORT = 1      # phrases of up to 7 words
+MAX_EMPHASIS_MID = 2        # 8..15 words
+MAX_EMPHASIS_LONG = 3       # 16+ words
+
+# Function words are never marked as emphasis (negations/quantifiers such as
+# "not", "never", "only", "all", "every" are deliberately NOT in this set).
+STOPWORDS = frozenset("""
+a an the and or but nor so yet if than that this these those there here then
+of to in on at by for with from into onto over under about as off up out
+is am are was were be been being do does did have has had having will would
+can could shall should may might must
+i me my mine we us our ours you your yours he him his she her hers it its
+they them their theirs who whom whose which what when where why how
+just very really also too even still much more most some any
+""".split())
 
 
 @dataclass
@@ -231,6 +249,32 @@ def extract_acoustic_contour(samples, sample_rate: int = SAMPLE_RATE) -> dict | 
     }
 
 
+_CURRENCY = "$£€¥"
+
+
+def join_number_tokens(words: list[WordTiming]) -> list[WordTiming]:
+    """Re-attach number fragments Whisper emits as separate word tokens.
+
+    "6" + ".58" -> "6.58", "$214" + ",000" -> "$214,000", "50" + "%" -> "50%",
+    "$" + "3" -> "$3". The merged word spans both tokens' timings.
+    """
+    out: list[WordTiming] = []
+    for w in words:
+        if out:
+            prev = out[-1]
+            t, pt = w.text, prev.text
+            glue = (
+                (len(t) >= 2 and t[0] in ".," and t[1].isdigit() and pt[-1:].isdigit())
+                or (t[:1] == "%" and pt[-1:].isdigit())
+                or (pt in tuple(_CURRENCY) and t[:1].isdigit())
+            )
+            if glue:
+                out[-1] = WordTiming(pt + t, prev.start, max(prev.end, w.end))
+                continue
+        out.append(w)
+    return out
+
+
 def _words_from_segments(segments) -> list[WordTiming]:
     """Flatten Whisper segments into WordTiming objects.
 
@@ -260,7 +304,7 @@ def _words_from_segments(segments) -> list[WordTiming]:
             step = (s1 - s0) / len(parts) if len(parts) else 0.0
             for i, tok in enumerate(parts):
                 out.append(WordTiming(tok, s0 + i * step, s0 + (i + 1) * step))
-    return out
+    return join_number_tokens(out)
 
 
 def group_into_phrases(words: list[WordTiming]) -> list[Phrase]:
@@ -313,6 +357,28 @@ def _slice_indices(start_s: float, end_s: float, hop_s: float, n_frames: int) ->
     i0 = max(0, min(n_frames, int(round(start_s / hop_s))))
     i1 = max(i0 + 1, min(n_frames, int(round(end_s / hop_s))))
     return i0, i1
+
+
+def emphasis_limit(n_words: int) -> int:
+    if n_words >= 16:
+        return MAX_EMPHASIS_LONG
+    if n_words >= 8:
+        return MAX_EMPHASIS_MID
+    return MAX_EMPHASIS_SHORT
+
+
+def is_content_word(text: str) -> bool:
+    clean = text.strip(".,!?;:\"'()-[]{}").lower()
+    if len(clean) < 3 and not any(c.isdigit() for c in clean):
+        return False
+    return clean not in STOPWORDS
+
+
+def pick_emphasis(candidates: dict[int, float], n_words: int) -> set[int]:
+    """Keep only the strongest candidates. `candidates` maps word index -> score."""
+    limit = emphasis_limit(n_words)
+    best = sorted(candidates.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+    return {i for i, _ in best}
 
 
 def annotate_phrases(phrases: list[Phrase], contour: dict | None) -> dict:
@@ -374,8 +440,7 @@ def annotate_phrases(phrases: list[Phrase], contour: dict | None) -> dict:
                     slope = float(np.median(st[-third:]) - np.median(st[:third]))
                     if slope >= CONTOUR_RISE_ST:
                         tags.append("rising")
-                    elif slope <= CONTOUR_FALL_ST:
-                        tags.append("falling")
+                    # falling is the normal sentence ending: never tagged
 
             if baseline_db is not None and phrase_db is not None:
                 delta_db = phrase_db - baseline_db
@@ -386,25 +451,24 @@ def annotate_phrases(phrases: list[Phrase], contour: dict | None) -> dict:
 
             # Word-level stress / emphasis inside multi-word phrases
             if len(p.words) >= 4 and phrase_db is not None:
+                cand: dict[int, float] = {}
                 for wi, w in enumerate(p.words):
-                    clean = w.text.strip(".,!?;:\"'()-")
-                    if len(clean) < 3:
+                    if not is_content_word(w.text):
                         continue
                     w0, w1 = _slice_indices(w.start, w.end, hop_s, n_frames)
                     w_db = float(np.percentile(db_arr[w0:w1], 80)) if w1 > w0 else phrase_db
                     w_f0 = f0_arr[w0:w1]
                     w_voiced = w_f0[~np.isnan(w_f0)]
-                    loud_hit = (w_db - phrase_db) >= WORD_EMPHASIS_DB
-                    pitch_hit = (
-                        phrase_st is not None
-                        and len(w_voiced) >= 2
-                        and (float(np.percentile(12.0 * np.log2(w_voiced / 100.0), 80)) - phrase_st) >= WORD_EMPHASIS_ST
-                    )
-                    if loud_hit or pitch_hit:
-                        p.stressed_indices.add(wi)
+                    d_db = w_db - phrase_db
+                    d_st = 0.0
+                    if phrase_st is not None and len(w_voiced) >= 2:
+                        d_st = float(np.percentile(12.0 * np.log2(w_voiced / 100.0), 80)) - phrase_st
+                    if d_db >= WORD_EMPHASIS_DB or d_st >= WORD_EMPHASIS_ST:
+                        cand[wi] = max(d_db / WORD_EMPHASIS_DB, d_st / WORD_EMPHASIS_ST)
+                p.stressed_indices = pick_emphasis(cand, len(p.words))
 
         # 2. Speaking pace
-        if median_wps and len(p.words) >= 3:
+        if median_wps and len(p.words) >= 4:
             dur = max(0.15, p.end - p.start)
             ratio = (len(p.words) / dur) / median_wps
             if ratio >= PACE_FAST_RATIO:
@@ -422,6 +486,17 @@ def annotate_phrases(phrases: list[Phrase], contour: dict | None) -> dict:
     }
 
 
+def pause_label(gap: float) -> str:
+    """Tiered pause marker; seconds are shown only for long pauses and breaks."""
+    if gap >= PARAGRAPH_BREAK_S:
+        return f"[break {gap:.1f}s]"
+    if gap >= LONG_PAUSE_S:
+        return f"[long pause {gap:.1f}s]"
+    if gap >= MEDIUM_PAUSE_S:
+        return "[pause]"
+    return "[short pause]"
+
+
 def _render_phrase_text(p: Phrase) -> str:
     """Render phrase words with *emphasis* on stressed words and inline brief pauses."""
     parts: list[str] = []
@@ -429,7 +504,7 @@ def _render_phrase_text(p: Phrase) -> str:
         if idx > 0:
             gap = max(0.0, w.start - p.words[idx - 1].end)
             if gap >= INLINE_PAUSE_S:
-                parts.append(f"[pause {gap:.1f}s]")
+                parts.append(pause_label(gap))
         tok = w.text
         if idx in p.stressed_indices:
             # Wrap core word, keeping leading/trailing punctuation outside *...*
@@ -451,8 +526,13 @@ def format_delivery_script(
     phrases: list[Phrase],
     summary: dict,
     title: str | None = None,
+    timestamps: bool = False,
 ) -> str:
-    """Format annotated phrases into a readable delivery script."""
+    """Format annotated phrases into a readable delivery script.
+
+    Line timestamps are off by default: for learning a speaker's style the
+    useful timing is the pause length, which has its own marker.
+    """
     lines: list[str] = []
     if title:
         lines.append(f"# Delivery Script: {title}")
@@ -467,9 +547,14 @@ def format_delivery_script(
     if meta_bits:
         lines.append("# " + " | ".join(meta_bits))
     lines.append(
-        "# Tags (shifts from speaker baseline): [high/low] pitch, "
-        "[rising/falling] tone, [louder/softer] volume, [fast/slow] pace, "
-        "[pause Xs]/[break Xs], *emphasis*"
+        "# Tags (only clear shifts from the speaker's baseline): [high/low] pitch, "
+        "[rising] tone, [louder/softer] volume, [fast/slow] pace, *emphasis* "
+        "(strongest content words only)"
+    )
+    lines.append(
+        "# Pauses: a new line = short pause; [short pause] inside a line; "
+        "[pause] medium; [long pause Xs]; [break Xs] + blank line = paragraph break. "
+        "Falling tone (the normal sentence ending) is not tagged."
     )
     lines.append("")
 
@@ -478,13 +563,14 @@ def format_delivery_script(
             lines.append("")
             lines.append(f"[break {p.pause_before:.1f}s]")
             lines.append("")
-        elif idx > 0 and p.pause_before >= BEAT_PAUSE_S:
-            lines.append(f"[pause {p.pause_before:.1f}s]")
+        elif idx > 0 and p.pause_before >= MEDIUM_PAUSE_S:
+            lines.append(pause_label(p.pause_before))
 
-        prefix = f"[{_fmt_ts(p.start)}]"
+        prefix = f"[{_fmt_ts(p.start)}]" if timestamps else ""
         if p.tags:
-            prefix += " [" + ", ".join(p.tags) + "]"
-        lines.append(f"{prefix} {_render_phrase_text(p)}")
+            prefix = (prefix + " " if prefix else "") + "[" + ", ".join(p.tags) + "]"
+        body = _render_phrase_text(p)
+        lines.append(f"{prefix} {body}" if prefix else body)
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -493,6 +579,7 @@ def build_delivery_script(
     audio_path: Path | str,
     segments,
     title: str | None = None,
+    timestamps: bool = False,
 ) -> tuple[str, dict]:
     """Build a delivery-annotated script from Whisper segments + original audio."""
     words = _words_from_segments(segments)
@@ -500,5 +587,5 @@ def build_delivery_script(
     samples = decode_audio_pcm(Path(audio_path))
     contour = extract_acoustic_contour(samples) if samples is not None else None
     summary = annotate_phrases(phrases, contour)
-    text = format_delivery_script(phrases, summary, title=title)
+    text = format_delivery_script(phrases, summary, title=title, timestamps=timestamps)
     return text, summary

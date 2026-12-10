@@ -48,9 +48,9 @@
   <div class="bar">
     <a class="btn secondary" href="/" id="backbtn">&larr; Back</a>
     {% if delivery_exists %}
-    <a class="btn green" href="/file/{{ row['video_id'] }}?mode=delivery">Download delivery .txt</a>
+    <a class="btn green" href="/file/{{ row['video_id'] }}?mode=delivery&amp;download=1">Download delivery .txt</a>
     {% endif %}
-    <a class="btn" href="/file/{{ row['video_id'] }}">Download clean .txt</a>
+    <a class="btn" href="/file/{{ row['video_id'] }}?mode=clean&amp;download=1">Download clean .txt</a>
     <form method="post" action="/transcript/{{ row['video_id'] }}/regenerate-delivery">
       <button type="submit" class="secondary" {{ 'disabled' if delivery_running }}>{{ 'Regenerate delivery script' if delivery_exists else 'Generate delivery script' }}</button>
     </form>
@@ -84,11 +84,12 @@
     </div>
     <p class="analyse-note">Runs in the chosen web chat (a browser window opens), no credits.</p>
   </form>
-  <div class="tabs">
+  <div class="tabs" style="align-items:center">
     {% if delivery_exists %}
     <a class="tab {{ 'active' if mode == 'delivery' else '' }}" href="/transcript/{{ row['video_id'] }}?mode=delivery">Delivery script</a>
     {% endif %}
     <a class="tab {{ 'active' if mode == 'clean' else '' }}" href="/transcript/{{ row['video_id'] }}?mode=clean">Clean transcript</a>
+    <button type="button" class="secondary" id="copyview" style="margin-left:auto" title="Copy the text shown below to the clipboard">Copy text</button>
   </div>
   <pre class="copyable">{{ text }}</pre>
 </div>
@@ -132,6 +133,16 @@
 </script>
 {% include "_webchat_extra.html" %}
 <script>
+  (function () {
+    var c = document.getElementById('copyview');
+    if (!c) return;
+    c.addEventListener('click', function () {
+      var inner = document.querySelector('.copybtn');
+      if (inner) inner.click();
+      c.textContent = 'Copied';
+      setTimeout(function () { c.textContent = 'Copy text'; }, 1200);
+    });
+  })();
   (function () {
     var b = document.getElementById('backbtn');
     if (!b) return;

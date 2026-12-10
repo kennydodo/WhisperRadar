@@ -3408,9 +3408,10 @@ def create_app(cfg) -> Flask:
             dl_name = f"{_slugify(row['title'])}.txt"
         if not path.exists():
             abort(404)
+        # Opens inline by default; the transcript page's Download link adds ?download=1.
         return send_file(
             path,
-            as_attachment=True,
+            as_attachment=bool(request.args.get("download")),
             download_name=dl_name,
             mimetype="text/plain",
         )
