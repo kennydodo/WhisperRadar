@@ -75,3 +75,253 @@ def test_inline_pause_labelled():
     p = Phrase(ws, 0, ws[-1].end)
     text = P._render_phrase_text(p)
     assert text == "one two [pause] three [long pause 1.2s] four"
+
+
+# ---------------------------------------------------------------- wrapping --
+
+def _flow(n, start=0.0, step=0.32, dur=0.30, prefix="w", end_every=None):
+    """n words of continuous speech (0.02s gaps), optional sentence ends."""
+    out = []
+    for i in range(n):
+        t = f"{prefix}{i}"
+        if end_every and i % end_every == end_every - 1:
+            t += "."
+        out.append(W(t, start + i * step, start + i * step + dur))
+    return out
+
+
+def _body(text):
+    return [l for l in text.splitlines() if l and not l.startswith("#")]
+
+
+def test_continuous_speech_wrapping_never_claims_a_pause():
+    words = _flow(60)
+    phrases = P.group_into_phrases(words)
+    assert [len(p.words) for p in phrases] == [24, 24, 12]   # wrapped for length only
+    text = P.format_delivery_script(phrases, {})
+    body = "\n".join(_body(text))
+    assert "pause" not in body and "break" not in body
+    assert "does NOT mean a pause" in text
+    assert "new line = short pause" not in text
+
+
+def test_real_pauses_are_marked_whatever_the_wrapping():
+    # (a) real gap at a 24-word wrap point, short tier -> prefix marker on that line
+    a = _flow(24) + _flow(5, start=24 * 0.32 + 0.40 - 0.02, prefix="x")
+    pa = P.group_into_phrases(a)
+    assert len(pa) == 2 and 0.35 <= pa[1].pause_before < 0.6
+    assert _body(P.format_delivery_script(pa, {}))[1].startswith("[short pause] x0")
+    # (b) real gap 0.7s at a sentence end -> own [pause] line
+    b = _flow(3, end_every=3) + _flow(3, start=0.96 + 0.7 - 0.02, prefix="y")
+    pb = P.group_into_phrases(b)
+    body = _body(P.format_delivery_script(pb, {}))
+    assert "[pause]" in body and body.index("[pause]") == 1
+    # (c) sentence boundary with only a 0.2s gap -> a new line but NO marker
+    c = _flow(3, end_every=3) + _flow(3, start=0.96 + 0.2 - 0.02, prefix="z")
+    pc = P.group_into_phrases(c)
+    assert len(pc) == 2
+    assert all("pause" not in l for l in _body(P.format_delivery_script(pc, {})))
+    # (d) long pause and break keep their seconds
+    d = _flow(3, end_every=3) + _flow(3, start=0.96 + 1.2 - 0.02, prefix="y") \
+        + _flow(3, start=3 * 0.32 * 2 + 1.2 + 2.0, prefix="q")
+    out = "\n".join(_body(P.format_delivery_script(P.group_into_phrases(d), {})))
+    assert "[long pause 1.2s]" in out and "[break " in out
+
+
+def test_inline_pause_markers_do_not_depend_on_line_breaks():
+    ws = _w("one", "two", t=0.0) + _w("three", t=1.0 + 0.2)
+    p = Phrase(ws, 0, ws[-1].end)
+    assert "[pause]" in P._render_phrase_text(p)     # 0.65s gap inside a line
+
+
+# ----------------------------------------------------------- chunked loudness --
+
+def _frames_view(samples, frame_len=640, hop=160):
+    import numpy as np
+    n = 1 + (len(samples) - frame_len) // hop
+    st = samples.strides[0]
+    return np.lib.stride_tricks.as_strided(samples, shape=(n, frame_len), strides=(hop * st, st))
+
+
+def _ref_db(frames):
+    import numpy as np
+    rms = np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1) + 1e-12)
+    return 20.0 * np.log10(rms + 1e-9)
+
+
+def test_chunked_loudness_equals_the_all_at_once_result():
+    import numpy as np
+    rng = np.random.default_rng(7)
+    samples = (rng.standard_normal(16000 * 5) * np.linspace(0.01, 0.6, 16000 * 5)).astype(np.float32)
+    frames = _frames_view(samples)
+    ref = _ref_db(frames)
+    for chunk in (1, 7, 100, 4096, 10 ** 9):
+        got = P.compute_frame_db(frames, chunk=chunk)
+        assert got.shape == ref.shape
+        assert np.allclose(got, ref, atol=1e-9), chunk
+
+
+def test_chunked_loudness_never_holds_a_full_float64_copy():
+    import tracemalloc
+    import numpy as np
+    samples = np.zeros(16000 * 120, dtype=np.float32) + 0.1      # 2 minutes
+    frames = _frames_view(samples)
+    full_copy = frames.shape[0] * frames.shape[1] * 8            # ~61 MB
+    tracemalloc.start()
+    try:
+        P.compute_frame_db(frames, chunk=512)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < full_copy / 4, (peak, full_copy)
+
+
+def test_extract_acoustic_contour_uses_the_chunked_db():
+    import numpy as np
+    sr = 16000
+    t = np.arange(sr * 3) / sr
+    x = (0.3 * np.sin(2 * np.pi * 140 * t)).astype(np.float32)
+    c = P.extract_acoustic_contour(x)
+    assert np.allclose(c["db"], _ref_db(_frames_view(x)), atol=1e-9)
+
+
+# ------------------------------------------------------- failed regeneration --
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from whisperradar import db, pipeline, transcribe
+from whisperradar import webapp as webapp_mod
+from whisperradar.config import Config
+
+
+class FailedRegenerationTests(unittest.TestCase):
+    CH = "UC1234567890123456789012"
+
+    def setUp(self):
+        webapp_mod.DELIVERY_FAILURES.clear()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = Config(Path(self.tmp.name), {})
+        self.cfg.audio_dir.mkdir(parents=True, exist_ok=True)
+        self.cfg.transcripts_dir.mkdir(parents=True, exist_ok=True)
+        conn = db.connect(self.cfg.db_path)
+        db.init_db(conn)
+        db.add_channel(conn, name="TestChan", channel_id=self.CH, kind="primary", genre="tech")
+        self.txt = {}
+        for vid, title in (("vidAAAAAAAA", "Alpha Video"), ("vidBBBBBBBB", "Beta Video")):
+            db.upsert_video(conn, self.CH, {"video_id": vid, "title": title,
+                            "url": f"https://www.youtube.com/watch?v={vid}"}, auto=1)
+            audio = self.cfg.audio_dir / "tech" / f"{vid}.mp3"
+            audio.parent.mkdir(parents=True, exist_ok=True)
+            audio.write_bytes(b"x")
+            txt = self.cfg.transcripts_dir / "tech" / f"{vid}.txt"
+            txt.parent.mkdir(parents=True, exist_ok=True)
+            txt.write_text("Clean text.\n", encoding="utf-8")
+            db.set_video(conn, vid, status="transcribed", audio_path=str(audio),
+                         transcript_path=str(txt), language="en")
+            self.txt[vid] = txt
+        conn.close()
+
+    def tearDown(self):
+        webapp_mod.DELIVERY_FAILURES.clear()
+        self.tmp.cleanup()
+
+    def _old_script(self, vid, text="OLD delivery script.\n"):
+        P.delivery_path_for(self.txt[vid]).write_text(text, encoding="utf-8")
+
+    @staticmethod
+    def _ok(audio, out_txt, **kw):
+        P.delivery_path_for(out_txt).write_text("NEW delivery script.\n", encoding="utf-8")
+        return {"language": "en", "duration": 1.0, "delivery_summary": {"baseline_wpm": 150}}
+
+    def test_a_failing_video_makes_the_job_fail_and_is_named(self):
+        self._old_script("vidAAAAAAAA")
+        with mock.patch.object(transcribe, "transcribe_audio", side_effect=RuntimeError("ffmpeg exploded")):
+            with self.assertRaises(RuntimeError) as cm:
+                webapp_mod._regenerate_delivery_many(self.cfg, ["vidAAAAAAAA"])
+        msg = str(cm.exception)
+        assert "0 of 1 regenerated" in msg and "Alpha Video" in msg and "ffmpeg exploded" in msg
+        assert "previous delivery script is still shown" in msg
+        assert webapp_mod.DELIVERY_FAILURES["vidAAAAAAAA"]["previous_kept"] is True
+        # the old script was not touched
+        assert P.delivery_path_for(self.txt["vidAAAAAAAA"]).read_text(encoding="utf-8") == "OLD delivery script.\n"
+
+    def test_partial_failure_names_only_the_failed_video(self):
+        self._old_script("vidBBBBBBBB")
+
+        def fake(audio, out_txt, **kw):
+            if "vidBBBBBBBB" in str(out_txt):
+                raise RuntimeError("whisper crashed")
+            return self._ok(audio, out_txt)
+
+        with mock.patch.object(transcribe, "transcribe_audio", side_effect=fake):
+            with self.assertRaises(RuntimeError) as cm:
+                webapp_mod._regenerate_delivery_many(self.cfg, ["vidAAAAAAAA", "vidBBBBBBBB"])
+        msg = str(cm.exception)
+        assert "1 of 2 regenerated" in msg
+        assert "Beta Video" in msg and "Alpha Video" not in msg
+        assert set(webapp_mod.DELIVERY_FAILURES) == {"vidBBBBBBBB"}
+        assert P.delivery_path_for(self.txt["vidAAAAAAAA"]).read_text(encoding="utf-8") == "NEW delivery script.\n"
+
+    def test_no_previous_script_is_said_plainly(self):
+        with mock.patch.object(transcribe, "transcribe_audio", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError) as cm:
+                webapp_mod._regenerate_delivery_many(self.cfg, ["vidAAAAAAAA"])
+        assert "no delivery script exists yet" in str(cm.exception)
+        assert webapp_mod.DELIVERY_FAILURES["vidAAAAAAAA"]["previous_kept"] is False
+
+    def test_a_silent_failure_is_not_counted_as_done(self):
+        """transcribe swallows a delivery error when it also wrote the clean text."""
+        self._old_script("vidAAAAAAAA")
+        silent = {"language": "en", "duration": 1.0, "delivery_summary": {}, "delivery_path": None}
+        with mock.patch.object(transcribe, "transcribe_audio", return_value=silent):
+            conn = db.connect(self.cfg.db_path)
+            try:
+                report = pipeline.regenerate_delivery_report(self.cfg, conn, ["vidAAAAAAAA"])
+                count = pipeline.regenerate_delivery(self.cfg, conn, ["vidAAAAAAAA"])
+            finally:
+                conn.close()
+        assert report["done"] == [] and count == 0
+        assert report["failed"][0]["previous_kept"] is True
+
+    def test_unknown_video_is_reported(self):
+        conn = db.connect(self.cfg.db_path)
+        try:
+            report = pipeline.regenerate_delivery_report(self.cfg, conn, ["nope1234567"])
+        finally:
+            conn.close()
+        assert report["failed"][0]["error"] == "video not found"
+
+    def test_success_returns_normally_and_clears_an_earlier_failure(self):
+        webapp_mod.DELIVERY_FAILURES["vidAAAAAAAA"] = {"video_id": "vidAAAAAAAA", "error": "old", "previous_kept": True}
+        with mock.patch.object(transcribe, "transcribe_audio", side_effect=self._ok):
+            webapp_mod._regenerate_delivery_many(self.cfg, ["vidAAAAAAAA", "vidBBBBBBBB"])
+        assert webapp_mod.DELIVERY_FAILURES == {}
+
+    def test_page_banner_says_the_previous_script_is_displayed(self):
+        self._old_script("vidAAAAAAAA", "# OLD page text\n")
+        client = webapp_mod.create_app(self.cfg).test_client()
+        with mock.patch.object(transcribe, "transcribe_audio", side_effect=RuntimeError("model missing")):
+            r = client.post("/transcript/vidAAAAAAAA/regenerate-delivery")
+            assert r.status_code in (302, 303)
+            for _ in range(100):                      # wait for the background job
+                if not client.get("/status").get_json().get("make_running"):
+                    break
+                time.sleep(0.05)
+        page = client.get("/transcript/vidAAAAAAAA").data.decode("utf-8")
+        assert "regeneration failed" in page and "model missing" in page
+        assert "previous version" in page and "was not updated" in page
+        assert "# OLD page text" in page
+        # a later success removes the banner
+        with mock.patch.object(transcribe, "transcribe_audio", side_effect=self._ok):
+            client.post("/transcript/vidAAAAAAAA/regenerate-delivery")
+            for _ in range(100):
+                if not client.get("/status").get_json().get("make_running"):
+                    break
+                time.sleep(0.05)
+        page = client.get("/transcript/vidAAAAAAAA").data.decode("utf-8")
+        assert "regeneration failed" not in page and "NEW delivery script." in page

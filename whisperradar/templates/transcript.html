@@ -57,6 +57,8 @@
     <a class="btn secondary" href="/">Dashboard</a>
   </div>
   {% if delivery_running %}<div id="delivrun" style="margin-bottom:12px;color:#e0a93f">Generating delivery script in the background &mdash; this page will refresh when it finishes.</div>{% endif %}
+  {% if delivery_failure %}<div id="delivfail" style="margin-bottom:12px;padding:10px 12px;border:1px solid #7a2d2d;border-radius:8px;background:#2a1517;color:#ff8f8f">Delivery script regeneration failed: {{ delivery_failure.error }}.
+    {% if delivery_failure.previous_kept %}<strong>The delivery script shown here is the previous version &mdash; it was not updated.</strong>{% else %}No delivery script exists for this video yet.{% endif %}</div>{% endif %}
   {% if msg %}<div style="margin-bottom:12px;color:#3fb96f">{{ msg }}</div>{% endif %}
   {% if error %}<div style="margin-bottom:12px;color:#e05c5c">{{ error }}</div>{% endif %}
   <h2 style="font-size:16px;margin:0 0 8px">Why it works</h2>

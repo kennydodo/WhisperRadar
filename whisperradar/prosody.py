@@ -132,6 +132,30 @@ def decode_audio_pcm(audio_path: Path, sample_rate: int = SAMPLE_RATE):
     return np.frombuffer(res.stdout[:usable], dtype=np.float32)
 
 
+FRAME_DB_CHUNK = 4096   # frames per block when computing loudness (~21 MB of float64)
+
+
+def compute_frame_db(frames, chunk: int = FRAME_DB_CHUNK):
+    """Per-frame RMS loudness in dB, computed block by block.
+
+    `frames` is the (n_frames, frame_len) strided view over the samples. Casting
+    the whole view to float64 at once needs n_frames * frame_len * 8 bytes
+    (about 3.4 GiB for two hours of audio), so only `chunk` frames are cast at a
+    time. The result is identical to the all-at-once computation.
+    """
+    import numpy as np
+
+    n = len(frames)
+    db = np.empty(n, dtype=np.float64)
+    step = max(1, int(chunk))
+    for start in range(0, n, step):
+        end = min(n, start + step)
+        block = frames[start:end].astype(np.float64)
+        rms = np.sqrt(np.mean(np.square(block), axis=1) + 1e-12)
+        db[start:end] = 20.0 * np.log10(rms + 1e-9)
+    return db
+
+
 def extract_acoustic_contour(samples, sample_rate: int = SAMPLE_RATE) -> dict | None:
     """Compute per-frame RMS energy (dB) and F0 pitch (Hz, NaN when unvoiced).
 
@@ -158,9 +182,8 @@ def extract_acoustic_contour(samples, sample_rate: int = SAMPLE_RATE) -> dict | 
         strides=(hop_len * stride, stride),
     )
 
-    # Frame RMS energy in dB
-    rms = np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1) + 1e-12)
-    db = 20.0 * np.log10(rms + 1e-9)
+    # Frame RMS energy in dB (block by block: no full-size float64 copy)
+    db = compute_frame_db(frames)
 
     # Speech-activity floor for pitch tracking: ignore frames > 32 dB below 95th pct
     loud_ref = float(np.percentile(db, 95))
@@ -552,9 +575,10 @@ def format_delivery_script(
         "(strongest content words only)"
     )
     lines.append(
-        "# Pauses: a new line = short pause; [short pause] inside a line; "
-        "[pause] medium; [long pause Xs]; [break Xs] + blank line = paragraph break. "
-        "Falling tone (the normal sentence ending) is not tagged."
+        "# Pauses: every real pause of 0.35s or more is marked, wherever it falls: "
+        "[short pause] (under 0.6s), [pause] (0.6-1.0s), [long pause Xs] (1.0s+), "
+        "[break Xs] + blank line (1.5s+). A new line only wraps the text and does "
+        "NOT mean a pause. Falling tone (the normal sentence ending) is not tagged."
     )
     lines.append("")
 
@@ -566,11 +590,17 @@ def format_delivery_script(
         elif idx > 0 and p.pause_before >= MEDIUM_PAUSE_S:
             lines.append(pause_label(p.pause_before))
 
-        prefix = f"[{_fmt_ts(p.start)}]" if timestamps else ""
+        # A pause is marked from its real gap alone, never from where the text
+        # happened to wrap: a short pause that falls on a line start is a prefix.
+        bits: list[str] = []
+        if timestamps:
+            bits.append(f"[{_fmt_ts(p.start)}]")
+        if idx > 0 and INLINE_PAUSE_S <= p.pause_before < MEDIUM_PAUSE_S:
+            bits.append(pause_label(p.pause_before))
         if p.tags:
-            prefix = (prefix + " " if prefix else "") + "[" + ", ".join(p.tags) + "]"
-        body = _render_phrase_text(p)
-        lines.append(f"{prefix} {body}" if prefix else body)
+            bits.append("[" + ", ".join(p.tags) + "]")
+        bits.append(_render_phrase_text(p))
+        lines.append(" ".join(bits))
 
     return "\n".join(lines).rstrip() + "\n"
 

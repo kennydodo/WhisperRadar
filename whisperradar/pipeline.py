@@ -261,22 +261,31 @@ def process_transcripts(cfg, conn, video_ids: list[str] | None = None) -> int:
     return done
 
 
-def regenerate_delivery(cfg, conn, video_ids: list[str]) -> int:
+def regenerate_delivery_report(cfg, conn, video_ids: list[str]) -> dict:
     """Regenerate delivery-annotated scripts for already-transcribed videos.
 
     Downloads the audio first if it is missing on disk. Keeps the existing
     clean `.txt` transcript intact when present (or creates both if absent).
-    Returns the number of videos successfully regenerated.
+    One failing video never stops the others.
+
+    Returns {"done": [video_id, ...], "failed": [{"video_id", "title", "error",
+    "previous_kept"}, ...]}. `previous_kept` is True when an older delivery
+    script is still on disk, i.e. that is what the page keeps showing.
     """
-    done = 0
+    done: list[str] = []
+    failed: list[dict] = []
     for vid in video_ids:
         video = db.get_video(conn, vid)
         if not video:
+            failed.append({"video_id": vid, "title": vid,
+                           "error": "video not found", "previous_kept": False})
             continue
+        title = video["title"] or vid
+        out_txt = None
         try:
             audio_path = Path(video["audio_path"]) if video["audio_path"] else None
             if not audio_path or not audio_path.exists():
-                log.info("delivery: downloading audio for %s", video["title"])
+                log.info("delivery: downloading audio for %s", title)
                 audio_dir = cfg.audio_dir / (video["channel_genre"] or "general")
                 audio_path, duration = download.download_audio(
                     video["url"], audio_dir, cfg.cookies_from_browser
@@ -292,27 +301,45 @@ def regenerate_delivery(cfg, conn, video_ids: list[str]) -> int:
                       / f"{vid}.txt")
             )
             delivery_only = out_txt.exists()
-            log.info("delivery: analysing %s", video["title"])
+            log.info("delivery: analysing %s", title)
             with TRANSCRIBE_LOCK:
                 meta = transcribe.transcribe_audio(
                     audio_path,
                     out_txt,
                     model_size=cfg.whisper_model,
                     language=video["language"] or cfg.whisper_language,
-                    title=video["title"],
+                    title=title,
                     delivery_only=delivery_only,
                 )
+            # transcribe swallows a delivery failure when it also wrote the clean
+            # transcript, so success is checked here, not assumed.
+            if not (meta or {}).get("delivery_summary"):
+                raise RuntimeError("the delivery script was not produced")
+            if not prosody.delivery_path_for(out_txt).exists():
+                raise RuntimeError("the delivery script file was not written")
             if not delivery_only:
                 db.set_video(
                     conn, vid, status="transcribed",
                     transcript_path=str(out_txt),
                     language=meta["language"], error=None,
                 )
-            done += 1
-            log.info("delivery: ready for %s", video["title"])
+            done.append(vid)
+            log.info("delivery: ready for %s", title)
         except Exception as exc:  # noqa: BLE001 - continue remaining videos
-            log.error("delivery regeneration failed for %s: %s", video["title"], exc)
-    return done
+            log.error("delivery regeneration failed for %s: %s", title, exc)
+            kept = bool(out_txt and prosody.delivery_path_for(out_txt).exists())
+            if out_txt is None and video["transcript_path"]:
+                kept = prosody.delivery_path_for(Path(video["transcript_path"])).exists()
+            failed.append({"video_id": vid, "title": title,
+                           "error": str(exc) or exc.__class__.__name__,
+                           "previous_kept": kept})
+    return {"done": done, "failed": failed}
+
+
+def regenerate_delivery(cfg, conn, video_ids: list[str]) -> int:
+    """Number of videos whose delivery script was regenerated (see
+    `regenerate_delivery_report` for which ones failed and why)."""
+    return len(regenerate_delivery_report(cfg, conn, video_ids)["done"])
 
 
 def run_all(cfg, retry: bool = False) -> dict:

@@ -481,14 +481,43 @@ def _transcribe_many(cfg, video_ids: list[str]):
         conn.close()
 
 
+# video_id -> why the last delivery regeneration failed (cleared when one
+# succeeds). The transcript page shows it so a failed run is never mistaken for
+# a fresh script.
+DELIVERY_FAILURES: dict[str, dict] = {}
+
+
+def _delivery_failure_message(report: dict) -> str:
+    failed = report["failed"]
+    total = len(failed) + len(report["done"])
+    parts = []
+    for f in failed:
+        state = ("the previous delivery script is still shown, not updated"
+                 if f.get("previous_kept") else "no delivery script exists yet")
+        parts.append(f"{f['title']} ({str(f['error'])[:200]}) - {state}")
+    return (f"Delivery scripts: {len(report['done'])} of {total} regenerated. "
+            f"Failed: " + "; ".join(parts))
+
+
 def _regenerate_delivery_many(cfg, video_ids: list[str]):
-    """Regenerate delivery-annotated scripts for one or more videos."""
+    """Regenerate delivery-annotated scripts for one or more videos.
+
+    Raises when any video failed, so the job is reported as failed and names the
+    videos (and whether their previous script is still displayed) instead of
+    ending with "finished".
+    """
     conn = db.connect(cfg.db_path)
     db.init_db(conn)
     try:
-        pipeline.regenerate_delivery(cfg, conn, video_ids)
+        report = pipeline.regenerate_delivery_report(cfg, conn, video_ids)
     finally:
         conn.close()
+    for vid in report["done"]:
+        DELIVERY_FAILURES.pop(vid, None)
+    for f in report["failed"]:
+        DELIVERY_FAILURES[f["video_id"]] = dict(f)
+    if report["failed"]:
+        raise RuntimeError(_delivery_failure_message(report))
 
 
 PAGE_SIZE = 50
@@ -3346,6 +3375,8 @@ def create_app(cfg) -> Flask:
         return render_template("transcript.html", row=row, text=text,
                                mode=mode, delivery_exists=delivery_exists,
                                delivery_running=make_job.running,
+                               delivery_failure=(None if make_job.running
+                                                 else DELIVERY_FAILURES.get(video_id)),
                                chat_sites=[(k, v.name) for k, v in webchat.SITES.items()],
                                analysis=source_analysis.load(cfg, video_id),
                                analysis_running=research_job.running,

@@ -35,7 +35,7 @@ class ProsodyFormattingTests(unittest.TestCase):
                 _mk_word("First", 0.0, 0.3),
                 _mk_word("line", 0.35, 0.6),
                 _mk_word("here.", 0.65, 1.0),
-                # 1.0s beat pause -> [pause 1.0s]
+                # 1.0s beat pause -> [long pause 1.0s]
                 _mk_word("Second", 2.0, 2.3),
                 _mk_word("beat.", 2.35, 2.7),
                 # 2.1s long break -> [break 2.1s]
@@ -52,7 +52,7 @@ class ProsodyFormattingTests(unittest.TestCase):
         summary = prosody.annotate_phrases(phrases, contour=None)
         text = prosody.format_delivery_script(phrases, summary, title="Demo")
         self.assertIn("# Delivery Script: Demo", text)
-        self.assertIn("[pause 1.0s]", text)
+        self.assertIn("[long pause 1.0s]", text)
         self.assertIn("[break 2.1s]", text)
         self.assertIn("First line here.", text)
         self.assertIn("Second beat.", text)
