@@ -374,7 +374,7 @@ class FlowBatchRefsFolderTests(unittest.TestCase):
             (pdir / "refs_project.json").write_text(json.dumps(
                 {"projectUrl": other, "names": ["CH_MAYA"]}), encoding="utf-8")
             (pdir / "shotlist.json").write_text(json.dumps({
-                "refs": {"CH_MAYA": other},
+                "refs": {"CH_MAYA": None},
                 "images": [{"file": "S01_01_SCN_ZI.png", "prompt": "p",
                             "refs": ["CH_MAYA"]}],
             }), encoding="utf-8")

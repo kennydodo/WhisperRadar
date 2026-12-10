@@ -378,7 +378,8 @@ class RefPromptBudgetTests(unittest.TestCase):
                             for f in faults), faults)
 
     def test_a_reference_prompt_that_fits_is_not(self):
-        faults = studio.shotlist_structural_faults(self._data(300), 2)
+        room = studio.FLOWBATCH_MAX_PROMPT_CHARS - len(studio.reference_style(self.STYLE)) - 1
+        faults = studio.shotlist_structural_faults(self._data(room), 2)
         self.assertFalse(any("reference prompt" in f for f in faults), faults)
 
     def test_a_reference_that_already_has_a_path_is_not_checked(self):
@@ -415,7 +416,8 @@ class RefPromptBudgetTests(unittest.TestCase):
 
     def test_refs_job_keeps_the_style_and_clears_the_warning_when_it_fits(self):
         import tempfile
-        refs = {"CH_JOE": {"prompt": "x" * 300}}
+        room = studio.FLOWBATCH_MAX_PROMPT_CHARS - len(studio.reference_style(self.STYLE)) - 1
+        refs = {"CH_JOE": {"prompt": "x" * room}}
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp)
             (pdir / "shotlist.json").write_text(

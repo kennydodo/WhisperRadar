@@ -15,3 +15,6 @@ docs/explainer/demo/*/out/
 # runtime artifacts
 .remotion/
 diag/
+
+# temporary edit backups
+*before_claude*
