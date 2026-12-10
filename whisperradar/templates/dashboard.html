@@ -143,6 +143,7 @@
       </form>
       {% endfor %}
       <a class="btn" style="background:var(--green)" href="/export_all?{{ qs() }}">Export all transcripts (.zip)</a>
+      <a class="btn" style="background:var(--accent)" href="/export_all?mode=delivery&amp;{{ qs() }}">Export delivery (.zip)</a>
     </div>
     <pre class="logbox copyable" id="logbox">{{ log_text }}</pre>
   </div>
@@ -189,6 +190,7 @@
     <button type="button" class="secondary" onclick="wrBulk('retry')">Retry selected</button>
     <button type="button" class="secondary" onclick="wrBulk('download')">Download selected</button>
     <button type="button" class="secondary" onclick="wrBulk('transcribe')">Transcribe selected</button>
+    <button type="button" class="secondary" onclick="wrBulk('regenerate_delivery')">Regenerate delivery</button>
     <button type="button" class="ghost" style="color:var(--red);border-color:var(--red)"
             onclick="wrBulk('delete')">Delete selected</button>
   </div>
@@ -214,7 +216,10 @@
         <td style="text-align:right; white-space:nowrap">
           {% if v["status"] == "transcribed" %}
           <a class="btn" style="background:var(--gray)" href="/transcript/{{ v['video_id'] }}">view</a>
-          <a class="btn" href="/file/{{ v['video_id'] }}">.txt</a>
+          {% if v["video_id"] in delivery_ids %}
+          <a class="btn" style="background:var(--green)" href="/file/{{ v['video_id'] }}?mode=delivery" title="Download delivery-annotated script (breaks, pauses, pitch, tone)">delivery</a>
+          {% endif %}
+          <a class="btn" href="/file/{{ v['video_id'] }}" title="Download clean transcript">.txt</a>
           {% else %}
           <form class="row" method="post" action="/videos/make" title="Download the audio and make the transcript - runs on its own, apart from the buttons above">
             {{ hidden_filters() }}
@@ -249,6 +254,13 @@
               </form>
               {% endif %}
               {% if v["status"] == "transcribed" %}
+              <form method="post" action="/videos/action">
+                {{ hidden_filters() }}
+                <input type="hidden" name="video_id" value="{{ v['video_id'] }}">
+                <input type="hidden" name="action" value="regenerate_delivery">
+                <button type="submit" style="color:var(--green)"
+                        title="Generate or regenerate the delivery-annotated script from the audio">regenerate delivery</button>
+              </form>
               <form method="post" action="/videos/action">
                 {{ hidden_filters() }}
                 <input type="hidden" name="video_id" value="{{ v['video_id'] }}">

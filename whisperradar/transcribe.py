@@ -120,28 +120,58 @@ def _load_model(model_size: str, device: str | None = None):
     return _MODEL_CACHE[model_size]
 
 
-def _run(model, audio_path: Path, out_txt: Path, language: str | None) -> dict:
+def _run(
+    model,
+    audio_path: Path,
+    out_txt: Path,
+    language: str | None,
+    title: str | None = None,
+    delivery_only: bool = False,
+) -> dict:
+    from . import prosody
+
     segments, info = model.transcribe(
         str(audio_path),
         language=language,
         vad_filter=True,
+        word_timestamps=True,
     )
+    segs = list(segments)
 
-    paragraphs: list[str] = []
-    buf: list[str] = []
-    prev_end = None
-    for seg in segments:
-        if buf and prev_end is not None and seg.start - prev_end > 3.0:
+    if not delivery_only:
+        paragraphs: list[str] = []
+        buf: list[str] = []
+        prev_end = None
+        for seg in segs:
+            if buf and prev_end is not None and seg.start - prev_end > 3.0:
+                paragraphs.append(" ".join(buf))
+                buf = []
+            buf.append(seg.text.strip())
+            prev_end = seg.end
+        if buf:
             paragraphs.append(" ".join(buf))
-            buf = []
-        buf.append(seg.text.strip())
-        prev_end = seg.end
-    if buf:
-        paragraphs.append(" ".join(buf))
 
-    body = "\n\n".join(paragraphs)
-    out_txt.write_text(body + "\n", encoding="utf-8")
-    return {"language": info.language, "duration": info.duration}
+        body = "\n\n".join(paragraphs)
+        out_txt.write_text(body + "\n", encoding="utf-8")
+
+    delivery_path = prosody.delivery_path_for(out_txt)
+    delivery_summary: dict = {}
+    try:
+        delivery_text, delivery_summary = prosody.build_delivery_script(
+            audio_path, segs, title=title
+        )
+        delivery_path.write_text(delivery_text, encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001 - clean transcript must still succeed
+        log.warning("delivery script generation failed for %s: %s", audio_path, exc)
+        if delivery_only:
+            raise
+
+    return {
+        "language": info.language,
+        "duration": info.duration,
+        "delivery_path": str(delivery_path) if delivery_path.exists() else None,
+        "delivery_summary": delivery_summary,
+    }
 
 
 def transcribe_audio(
@@ -149,19 +179,32 @@ def transcribe_audio(
     out_txt: Path,
     model_size: str = "small",
     language: str | None = None,
+    title: str | None = None,
+    delivery_only: bool = False,
 ) -> dict:
-    """Transcribe audio to a plain-text file. Returns metadata dict."""
+    """Transcribe audio to a plain-text file and delivery-annotated sidecar.
+
+    Returns metadata dict. When `delivery_only=True`, leaves `out_txt` untouched
+    and writes only `<stem>.delivery.txt` alongside it.
+    """
+    out_txt = Path(out_txt)
     out_txt.parent.mkdir(parents=True, exist_ok=True)
     model, device = _load_model(model_size)
     try:
-        result = _run(model, audio_path, out_txt, language)
+        result = _run(
+            model, audio_path, out_txt, language,
+            title=title, delivery_only=delivery_only,
+        )
     except Exception as exc:
         if device != "cuda":
             raise
         log.warning("CUDA inference failed (%s); retrying on CPU", exc)
         _MODEL_CACHE.pop(model_size, None)
         model, device = _load_model(model_size, device="cpu")
-        result = _run(model, audio_path, out_txt, language)
+        result = _run(
+            model, audio_path, out_txt, language,
+            title=title, delivery_only=delivery_only,
+        )
     return {**result, "device": device}
 
 

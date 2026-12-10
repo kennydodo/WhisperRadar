@@ -1,4 +1,4 @@
-﻿"""WhisperRadar command-line interface."""
+"""WhisperRadar command-line interface."""
 
 import argparse
 import logging
@@ -8,7 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import __version__, db, pipeline
+from . import __version__, db, pipeline, prosody
 from .config import load_config
 from .watch import CHANNEL_ID_RE, resolve_channel
 
@@ -229,6 +229,11 @@ def cmd_delete(cfg, args):
         if path and Path(path).exists():
             Path(path).unlink()
             print(f"deleted file: {path}")
+        if key == "transcript_path" and path:
+            dpath = prosody.delivery_path_for(path)
+            if dpath.exists():
+                dpath.unlink()
+                print(f"deleted file: {dpath}")
 
 
 def cmd_reset(cfg, args):
@@ -243,6 +248,11 @@ def cmd_reset(cfg, args):
             if path and Path(path).exists():
                 Path(path).unlink()
                 print(f"deleted file: {path}")
+            if key == "transcript_path" and path:
+                dpath = prosody.delivery_path_for(path)
+                if dpath.exists():
+                    dpath.unlink()
+                    print(f"deleted file: {dpath}")
         db.set_video(conn, args.video, status="new", auto=1, audio_path=None,
                      transcript_path=None, language=None, error=None)
         print(f"Reset '{row['title']}' - files removed, queued for re-download.")
@@ -347,7 +357,8 @@ def cmd_clean(cfg, args):
         for f in sorted(folder.rglob("*")):
             if not f.is_file():
                 continue
-            if f.stem in known:
+            stem = f.stem[:-9] if f.stem.endswith(".delivery") else f.stem
+            if stem in known:
                 in_use += 1
                 continue
             orphans += 1
@@ -396,12 +407,19 @@ def cmd_export(cfg, args):
             if not src or not Path(src).exists():
                 print(f"skip (no transcript): {row['title']}")
                 continue
+            if getattr(args, "delivery", False):
+                dsrc = prosody.delivery_path_for(src)
+                if not dsrc.exists():
+                    print(f"skip (no delivery script): {row['title']}")
+                    continue
+                src = str(dsrc)
             name = _slugify(row["title"])
             if args.video == "all":
                 name = f"{name}__{row['video_id']}"
+            suffix = ".delivery.txt" if getattr(args, "delivery", False) else ".txt"
             dest_dir = out_dir / (row["channel_genre"] or "general") if by_genre else out_dir
             dest_dir.mkdir(parents=True, exist_ok=True)
-            dest = dest_dir / f"{name}.txt"
+            dest = dest_dir / f"{name}{suffix}"
             shutil.copyfile(src, dest)
             print(f"exported: {dest}")
     finally:
@@ -680,6 +698,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--channel", default=None,
                    help="only export videos from this channel (id or name)")
     p.add_argument("--out", default=None, help="destination directory")
+    p.add_argument("--delivery", action="store_true",
+                   help="export delivery-annotated scripts instead of clean transcripts")
     p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("delete", help="delete a video from the library", parents=[common])

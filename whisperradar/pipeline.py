@@ -6,7 +6,7 @@ from pathlib import Path
 
 import threading
 
-from . import db, download, transcribe, watch
+from . import db, download, prosody, transcribe, watch
 
 # one transcription at a time, whichever job asked (dashboard or source prep)
 TRANSCRIBE_LOCK = threading.Lock()
@@ -39,6 +39,13 @@ def move_channel_files(cfg, conn, channel_row, new_genre: str) -> int:
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(src), str(dest))
                 moved += 1
+            if col == "transcript_path":
+                dsrc = prosody.delivery_path_for(src)
+                ddest = prosody.delivery_path_for(dest)
+                if dsrc.exists() and dsrc.resolve() != ddest.resolve():
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(dsrc), str(ddest))
+                    moved += 1
             db.set_video(conn, video["video_id"], **{col: str(dest)})
     if moved:
         log.info("moved %d file(s) from '%s' to '%s'", moved, old_genre, new_genre)
@@ -61,6 +68,12 @@ def move_video_files(cfg, conn, video_row, new_genre: str) -> int:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dest))
             moved += 1
+            if col == "transcript_path":
+                dsrc = prosody.delivery_path_for(src)
+                ddest = prosody.delivery_path_for(dest)
+                if dsrc.exists() and dsrc.resolve() != ddest.resolve():
+                    shutil.move(str(dsrc), str(ddest))
+                    moved += 1
             db.set_video(conn, video_row["video_id"], **{col: str(dest)})
     return moved
 
@@ -225,6 +238,7 @@ def process_transcripts(cfg, conn, video_ids: list[str] | None = None) -> int:
                     out_txt,
                     model_size=cfg.whisper_model,
                     language=cfg.whisper_language,
+                    title=video["title"],
                 )
             db.set_video(
                 conn,
@@ -244,6 +258,60 @@ def process_transcripts(cfg, conn, video_ids: list[str] | None = None) -> int:
         except Exception as exc:
             db.set_video(conn, video["video_id"], status="error", error=str(exc))
             log.error("transcription failed for %s: %s", video["title"], exc)
+    return done
+
+
+def regenerate_delivery(cfg, conn, video_ids: list[str]) -> int:
+    """Regenerate delivery-annotated scripts for already-transcribed videos.
+
+    Downloads the audio first if it is missing on disk. Keeps the existing
+    clean `.txt` transcript intact when present (or creates both if absent).
+    Returns the number of videos successfully regenerated.
+    """
+    done = 0
+    for vid in video_ids:
+        video = db.get_video(conn, vid)
+        if not video:
+            continue
+        try:
+            audio_path = Path(video["audio_path"]) if video["audio_path"] else None
+            if not audio_path or not audio_path.exists():
+                log.info("delivery: downloading audio for %s", video["title"])
+                audio_dir = cfg.audio_dir / (video["channel_genre"] or "general")
+                audio_path, duration = download.download_audio(
+                    video["url"], audio_dir, cfg.cookies_from_browser
+                )
+                db.set_video(
+                    conn, vid, audio_path=str(audio_path),
+                    duration=duration or video["duration"],
+                )
+            out_txt = (
+                Path(video["transcript_path"])
+                if video["transcript_path"]
+                else (cfg.transcripts_dir / (video["channel_genre"] or "general")
+                      / f"{vid}.txt")
+            )
+            delivery_only = out_txt.exists()
+            log.info("delivery: analysing %s", video["title"])
+            with TRANSCRIBE_LOCK:
+                meta = transcribe.transcribe_audio(
+                    audio_path,
+                    out_txt,
+                    model_size=cfg.whisper_model,
+                    language=video["language"] or cfg.whisper_language,
+                    title=video["title"],
+                    delivery_only=delivery_only,
+                )
+            if not delivery_only:
+                db.set_video(
+                    conn, vid, status="transcribed",
+                    transcript_path=str(out_txt),
+                    language=meta["language"], error=None,
+                )
+            done += 1
+            log.info("delivery: ready for %s", video["title"])
+        except Exception as exc:  # noqa: BLE001 - continue remaining videos
+            log.error("delivery regeneration failed for %s: %s", video["title"], exc)
     return done
 
 

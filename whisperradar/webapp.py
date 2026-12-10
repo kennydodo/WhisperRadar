@@ -59,7 +59,7 @@ from . import insights, results as results_mod, thumbnails
 from . import topics as topics_mod
 from . import youtube_api
 from . import webchat, webstages, human_review
-from . import (ai33, autorun, briefs, channel_io, db, pipeline, producer, remote,
+from . import (ai33, autorun, briefs, channel_io, db, pipeline, producer, prosody, remote,
                scheduler, services, settings, studio)
 from .cli import _slugify, format_duration
 from . import watch
@@ -477,6 +477,16 @@ def _transcribe_many(cfg, video_ids: list[str]):
                 ready.append(video_id)
         if ready:
             pipeline.process_transcripts(cfg, conn, video_ids=ready)
+    finally:
+        conn.close()
+
+
+def _regenerate_delivery_many(cfg, video_ids: list[str]):
+    """Regenerate delivery-annotated scripts for one or more videos."""
+    conn = db.connect(cfg.db_path)
+    db.init_db(conn)
+    try:
+        pipeline.regenerate_delivery(cfg, conn, video_ids)
     finally:
         conn.close()
 
@@ -1018,10 +1028,17 @@ def create_app(cfg) -> Flask:
                 parts.append(f"page={page_override}")
             return "&".join(parts)
 
+        delivery_ids = {
+            v["video_id"]
+            for v in videos
+            if v["transcript_path"]
+            and prosody.delivery_path_for(v["transcript_path"]).exists()
+        }
         resp = make_response(render_template(
             "dashboard.html",
             channels=channels,
             videos=videos,
+            delivery_ids=delivery_ids,
             genres=genres,
             status=raw_status,
             genre=genre,
@@ -3210,6 +3227,13 @@ def create_app(cfg) -> Flask:
                     return _back(request, error="Audio not downloaded yet")
                 if not job.start(lambda: _transcribe_one(cfg, video_id), "transcribe"):
                     return _back(request, error="A job is already running")
+            elif action == "regenerate_delivery":
+                title = (row["title"] or video_id)[:70]
+                if not make_job.start(
+                    lambda: _regenerate_delivery_many(cfg, [video_id]),
+                    f"regenerate delivery: {title}",
+                ):
+                    return _back(request, error="A transcript job is already running - wait for it to finish")
             elif action == "mark_produced":
                 db.set_video(conn, video_id, produced=1)
             elif action == "reenable":
@@ -3240,6 +3264,8 @@ def create_app(cfg) -> Flask:
                 path = row[key]
                 if path:
                     Path(path).unlink(missing_ok=True)
+                    if key == "transcript_path":
+                        prosody.delivery_path_for(path).unlink(missing_ok=True)
         base = "/single" if request.form.get("back") == "single" else "/"
         return _back(request, msg="Video deleted", base=base)
 
@@ -3252,12 +3278,19 @@ def create_app(cfg) -> Flask:
         action = request.form.get("action") or ""
         if not video_ids:
             return _back(request, error="No videos selected")
-        if action in ("download", "transcribe"):
-            fn = ((lambda: _download_many(cfg, video_ids)) if action == "download"
-                  else (lambda: _transcribe_many(cfg, video_ids)))
+        if action in ("download", "transcribe", "regenerate_delivery"):
+            fn = (
+                (lambda: _download_many(cfg, video_ids)) if action == "download"
+                else (lambda: _transcribe_many(cfg, video_ids)) if action == "transcribe"
+                else (lambda: _regenerate_delivery_many(cfg, video_ids))
+            )
             if not job.start(fn, action):
                 return _back(request, error="A job is already running")
-            verb = "Downloading" if action == "download" else "Transcribing"
+            verb = {
+                "download": "Downloading",
+                "transcribe": "Transcribing",
+                "regenerate_delivery": "Regenerating delivery scripts for",
+            }[action]
             return _back(request, msg=f"{verb} {len(video_ids)} video(s)")
         if action not in ("queue", "retry", "delete"):
             return _back(request, error="Unknown action")
@@ -3282,6 +3315,8 @@ def create_app(cfg) -> Flask:
                         p = row[key]
                         if p:
                             Path(p).unlink(missing_ok=True)
+                            if key == "transcript_path":
+                                prosody.delivery_path_for(p).unlink(missing_ok=True)
                 n += 1
         finally:
             conn.close()
@@ -3297,14 +3332,45 @@ def create_app(cfg) -> Flask:
         path = Path(row["transcript_path"])
         if not path.exists():
             abort(404)
-        text = path.read_text(encoding="utf-8")
+        delivery_path = prosody.delivery_path_for(path)
+        delivery_exists = delivery_path.exists()
+        req_mode = (request.args.get("mode") or "").strip().lower()
+        if req_mode == "clean":
+            mode = "clean"
+        elif req_mode == "delivery" and delivery_exists:
+            mode = "delivery"
+        else:
+            mode = "delivery" if delivery_exists else "clean"
+        text = (delivery_path if mode == "delivery" else path).read_text(encoding="utf-8")
         from . import webchat
         return render_template("transcript.html", row=row, text=text,
+                               mode=mode, delivery_exists=delivery_exists,
+                               delivery_running=make_job.running,
                                chat_sites=[(k, v.name) for k, v in webchat.SITES.items()],
                                analysis=source_analysis.load(cfg, video_id),
                                analysis_running=research_job.running,
                                msg=request.args.get("msg"),
                                error=request.args.get("error"))
+
+    @app.post("/transcript/<video_id>/regenerate-delivery")
+    def transcript_regenerate_delivery(video_id):
+        """Generate or regenerate the delivery-annotated script for a video."""
+        back = f"/transcript/{video_id}"
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            row = db.get_video(conn, video_id)
+        finally:
+            conn.close()
+        if not row:
+            abort(404)
+        title = (row["title"] or video_id)[:70]
+        if not make_job.start(
+            lambda: _regenerate_delivery_many(cfg, [video_id]),
+            f"regenerate delivery: {title}",
+        ):
+            return redirect(back + "?error=A+transcript+job+is+already+running+-+wait+for+it+to+finish")
+        return redirect(back + "?mode=delivery&msg=Generating+delivery+script+-+refresh+in+a+moment")
 
     @app.post("/transcript/<video_id>/analyze")
     def transcript_analyze(video_id):
@@ -3334,12 +3400,18 @@ def create_app(cfg) -> Flask:
         if not row or not row["transcript_path"]:
             abort(404)
         path = Path(row["transcript_path"])
+        mode = (request.args.get("mode") or "clean").strip().lower()
+        if mode == "delivery":
+            path = prosody.delivery_path_for(path)
+            dl_name = f"{_slugify(row['title'])}.delivery.txt"
+        else:
+            dl_name = f"{_slugify(row['title'])}.txt"
         if not path.exists():
             abort(404)
         return send_file(
             path,
             as_attachment=True,
-            download_name=f"{_slugify(row['title'])}.txt",
+            download_name=dl_name,
             mimetype="text/plain",
         )
 
@@ -3347,6 +3419,7 @@ def create_app(cfg) -> Flask:
     def export_all():
         genre = request.args.get("genre") or None
         channel = [c for c in request.args.getlist("channel") if c] or None
+        mode = (request.args.get("mode") or "clean").strip().lower()
         conn = db.connect(cfg.db_path)
         try:
             rows = db.get_videos(conn, status="transcribed", genre=genre,
@@ -3357,18 +3430,26 @@ def create_app(cfg) -> Flask:
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for row in rows:
                 path = Path(row["transcript_path"]) if row["transcript_path"] else None
-                if path and path.exists():
-                    zf.write(path, f"{_slugify(row['title'])}__{row['video_id']}.txt")
+                if not path:
+                    continue
+                if mode == "delivery":
+                    path = prosody.delivery_path_for(path)
+                    arcname = f"{_slugify(row['title'])}__{row['video_id']}.delivery.txt"
+                else:
+                    arcname = f"{_slugify(row['title'])}__{row['video_id']}.txt"
+                if path.exists():
+                    zf.write(path, arcname)
         buf.seek(0)
         suffix = ""
         if genre:
             suffix += f"_{genre}"
         if channel:
             suffix += f"_{_slugify('-'.join(channel))[:30]}"
+        prefix = "whisperradar_delivery_scripts" if mode == "delivery" else "whisperradar_transcripts"
         return send_file(
             buf,
             as_attachment=True,
-            download_name=f"whisperradar_transcripts{suffix}.zip",
+            download_name=f"{prefix}{suffix}.zip",
             mimetype="application/zip",
         )
 

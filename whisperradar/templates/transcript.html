@@ -12,7 +12,13 @@
   .wrap { max-width: 860px; margin:0 auto; padding:24px 16px 60px; }
   h1 { font-size:20px; margin:0 0 4px; }
   .meta { color:var(--muted); margin-bottom:16px; }
-  .bar { display:flex; gap:10px; margin-bottom:20px; }
+  .bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:20px; }
+  .bar form { display:inline; margin:0; }
+  .btn.green { background:#3fb96f; }
+  .tabs { display:flex; gap:6px; margin-bottom:10px; }
+  .tab { padding:4px 12px; border-radius:20px; border:1px solid var(--border); color:var(--muted);
+         text-decoration:none; font-size:13px; }
+  .tab.active { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
   button, .btn { background:var(--accent); color:#fff; border:none; border-radius:7px;
           padding:7px 14px; font-size:13px; font-weight:600; cursor:pointer;
           text-decoration:none; display:inline-block; }
@@ -41,10 +47,16 @@
      &middot; {{ row["language"] or "?" }} &middot; <a href="{{ row['url'] }}" target="_blank">open on YouTube</a></div>
   <div class="bar">
     <a class="btn secondary" href="/" id="backbtn">&larr; Back</a>
-    <a class="btn" href="/file/{{ row['video_id'] }}">Download .txt</a>
-    
+    {% if delivery_exists %}
+    <a class="btn green" href="/file/{{ row['video_id'] }}?mode=delivery">Download delivery .txt</a>
+    {% endif %}
+    <a class="btn" href="/file/{{ row['video_id'] }}">Download clean .txt</a>
+    <form method="post" action="/transcript/{{ row['video_id'] }}/regenerate-delivery">
+      <button type="submit" class="secondary" {{ 'disabled' if delivery_running }}>{{ 'Regenerate delivery script' if delivery_exists else 'Generate delivery script' }}</button>
+    </form>
     <a class="btn secondary" href="/">Dashboard</a>
   </div>
+  {% if delivery_running %}<div id="delivrun" style="margin-bottom:12px;color:#e0a93f">Generating delivery script in the background &mdash; this page will refresh when it finishes.</div>{% endif %}
   {% if msg %}<div style="margin-bottom:12px;color:#3fb96f">{{ msg }}</div>{% endif %}
   {% if error %}<div style="margin-bottom:12px;color:#e05c5c">{{ error }}</div>{% endif %}
   <h2 style="font-size:16px;margin:0 0 8px">Why it works</h2>
@@ -72,6 +84,12 @@
     </div>
     <p class="analyse-note">Runs in the chosen web chat (a browser window opens), no credits.</p>
   </form>
+  <div class="tabs">
+    {% if delivery_exists %}
+    <a class="tab {{ 'active' if mode == 'delivery' else '' }}" href="/transcript/{{ row['video_id'] }}?mode=delivery">Delivery script</a>
+    {% endif %}
+    <a class="tab {{ 'active' if mode == 'clean' else '' }}" href="/transcript/{{ row['video_id'] }}?mode=clean">Clean transcript</a>
+  </div>
   <pre class="copyable">{{ text }}</pre>
 </div>
 <script>
@@ -122,6 +140,19 @@
     if (same) b.addEventListener('click', function (e) { e.preventDefault(); history.back(); });
     else b.style.display = 'none';
   })();
+  {% if delivery_running %}
+  (function pollDelivery() {
+    setTimeout(function () {
+      fetch('/status', {cache: 'no-store'})
+        .then(function (r) { return r.json(); })
+        .then(function (s) {
+          if (s.make_running) pollDelivery();
+          else location.href = '/transcript/{{ row["video_id"] }}?mode=delivery';
+        })
+        .catch(function () { pollDelivery(); });
+    }, 2500);
+  })();
+  {% endif %}
 </script>
 </body>
 </html>
