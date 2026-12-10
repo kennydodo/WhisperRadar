@@ -312,11 +312,12 @@ def regenerate_delivery_report(cfg, conn, video_ids: list[str]) -> dict:
                     delivery_only=delivery_only,
                 )
             # transcribe swallows a delivery failure when it also wrote the clean
-            # transcript, so success is checked here, not assumed.
-            if not (meta or {}).get("delivery_summary"):
-                raise RuntimeError("the delivery script was not produced")
-            if not prosody.delivery_path_for(out_txt).exists():
-                raise RuntimeError("the delivery script file was not written")
+            # transcript, and an older script may still be on disk, so success is
+            # the explicit write flag - not a summary or an existing file.
+            if not (meta or {}).get("delivery_ok"):
+                raise RuntimeError(
+                    (meta or {}).get("delivery_error")
+                    or "the delivery script was not written")
             if not delivery_only:
                 db.set_video(
                     conn, vid, status="transcribed",

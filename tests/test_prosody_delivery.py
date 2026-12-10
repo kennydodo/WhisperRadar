@@ -199,7 +199,7 @@ from whisperradar import webapp as webapp_mod
 from whisperradar.config import Config
 
 
-class FailedRegenerationTests(unittest.TestCase):
+class _RegenBase(unittest.TestCase):
     CH = "UC1234567890123456789012"
 
     def setUp(self):
@@ -236,8 +236,11 @@ class FailedRegenerationTests(unittest.TestCase):
     @staticmethod
     def _ok(audio, out_txt, **kw):
         P.delivery_path_for(out_txt).write_text("NEW delivery script.\n", encoding="utf-8")
-        return {"language": "en", "duration": 1.0, "delivery_summary": {"baseline_wpm": 150}}
+        return {"language": "en", "duration": 1.0, "delivery_summary": {"baseline_wpm": 150},
+                "delivery_ok": True, "delivery_error": None}
 
+
+class FailedRegenerationTests(_RegenBase):
     def test_a_failing_video_makes_the_job_fail_and_is_named(self):
         self._old_script("vidAAAAAAAA")
         with mock.patch.object(transcribe, "transcribe_audio", side_effect=RuntimeError("ffmpeg exploded")):
@@ -277,7 +280,8 @@ class FailedRegenerationTests(unittest.TestCase):
     def test_a_silent_failure_is_not_counted_as_done(self):
         """transcribe swallows a delivery error when it also wrote the clean text."""
         self._old_script("vidAAAAAAAA")
-        silent = {"language": "en", "duration": 1.0, "delivery_summary": {}, "delivery_path": None}
+        silent = {"language": "en", "duration": 1.0, "delivery_summary": {}, "delivery_path": None,
+                  "delivery_ok": False, "delivery_error": None}
         with mock.patch.object(transcribe, "transcribe_audio", return_value=silent):
             conn = db.connect(self.cfg.db_path)
             try:
@@ -325,3 +329,65 @@ class FailedRegenerationTests(unittest.TestCase):
                 time.sleep(0.05)
         page = client.get("/transcript/vidAAAAAAAA").data.decode("utf-8")
         assert "regeneration failed" not in page and "NEW delivery script." in page
+
+
+class WriteFailureTests(_RegenBase):
+    """The delivery write fails while the clean transcript is missing and an
+    old delivery script exists: this must be reported as a failure."""
+
+    def _run_with_failing_write(self, vid="vidAAAAAAAA"):
+        self.txt[vid].unlink()                       # clean transcript missing
+        self._old_script(vid, "OLD delivery script.\n")
+        seg = SimpleNamespace(text="Hello world.", start=0.0, end=0.9, words=[
+            SimpleNamespace(word=" Hello", start=0.0, end=0.4),
+            SimpleNamespace(word=" world.", start=0.5, end=0.9)])
+        model = mock.MagicMock()
+        model.transcribe.return_value = (iter([seg]), SimpleNamespace(language="en", duration=1.0))
+        real_write = Path.write_text
+
+        def write(self_, *a, **kw):
+            if self_.name.endswith(".delivery.txt"):
+                raise OSError("disk full")
+            return real_write(self_, *a, **kw)
+
+        with mock.patch.object(transcribe, "_load_model", return_value=(model, "cpu")), \
+                mock.patch.object(P, "decode_audio_pcm", return_value=None), \
+                mock.patch.object(Path, "write_text", write):
+            conn = db.connect(self.cfg.db_path)
+            try:
+                return pipeline.regenerate_delivery_report(self.cfg, conn, [vid])
+            finally:
+                conn.close()
+
+    def test_failed_write_with_an_old_script_is_reported_as_failed(self):
+        report = self._run_with_failing_write()
+        assert report["done"] == []
+        assert report["failed"][0]["video_id"] == "vidAAAAAAAA"
+        assert report["failed"][0]["previous_kept"] is True
+        assert "disk full" in report["failed"][0]["error"]
+        old = P.delivery_path_for(self.txt["vidAAAAAAAA"]).read_text(encoding="utf-8")
+        assert old == "OLD delivery script.\n"
+
+    def test_transcribe_reports_an_explicit_write_flag(self):
+        seg = SimpleNamespace(text="Hello world.", start=0.0, end=0.9, words=[
+            SimpleNamespace(word=" Hello", start=0.0, end=0.4),
+            SimpleNamespace(word=" world.", start=0.5, end=0.9)])
+        model = mock.MagicMock()
+        out = self.txt["vidBBBBBBBB"]
+        with mock.patch.object(P, "decode_audio_pcm", return_value=None):
+            model.transcribe.return_value = (iter([seg]), SimpleNamespace(language="en", duration=1.0))
+            ok = transcribe._run(model, Path("a.mp3"), out, "en", title="T", delivery_only=True)
+        assert ok["delivery_ok"] is True and ok["delivery_error"] is None
+        real_write = Path.write_text
+
+        def write(self_, *a, **kw):
+            if self_.name.endswith(".delivery.txt"):
+                raise OSError("disk full")
+            return real_write(self_, *a, **kw)
+
+        with mock.patch.object(P, "decode_audio_pcm", return_value=None), \
+                mock.patch.object(Path, "write_text", write):
+            model.transcribe.return_value = (iter([seg]), SimpleNamespace(language="en", duration=1.0))
+            bad = transcribe._run(model, Path("a.mp3"), out, "en", title="T", delivery_only=False)
+        assert bad["delivery_ok"] is False and "disk full" in bad["delivery_error"]
+        assert bad["delivery_summary"] == {}

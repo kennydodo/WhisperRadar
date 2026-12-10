@@ -156,12 +156,20 @@ def _run(
 
     delivery_path = prosody.delivery_path_for(out_txt)
     delivery_summary: dict = {}
+    # delivery_ok is True only when the new script was built AND written. An older
+    # script left on disk must never look like a fresh one, so callers check this
+    # flag rather than inferring success from the summary or from the file.
+    delivery_ok = False
+    delivery_error: str | None = None
     try:
-        delivery_text, delivery_summary = prosody.build_delivery_script(
+        delivery_text, built_summary = prosody.build_delivery_script(
             audio_path, segs, title=title
         )
         delivery_path.write_text(delivery_text, encoding="utf-8")
+        delivery_summary = built_summary
+        delivery_ok = True
     except Exception as exc:  # noqa: BLE001 - clean transcript must still succeed
+        delivery_error = str(exc) or exc.__class__.__name__
         log.warning("delivery script generation failed for %s: %s", audio_path, exc)
         if delivery_only:
             raise
@@ -171,6 +179,8 @@ def _run(
         "duration": info.duration,
         "delivery_path": str(delivery_path) if delivery_path.exists() else None,
         "delivery_summary": delivery_summary,
+        "delivery_ok": delivery_ok,
+        "delivery_error": delivery_error,
     }
 
 
