@@ -2228,6 +2228,23 @@ def storyboard_job(cfg, pid: int, writer: str, judge: str, log,
             save_chats(cfg, pid, t)
 
 
+def plan2_job(cfg, pid: int, writer: str, judge: str, log,
+              should_stop: Callable[[], bool] = lambda: False,
+              options: dict | None = None) -> None:
+    """plan2 (breakdown, placement, prompt writer, export) in the web chat of ``writer``.
+    Everything lands in <production>\\plan_v2; the production's shotlist.json is not touched."""
+    from .plan2 import stage as plan2_stage
+    options = dict(options or {})
+    same_chats = bool(options.pop("beats_same_chats", False))
+    with web_transport(cfg, log, options) as t:
+        log(f"settings: {t.options}")
+        t.set_stop(should_stop)
+        try:
+            plan2_stage.run_plan2(cfg, pid, t, writer, log, should_stop, same_chats=same_chats)
+        finally:
+            save_chats(cfg, pid, t)
+
+
 def storyboard_prompts_job(cfg, pid: int, writer: str, judge: str, log,
                            should_stop: Callable[[], bool] = lambda: False,
                            options: dict | None = None) -> None:

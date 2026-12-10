@@ -369,6 +369,13 @@ def check_rows(rows, cues, allowed, cap_s, tol, profile=None, allow_reveal=False
 
 # ---- the pass-1 prompt ----------------------------------------------------------------
 
+FRAMING_RULE = (
+    "Framing follows the information. "
+    "Use wide shots only when the environment or spatial relationship is necessary to understand the scene. "
+    "Otherwise, frame characters and actions closely. "
+    "A location reference establishes continuity; it does not require the entire room to remain visible.")
+
+
 def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[str],
            cap_s: float, max_words: int, channel_context: str = "",
            min_words: int = 0, animation_note: str = "",
@@ -416,7 +423,11 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         '- "framing" (optional, at most one short phrase): how the shot is composed when the '
         'beat needs it (over the shoulder from Mia, wide with the table in front, close on the '
         'hands). Omit it when the type and action already say it. Never a camera move, and '
-        'never anything the channel rules forbid.\n'
+        'never anything the channel rules forbid. ' + FRAMING_RULE + ' Choose a wide shot (type '
+        'SCN, framing "wide ...") ONLY when the environment, the distance or the spatial '
+        'relationship between people and things is information the viewer needs for this '
+        'beat; otherwise plan a medium close-up or close-up on the face, the action and the '
+        'prop that matter (framing "medium close on ...").\n'
         '- "doubt" (optional, one short sentence): only when the meaning of the narration '
         'stays uncertain after reading the sentences around it; leave it out otherwise.\n'
         '- "continuity" (optional, one short phrase): what must stay the same as the row before '
@@ -1251,6 +1262,12 @@ PROMPT_REVIEW_CRITERIA = (
     "place, people whose seat, knees or feet do not fit the table, and props out of reach or "
     "not resting on the working surface. You read text only: say what the prompt promises, "
     "never that a picture is geometrically correct.\n"
+    "10. FRAMING FOLLOWS THE INFORMATION: " + FRAMING_RULE + " Flag a wide or establishing "
+    "composition (the whole room, a long view, a crowd of furniture or background) for a row "
+    "whose action, face or prop is the point and where the environment, the distance or the "
+    "spatial relationship is not needed to understand it; fix: a medium close-up or "
+    "close-up that names the face, the action and the prop. Do not flag a wide shot the row's "
+    "`framing` asks for or one the narration needs (an arrival, a distance, who stands where).\n"
     "Do not fault style, length or phrasing. Reply with ONE ```json block: {\"pass\": true|false, "
     "\"faults\": [{\"n\": ROW_NUMBER, \"problem\": \"what is wrong\", \"fix\": \"the "
     "corrected detail\"}]}. \"faults\" is empty when every row is right; \"pass\" is true only "
@@ -1395,9 +1412,15 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
         "write what the story needs at that moment (age, state, condition) consistent with it, "
         "and never describe the person or object differently from their reference.\n"
         "- Frames the shot by the row's `type`: CU opens with \"Close-up of\" and is framed close "
-        "on the face, hands or key object (the place still shows behind it); SCN is a medium or "
-        "wide shot and does not open with a close-up; INF, CMP, PROC, HYB and OVR keep their own "
-        "diagram, comparison or overview framing.\n"
+        "on the face, hands or key object (the place still shows behind it); SCN is framed by "
+        "the rule below and does not open with a plain, tight or extreme close-up; INF, CMP, "
+        "PROC, HYB and OVR keep their own diagram, comparison or overview framing.\n"
+        "- " + FRAMING_RULE + " Write a wide shot only when the row's `framing` asks for one or "
+        "the narration needs the room, the distance or the spatial relationship to be seen. "
+        "Otherwise open an SCN prompt with \"Medium close-up of\" and say explicitly what is in "
+        "frame: the face (expression), the action and the relevant prop; the place appears only "
+        "as the part of the reference that sits behind them (its named furniture stays where "
+        "the reference puts it). Do not describe the whole room.\n"
         "- Shows the status correctly: `actual` as happening; `remembered` as something that "
         "happened at an earlier time; `hypothetical`, `planned` and `imagined` show the "
         "described event itself (including a finished result if the narration describes one) "
@@ -1471,6 +1494,8 @@ def parse_prompts(reply: str) -> tuple[dict[int, dict], dict]:
 # close-up of", "Extreme close-up of", "Medium close-up of"); "a closed laptop" later in a
 # wide shot is not a close-up
 CLOSE_UP_OPENING = re.compile(r"\s*(?:an?\s+)?(?:(?:extreme|tight|medium)\s+)?close[- ]?up\b")
+# an SCN row may open as a medium close-up (framing follows the information)
+MEDIUM_CLOSE_OPENING = re.compile(r"\s*(?:an?\s+)?medium\s+close[- ]?up\b")
 
 
 def consistency_faults(rows, names, prompts_by_n: dict[int, dict],
@@ -1502,9 +1527,9 @@ def consistency_faults(rows, names, prompts_by_n: dict[int, dict],
         if typ == "CU" and not opens_close:
             faults.append(f"{nm}: this is a CU (close-up) image; the prompt must open with its "
                           f"framing, \"Close-up of ...\" (or extreme, tight or medium close-up).")
-        elif typ == "SCN" and opens_close:
+        elif typ == "SCN" and opens_close and not MEDIUM_CLOSE_OPENING.match(low):
             faults.append(f"{nm}: this is an SCN image, but the prompt opens as a close-up; "
-                          f"frame it medium or wide, or make the row CU.")
+                          f"open it as a medium close-up or wider, or make the row CU.")
         if row_refs:
             unnamed = [x for x in row_refs[n - 1] if f"({x})" not in p]
             if unnamed:

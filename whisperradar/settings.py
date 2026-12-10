@@ -660,12 +660,31 @@ SPEC.append({
             "ticking it again brings the box back.",
 })
 
+SPEC.append({
+    "key": "show_plan2", "type": "bool", "default": True,
+    "label": "Show the Plan v2 section",
+    "help": "On: the Plan v2 box (shotlist without a manifest, plus the button "
+            "that adopts a finished plan as the shotlist) appears in stage 5 "
+            "of a production. Off: the box is hidden. Nothing is deleted - "
+            "a finished plan stays in the production's plan_v2 folder.",
+})
+
+SPEC.append({
+    "key": "show_shotlist", "type": "bool", "default": True,
+    "label": "Show the Shotlist with a judge section",
+    "help": "On: the web-chat and external-LLM boxes that plan the shotlist "
+            "with a judge appear in stage 5 of a production. Off: they are "
+            "hidden. The shotlist text box, its results and every saved "
+            "shotlist stay visible and unchanged.",
+})
+
 SPEC_BY_KEY = {entry["key"]: entry for entry in SPEC}
 
 # The settings page renders these groups in order; a key missing from every
 # group lands in "Other", so adding a SPEC entry can never hide it.
 GROUPS: list[tuple[str, list[str]]] = [
-    ("Simple mode", ["simple_mode", "lean_script", "show_storyboard"]),
+    ("Simple mode", ["simple_mode", "lean_script", "show_storyboard",
+                     "show_plan2", "show_shotlist"]),
     ("LLM", ["llm_default", "producer_llm_provider", "llm_fallback_provider",
              "ai33_api_key", "ai33_base_url"]),
     ("Auto Run", [

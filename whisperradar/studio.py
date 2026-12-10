@@ -1460,8 +1460,7 @@ def _write_refs_job(cfg, pdir: Path, pid: int, refs: dict) -> Path:
         # title mapping for older projects and a rename that Flow cannot confirm.
         "nameAssets": True,
         "recordAssetTitles": True,
-        # reference images are ALWAYS made with the standard model, whatever the
-        # production's images use
+        # reference images default to Nano Banana 3 (flow_models.py)
         "defaults": {"mode": "image", "agent": False, "aspectRatio": "16:9",
                      "outputs": 1, "refMode": "reuse",
                      "model": flow_models.ref_model(cfg)},
@@ -1882,20 +1881,8 @@ def _continuity_copy(pid_dir: Path, anchor_path: Path, ref_name: str) -> Path:
 
 
 def flow_images_model(cfg, pid: int) -> str:
-    """The Flow model for this production's images: the newer one when the production's
-    checkbox is on, else the standard one (sent explicitly, so Flow's project default
-    goes back too)."""
-    from . import db
-    use_newer = False
-    try:
-        conn = db.connect(cfg.db_path)
-        try:
-            use_newer = flow_models.use_newer(db.get_production(conn, pid))
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001 - a missing database must not stop the job; standard model
-        pass
-    return flow_models.image_model(cfg, use_newer)
+    """The Flow model for this production's images (defaults to Nano Banana 3, sent explicitly)."""
+    return flow_models.image_model(cfg)
 
 
 def missing_refs(refs, registry: dict) -> list[str]:

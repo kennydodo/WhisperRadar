@@ -378,7 +378,7 @@ class RefPromptBudgetTests(unittest.TestCase):
                             for f in faults), faults)
 
     def test_a_reference_prompt_that_fits_is_not(self):
-        faults = studio.shotlist_structural_faults(self._data(500), 2)
+        faults = studio.shotlist_structural_faults(self._data(300), 2)
         self.assertFalse(any("reference prompt" in f for f in faults), faults)
 
     def test_a_reference_that_already_has_a_path_is_not_checked(self):
@@ -387,9 +387,11 @@ class RefPromptBudgetTests(unittest.TestCase):
         self.assertFalse(any("reference prompt" in f for f in faults), faults)
 
     def test_budget_helper_counts_the_style_and_the_joining_space(self):
+        # references are drawn with the reference-only style (studio.reference_style)
+        room = studio.FLOWBATCH_MAX_PROMPT_CHARS - len(studio.reference_style(self.STYLE)) - 1
         budget, over = studio.ref_prompts_over_budget(
-            {"A": "x" * 620, "B": "x" * 619}, self.STYLE)
-        self.assertEqual(budget, studio.FLOWBATCH_MAX_PROMPT_CHARS - 1801)
+            {"A": "x" * (room + 1), "B": "x" * room}, self.STYLE)
+        self.assertEqual(budget, room)
         self.assertEqual([o[0] for o in over], ["A"])
 
     def test_refs_job_drops_the_style_and_warns_when_a_ref_prompt_is_too_long(self):
@@ -413,7 +415,7 @@ class RefPromptBudgetTests(unittest.TestCase):
 
     def test_refs_job_keeps_the_style_and_clears_the_warning_when_it_fits(self):
         import tempfile
-        refs = {"CH_JOE": {"prompt": "x" * 500}}
+        refs = {"CH_JOE": {"prompt": "x" * 300}}
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp)
             (pdir / "shotlist.json").write_text(
@@ -425,7 +427,7 @@ class RefPromptBudgetTests(unittest.TestCase):
                 path = studio._write_refs_job(mock.Mock(), pdir, 7, refs)
             import json
             job = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(job["style"], self.STYLE)
+        self.assertEqual(job["style"], studio.reference_style(self.STYLE))
         warn.assert_not_called()
         clear.assert_called_once()
 

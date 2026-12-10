@@ -79,7 +79,8 @@ class RunRenderlyRefsTests(unittest.TestCase):
         self.assertEqual(calls[0]["channel"], 7)
         self.assertEqual(calls[0]["upscale"], 2)
         # the job it built for the renderer carried the channel's style
-        self.assertEqual(calls[0]["job"]["style"], "warm illustrated style")
+        self.assertEqual(calls[0]["job"]["style"],
+                         studio.reference_style("warm illustrated style"))
         # the registry now points the generated ref at its local file; the
         # one that failed is left exactly as it was
         data = json.loads((self.pdir / "shotlist.json").read_text())

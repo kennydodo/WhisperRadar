@@ -606,21 +606,6 @@ def create_app(cfg) -> Flask:
         return redirect("/settings?tab=Production+%26+images&msg=" + quote(
             f"Flow Account {account}: sign in in the browser window. Refresh this page for status."))
 
-    @app.post("/studio/<int:pid>/image-model")
-    def production_image_model_save(pid):
-        conn = db.connect(cfg.db_path)
-        try:
-            if db.get_production(conn, pid) is None:
-                abort(404)
-            on = request.form.get("banana3") == "on"
-            db.update_production(conn, pid, banana3=1 if on else 0)
-        finally:
-            conn.close()
-        from . import flow_models
-        std, new = flow_models.model_names(cfg)
-        return _studio_url(pid, msg=(f"Images will use {new}; references stay on {std}." if on
-                                     else f"Images will use {std}."))
-
     @app.post("/studio/<int:pid>/flow-account")
     def production_flow_account_save(pid):
         conn = db.connect(cfg.db_path)

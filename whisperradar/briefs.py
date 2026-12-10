@@ -1394,7 +1394,7 @@ def sfx_block(sfx: str) -> str:
 # explanatory visuals (5), who is on screen (6B), cast and continuity (6C), renderer text
 # and device screens (7C, 7D), text in images (8), content policy and showing the action
 # (11A-11D). Nothing about shotlist.json, references, filenames, timing or the checklist.
-STORYBOARD_SECTIONS = ("1", "2", "5", "6B", "6C", "7C", "7D", "8", "11A", "11B", "11C", "11D")
+STORYBOARD_SECTIONS = ("1", "2", "5", "6B", "6C", "7C", "7D", "8", "11A", "11B", "11C", "11D", "11E")
 # Prompt writer: HOW to write the picture of an approved row - visuals that explain (5),
 # the reference naming and reference-prompt rules (6, filtered), presentation (6B), renderer
 # text and device screens (7C, 7D), text in images (8), content policy and showing the action
@@ -1402,7 +1402,7 @@ STORYBOARD_SECTIONS = ("1", "2", "5", "6B", "6C", "7C", "7D", "8", "11A", "11B",
 # timing (9, 10), shotlist output safety (11), the checklist (12). Section 7B (reveal
 # shots and sound effects) is in NEITHER list: a storyboard row has no reveal or sound
 # field, so the storyboard workflow cannot produce one (reveal channels use the beats flow).
-PROMPT_SECTIONS = ("5", "6", "6B", "7C", "7D", "8", "11A", "11B", "11C", "11D")
+PROMPT_SECTIONS = ("5", "6", "6B", "7C", "7D", "8", "11A", "11B", "11C", "11D", "11E")
 _SECTION_RE = re.compile(r"^## SECTION (\d+[A-Z]?)\b", re.M)
 
 # Section 6 also tells a planner which references to invent and attach. For the prompt

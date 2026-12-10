@@ -1111,6 +1111,28 @@
         {{ stop_run(job, prod) }}
       </details>
       {% endif %}
+      {% if show_plan2 %}
+      <details class="substep" data-key="plan2" style="border:1px solid var(--border); background:var(--panel2); border-radius:8px; padding:12px 14px; margin:12px 0">
+        <summary style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px; cursor:pointer">
+          <b>Plan v2 &middot; shotlist without a manifest</b>
+          <span class="muted" style="font-size:11px; border:1px solid var(--border); border-radius:10px; padding:1px 8px">experimental</span>
+        </summary>
+        <div class="muted" style="font-size:12px; margin-bottom:8px">
+          A chat breaks the script into scenes and shots (who is where, which reference), checks and fixes its own work, then writes the image prompts under the channel policy. Everything is saved in the production's <code>plan_v2</code> folder; shotlist.json is not changed. A stopped run continues where it left off.
+        </div>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/webchat/plan2" style="gap:8px; align-items:center; flex-wrap:wrap"
+              onsubmit="return wrConfirmSubmit(this, 'Plan the shotlist (plan v2) in a web chat? A browser window opens and many prompts are sent. shotlist.json is not changed.')">
+          <label>Writer <select name="writer"><option value="deepseek_writer">DeepSeek</option><option value="zai">z.ai</option><option value="chatgpt">ChatGPT</option></select></label>
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Plan v2 in web chat</button>
+        </form>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/plan2/adopt" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px"
+              onsubmit="return wrConfirmSubmit(this, 'Use the finished plan v2 as this production\'s shotlist.json? The current shotlist.json is kept as shotlist_before_plan2_*.json. Images that already exist are not touched.')">
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Use the finished plan v2 as the shotlist</button>
+          <span class="muted" style="font-size:12px">Then run the references and images stages as usual.</span>
+        </form>
+        {{ stop_run(job, prod) }}
+      </details>
+      {% endif %}
       {% if not simple_mode %}
       <details class="substep" data-key="elements" style="border:1px solid var(--border); background:var(--panel2); border-radius:8px; padding:12px 14px; margin:12px 0">
         <summary style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px; cursor:pointer">
@@ -1170,6 +1192,7 @@
         })();
       </script>
       {% endif %}
+      {% if show_shotlist %}
       <div style="font-weight:600; margin:14px 0 4px">{% if not simple_mode %}Or the old way &middot; {% endif %}Shotlist with a judge</div>
       <form class="row" method="post" action="/studio/{{ prod['id'] }}/webchat/shots" style="margin-top:8px; gap:8px; align-items:center; flex-wrap:wrap"
             onsubmit="return wrConfirmSubmit(this, 'Run the shotlist in web chats? A browser window opens and the chats are driven for you.')">
@@ -1227,6 +1250,7 @@
       </div>
         </div>
       </details>
+      {% endif %}
       {% endif %}
       <form method="post" action="/studio/{{ prod['id'] }}/shotlist/save">
         <input type="hidden" name="base_version" value="{{ shotlist_version }}">

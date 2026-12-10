@@ -116,9 +116,10 @@ class Config:
             or str(base_dir / "engines" / "flowbatch")
         self.renderly_api_dir = studio.get("renderly_api_dir") \
             or str(base_dir / "engines" / "renderly-api")
-        # Flow's model menu names: refs always use the standard one, a production's images
-        # the newer one only when its checkbox is on (flow_models.py)
+        # Flow's model menu names: both refs and production images default to Nano Banana 3
+        # (flow_models.py); config overrides are optional.
         self.flow_ref_model = (studio.get("flow_ref_model") or "").strip() or None
+        self.flow_image_model = (studio.get("flow_image_model") or "").strip() or None
         self.flow_image_model_v3 = (studio.get("flow_image_model_v3") or "").strip() or None
         # images stage: a shot whose reference has no picture waits (an error naming it) instead of
         # rendering without it; studio.hold_missing_refs: false restores the old behaviour
