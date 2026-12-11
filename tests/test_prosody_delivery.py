@@ -391,3 +391,90 @@ class WriteFailureTests(_RegenBase):
             bad = transcribe._run(model, Path("a.mp3"), out, "en", title="T", delivery_only=False)
         assert bad["delivery_ok"] is False and "disk full" in bad["delivery_error"]
         assert bad["delivery_summary"] == {}
+
+
+class DeleteScriptsTests(_RegenBase):
+    """Deleting transcripts from the transcript page keeps the audio and the
+    video entry, and the page offers to make them again."""
+
+    def _wait(self, client):
+        for _ in range(100):
+            if not client.get("/status").get_json().get("make_running"):
+                return
+            time.sleep(0.05)
+
+    def _video(self, vid):
+        conn = db.connect(self.cfg.db_path)
+        try:
+            return db.get_video(conn, vid)
+        finally:
+            conn.close()
+
+    def test_delete_delivery_only_keeps_clean_and_audio(self):
+        self._old_script("vidAAAAAAAA")
+        client = webapp_mod.create_app(self.cfg).test_client()
+        r = client.post("/transcript/vidAAAAAAAA/delete-scripts", data={"which": "delivery"})
+        assert r.status_code in (302, 303)
+        assert not P.delivery_path_for(self.txt["vidAAAAAAAA"]).exists()
+        assert self.txt["vidAAAAAAAA"].exists()
+        row = self._video("vidAAAAAAAA")
+        assert row["status"] == "transcribed" and Path(row["audio_path"]).exists()
+        page = client.get("/transcript/vidAAAAAAAA").data.decode("utf-8")
+        assert "Generate delivery script" in page and "Clean text." in page
+
+    def test_delete_all_keeps_audio_and_page_offers_retranscribe(self):
+        self._old_script("vidAAAAAAAA")
+        client = webapp_mod.create_app(self.cfg).test_client()
+        client.post("/transcript/vidAAAAAAAA/delete-scripts", data={"which": "all"})
+        assert not self.txt["vidAAAAAAAA"].exists()
+        assert not P.delivery_path_for(self.txt["vidAAAAAAAA"]).exists()
+        row = self._video("vidAAAAAAAA")
+        assert row is not None and Path(row["audio_path"]).exists()
+        assert row["status"] == "downloaded" and not row["transcript_path"]
+        r = client.get("/transcript/vidAAAAAAAA")
+        assert r.status_code == 200
+        page = r.data.decode("utf-8")
+        assert "Re-transcribe" in page and "No transcript for this video" in page
+        assert "Download clean" not in page
+        # the other video is untouched
+        assert self.txt["vidBBBBBBBB"].exists()
+
+    def test_manually_deleted_file_shows_the_page_not_a_404(self):
+        self.txt["vidAAAAAAAA"].unlink()
+        client = webapp_mod.create_app(self.cfg).test_client()
+        r = client.get("/transcript/vidAAAAAAAA")
+        assert r.status_code == 200 and "Re-transcribe" in r.data.decode("utf-8")
+
+    def test_retranscribe_makes_both_scripts_again(self):
+        client = webapp_mod.create_app(self.cfg).test_client()
+        client.post("/transcript/vidAAAAAAAA/delete-scripts", data={"which": "all"})
+
+        def fake(audio, out_txt, **kw):
+            Path(out_txt).parent.mkdir(parents=True, exist_ok=True)
+            Path(out_txt).write_text("Fresh clean text.\n", encoding="utf-8")
+            P.delivery_path_for(out_txt).write_text("Fresh delivery.\n", encoding="utf-8")
+            return {"language": "en", "duration": 1.0, "device": "cpu",
+                    "delivery_ok": True, "delivery_error": None}
+
+        with mock.patch.object(transcribe, "transcribe_audio", side_effect=fake):
+            r = client.post("/transcript/vidAAAAAAAA/retranscribe")
+            assert r.status_code in (302, 303)
+            self._wait(client)
+        row = self._video("vidAAAAAAAA")
+        assert row["status"] == "transcribed" and row["transcript_path"]
+        page = client.get("/transcript/vidAAAAAAAA").data.decode("utf-8")
+        assert "Fresh delivery." in page
+        assert "Fresh clean text." in client.get("/transcript/vidAAAAAAAA?mode=clean").data.decode("utf-8")
+
+    def test_retranscribe_refuses_when_a_transcript_exists(self):
+        client = webapp_mod.create_app(self.cfg).test_client()
+        with mock.patch.object(transcribe, "transcribe_audio") as m:
+            r = client.post("/transcript/vidAAAAAAAA/retranscribe")
+            assert r.status_code in (302, 303) and "already+exists" in r.headers["Location"]
+            assert not m.called
+        assert self.txt["vidAAAAAAAA"].read_text(encoding="utf-8") == "Clean text.\n"
+
+    def test_unknown_video_is_404(self):
+        client = webapp_mod.create_app(self.cfg).test_client()
+        assert client.post("/transcript/nope/delete-scripts").status_code == 404
+        assert client.post("/transcript/nope/retranscribe").status_code == 404

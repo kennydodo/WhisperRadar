@@ -164,3 +164,18 @@ def test_a_follower_that_needs_every_ref_slot_is_not_a_follower():
     assert X.continuity(flat) == {"S01_02": "S01_01"}
     assert X.continuity(flat, max_refs=3) == {}          # two people + the room = 3 refs, no slot for the master
     assert X.continuity(flat, max_refs=4) == {"S01_02": "S01_01"}
+
+
+def test_new_person_becomes_a_character_reference_to_generate():
+    sets = {"CH_BEN": {"layout": "", "slots": [], "views": [], "new_ref": "A tall man with short grey hair in a "
+                                                                          "navy pullover"}}
+    bd = {"sets": sets, "scenes": [{"id": "S01", "place": "BG_ROOM", "summary": "", "status": "actual", "shots": [
+        {"id": "S01_01", "from": 1, "to": 1, "framing": "medium", "action": "Ben waits by the sofa",
+         "who": ["CH_A", "CH_BEN"], "positions": {}, "moved": [], "objects": []}]}]}
+    sents = [{"id": 1, "cue_first": 1, "cue_last": 2, "start_ms": 0, "end_ms": 2000}]
+    sl, notes = X.export(bd, sents, _cues(2), REG)
+    assert sl["refs"]["CH_BEN"] is None and sl["characters"]["Ben"] == ["CH_BEN"]
+    rp = sl["refPrompts"]["CH_BEN"]
+    assert "navy pullover" in rp and "Full-body character reference" in rp and "No people" not in rp
+    assert "CH_BEN" in sl["images"][0]["refs"] and "Ben (CH_BEN)" in sl["images"][0]["prompt"]
+    assert any("has to be generated" in n and "CH_BEN" in n for n in notes)

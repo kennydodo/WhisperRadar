@@ -3356,24 +3356,33 @@ def create_app(cfg) -> Flask:
         conn = db.connect(cfg.db_path)
         row = db.get_video(conn, video_id)
         conn.close()
-        if not row or not row["transcript_path"]:
+        if not row:
             abort(404)
-        path = Path(row["transcript_path"])
-        if not path.exists():
-            abort(404)
-        delivery_path = prosody.delivery_path_for(path)
-        delivery_exists = delivery_path.exists()
+        # A video whose transcripts were deleted (audio kept) still gets its
+        # page, with buttons to make them again - not a 404.
+        path = Path(row["transcript_path"]) if row["transcript_path"] else None
+        has_clean = bool(path and path.exists())
+        delivery_path = prosody.delivery_path_for(path) if path else None
+        delivery_exists = bool(delivery_path and delivery_path.exists())
         req_mode = (request.args.get("mode") or "").strip().lower()
-        if req_mode == "clean":
-            mode = "clean"
-        elif req_mode == "delivery" and delivery_exists:
-            mode = "delivery"
+        if has_clean:
+            if req_mode == "clean":
+                mode = "clean"
+            elif req_mode == "delivery" and delivery_exists:
+                mode = "delivery"
+            else:
+                mode = "delivery" if delivery_exists else "clean"
         else:
-            mode = "delivery" if delivery_exists else "clean"
-        text = (delivery_path if mode == "delivery" else path).read_text(encoding="utf-8")
+            mode = "delivery" if delivery_exists else "none"
+        text = ""
+        if mode == "delivery":
+            text = delivery_path.read_text(encoding="utf-8")
+        elif mode == "clean":
+            text = path.read_text(encoding="utf-8")
         from . import webchat
         return render_template("transcript.html", row=row, text=text,
                                mode=mode, delivery_exists=delivery_exists,
+                               has_clean=has_clean,
                                delivery_running=make_job.running,
                                delivery_failure=(None if make_job.running
                                                  else DELIVERY_FAILURES.get(video_id)),
@@ -3402,6 +3411,65 @@ def create_app(cfg) -> Flask:
         ):
             return redirect(back + "?error=A+transcript+job+is+already+running+-+wait+for+it+to+finish")
         return redirect(back + "?mode=delivery&msg=Generating+delivery+script+-+refresh+in+a+moment")
+
+    @app.post("/transcript/<video_id>/delete-scripts")
+    def transcript_delete_scripts(video_id):
+        """Delete a video's transcript files only. The audio and the video
+        entry stay, so the transcript can be made again from here.
+
+        which=delivery removes just the delivery script; anything else removes
+        the clean transcript too and puts the video back to "downloaded"."""
+        back = f"/transcript/{video_id}"
+        if make_job.running:
+            return redirect(back + "?error=A+job+is+running+-+wait+for+it+to+finish")
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            row = db.get_video(conn, video_id)
+            if not row:
+                abort(404)
+            clean = (Path(row["transcript_path"]) if row["transcript_path"]
+                     else cfg.transcripts_dir / (row["channel_genre"] or "general")
+                     / f"{video_id}.txt")
+            prosody.delivery_path_for(clean).unlink(missing_ok=True)
+            DELIVERY_FAILURES.pop(video_id, None)
+            if (request.form.get("which") or "").strip().lower() == "delivery":
+                return redirect(back + "?mode=clean&msg=Delivery+script+deleted")
+            clean.unlink(missing_ok=True)
+            audio_ok = bool(row["audio_path"] and Path(row["audio_path"]).exists())
+            db.set_video(conn, video_id,
+                         status="downloaded" if audio_ok else "new",
+                         transcript_path=None, error=None)
+        finally:
+            conn.close()
+        return redirect(back + "?msg=Transcripts+deleted+-+the+audio+is+kept")
+
+    @app.post("/transcript/<video_id>/retranscribe")
+    def transcript_retranscribe(video_id):
+        """Make the clean transcript and the delivery script again from the
+        saved audio (downloads it first only if the file is gone)."""
+        back = f"/transcript/{video_id}"
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            row = db.get_video(conn, video_id)
+            if not row:
+                abort(404)
+            if row["transcript_path"] and Path(row["transcript_path"]).exists():
+                return redirect(back + "?error=A+transcript+already+exists+-+delete+it+first")
+            if row["audio_path"] and Path(row["audio_path"]).exists():
+                db.set_video(conn, video_id, status="downloaded",
+                             transcript_path=None, error=None)
+            else:
+                db.set_video(conn, video_id, status="new", auto=1, audio_path=None,
+                             transcript_path=None, error=None)
+            title = (row["title"] or video_id)[:70]
+        finally:
+            conn.close()
+        if not make_job.start(lambda: _make_transcript(cfg, video_id),
+                              f"re-transcribe: {title}"):
+            return redirect(back + "?error=A+transcript+job+is+already+running+-+wait+for+it+to+finish")
+        return redirect(back + "?msg=Transcribing+-+this+page+refreshes+when+it+is+done")
 
     @app.post("/transcript/<video_id>/analyze")
     def transcript_analyze(video_id):

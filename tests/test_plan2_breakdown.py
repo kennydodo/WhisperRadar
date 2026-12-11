@@ -421,3 +421,208 @@ def test_a_shot_needing_more_references_than_fit_is_an_error():
     assert any("needs 4 references" in m for m in errs(B.validate(p, s, REG, max_hold=30, max_refs=3)))
     assert not any("references" in m for m in errs(B.validate(p, s, REG, max_hold=30, max_refs=4)))
     assert not any("references" in m for m in errs(B.validate(p, s, REG, max_hold=30)))
+
+
+# --- invented figures: a set's text is copied into every shot's picture prompt ----------------------------
+
+def _set_with(**kw):
+    st = {"layout": "a neat gravel lane ending beside a spotless cottage", "slots": [], "views": []}
+    st.update(kw)
+    return {"BG_ROOM": st}
+
+
+def test_a_set_layout_with_a_figure_is_an_error():
+    sets = _set_with(layout="a neat gravel lane ending beside a spotless 1,100-square-foot cottage")
+    faults = B.validate_sets(sets)
+    errs = [f for f in faults if f["level"] == "error" and "layout" in f["msg"] and "1100" in f["msg"]]
+    assert errs, faults
+    assert "in words" in errs[0]["msg"] and errs[0]["id"] == "BG_ROOM"
+
+
+def test_set_lighting_and_new_ref_are_checked_too():
+    sets = _set_with(lighting="soft light, 5,000 lumens", new_ref="an empty yard of 2,400 square feet")
+    msgs = " | ".join(f["msg"] for f in B.validate_sets(sets) if f["level"] == "error")
+    assert "the lighting contains the figure 5000" in msgs
+    assert "the new_ref contains the figure 2400" in msgs
+
+
+def test_a_set_described_in_words_is_clean():
+    sets = _set_with(layout="one table against the left wall, three chairs on its near side, a small cottage beyond")
+    assert not [f for f in B.validate_sets(sets) if "figure" in f["msg"]]
+
+
+def _fig_plan(action, props=None):
+    sh = {"from": 1, "to": 2, "framing": "medium", "action": action, "who": ["CH_A"], "positions": {},
+          "moved": [], "objects": ["OBJ_BOX"] if props else [], "purpose": "show the box on the table"}
+    if props:
+        sh["props"] = props
+    return B.number([{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [sh]}])
+
+
+def _figure_faults(plan_, texts):
+    s = sents(2)
+    for item, text in zip(s, texts):
+        item["text"] = text
+    return [f for f in B.validate(plan_, s, REG, first=1, last=2, sets=SETS) if "figure" in f["msg"]]
+
+
+def test_an_action_figure_the_narration_does_not_say_is_flagged():
+    out = _figure_faults(_fig_plan("Joe counts $4,420 on the table"), ["He counts the money.", "Then he stops."])
+    assert out and out[0]["level"] == "warning" and "4420" in out[0]["msg"] and "action" in out[0]["msg"]
+
+
+def test_a_figure_the_narration_says_is_fine_in_digits_or_words():
+    assert not _figure_faults(_fig_plan("Joe counts $4,420 on the table"),
+                              ["The rent is $4,420 a month.", "He counts it."])
+    assert not _figure_faults(_fig_plan("Joe counts $1,200 on the table"),
+                              ["The rent is twelve hundred dollars.", "He counts it."])
+
+
+def test_a_prop_figure_the_narration_does_not_say_is_flagged():
+    out = _figure_faults(_fig_plan("Joe holds the box", props={"OBJ_BOX": "holds a $900 receipt"}),
+                         ["He holds the box.", "Then he stops."])
+    assert out and "props OBJ_BOX" in out[0]["msg"] and "900" in out[0]["msg"]
+
+
+def test_the_breakdown_prompt_tells_the_model_not_to_invent_figures():
+    assert "NO INVENTED FIGURES" in B.PLACEMENT_GUIDE
+    assert "figure" in B.SELF_CHECK.lower()
+    assert "no figures" in B.SCHEMA
+
+
+# ---- new people (characters the registry does not have) -------------------------------------------
+
+def _person(**kw):
+    return {"layout": "", "slots": [], "views": [], "new_ref": "A woman in her thirties with auburn hair, in a "
+                                                              "faded denim jacket", **kw}
+
+
+def test_reply_characters_become_new_people_beside_the_places():
+    reply = json.dumps({"characters": {"CH_CLAIRE": {"new_ref": "a woman, auburn hair"},
+                                       "CH_UNCLE_RAY": "an old man, silver moustache"},
+                        "sets": {"BG_ROOM": {"layout": "a table", "slots": [], "views": []}},
+                        "scenes": [{"place": "BG_ROOM", "shots": [
+                            {"from": 1, "to": 1, "framing": "medium", "action": "a", "who": ["CH_CLAIRE"]}]}]})
+    scenes, sets = B.parse_reply(reply, with_sets=True)
+    assert sets["CH_CLAIRE"]["new_ref"] == "a woman, auburn hair" and sets["CH_CLAIRE"]["slots"] == []
+    assert sets["CH_UNCLE_RAY"]["new_ref"] == "an old man, silver moustache" and "BG_ROOM" in sets
+    assert B.parse_sets({"sets": {}, "characters": {"CH_A": {"new_ref": "x"}}})["CH_A"]["new_ref"] == "x"
+
+
+def test_a_new_person_joins_the_registry_with_a_name_the_narration_can_match():
+    sets = {"CH_UNCLE_RAY": _person(), "BG_STREET": {"layout": "x", "slots": [], "views": [], "new_ref": "a street"}}
+    reg = B.add_new_places(REG, sets)
+    r = reg["refs"]["CH_UNCLE_RAY"]
+    assert r["kind"] == "CH" and r["description"] == "uncle ray" and r["new_ref"] and not r["file"]
+    assert reg["refs"]["BG_STREET"]["kind"] == "BG"
+    assert "CH_UNCLE_RAY" not in REG["refs"]
+    assert "Uncle Ray [CH_UNCLE_RAY]" in B.tag_names("Uncle Ray waves.", reg)
+    assert "Uncle Ray [CH_UNCLE_RAY]'s" in B.tag_names("Uncle Ray's place.", reg)
+    line = [x for x in B._ref_lines(reg)[0] if "CH_UNCLE_RAY" in x][0]
+    assert "new person" in line
+
+
+def test_a_new_person_needs_a_picture_sentence_a_proper_id_and_must_be_a_new_person():
+    msgs = lambda sets: " | ".join(f["msg"] for f in B.validate_sets(sets, REG))
+    assert "not in the CHARACTERS list" in msgs({"CH_B": {**_person(), "new_ref": ""}})
+    assert "capital letters" in msgs({"CH_b": _person()})
+    assert "at most" in msgs({"CH_B": _person(new_ref="x" * 500)})
+    assert "version of CH_A" in msgs({"CH_A_YOUNG": _person()})
+    assert not B.validate_sets({"CH_BEN": _person()}, REG)
+    only_warn = B.validate_sets({"CH_A": _person()}, REG)
+    assert [f["level"] for f in only_warn] == ["warning"]                      # an existing person: ignored
+
+
+def test_a_new_person_is_not_a_place_in_the_prompt_or_the_set_checks():
+    sets = {"CH_BEN": _person()}
+    assert B.describe_sets(sets) == ""
+    reg = B.add_new_places(REG, sets)
+    p = B.build_prompt(sents(), 1, 4, reg, sets=sets)
+    assert "ALREADY DEFINED PLACES" not in p and "NEW PEOPLE" in p and '"characters"' in p
+    assert "Every person the narration puts in a picture has an id" in p
+    # a shot may use the new person like any other
+    sc = B.number([{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 8, "framing": "medium", "action": "Ben waits", "who": ["CH_BEN"], "positions": {"door": "CH_BEN"},
+         "moved": [], "objects": []}]}])
+    faults = B.validate(sc, sents(), reg, sets={**SETS, **sets})
+    assert not [f for f in faults if "CH_BEN" in f["msg"]]
+    assert [f for f in B.validate(sc, sents(), REG, sets=SETS) if "CH_BEN" in f["msg"]]   # without it: an error
+
+
+def test_the_reply_template_with_the_characters_block_is_still_recognised():
+    assert B.is_template(B.SCHEMA)
+
+
+def test_a_fix_may_define_a_new_person():
+    scenes = plan([(1, 8)])
+    reply = json.dumps({"fixes": [{"characters": {"CH_BEN": {"new_ref": "a boy"}}}]})
+    sets: dict = {}
+    new, problems = B.apply_fix(scenes, reply, sets=sets)
+    assert not problems and sets["CH_BEN"]["new_ref"] == "a boy"
+
+
+def test_new_objects_can_be_proposed_validated_and_used():
+    reply = json.dumps({
+        "objects": {"OBJ_THERMOS": {"new_ref": "a dented green steel thermos with a worn screw lid"}},
+        "scenes": [{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [
+            {"from": 1, "to": 8, "framing": "medium", "action": "Joe sets down the thermos",
+             "purpose": "show Joe setting down the thermos", "who": ["CH_A"], "positions": {"door": "CH_A"},
+             "moved": [], "objects": ["OBJ_THERMOS"], "props": {"OBJ_THERMOS": "on the table"}}]}],
+    })
+    scenes, sets = B.parse_reply(reply, with_sets=True)
+    assert "OBJ_THERMOS" in sets and B.describe_sets(sets) == ""
+    assert not B.validate_sets(sets, REG)
+    reg = B.add_new_places(REG, sets)
+    assert reg["refs"]["OBJ_THERMOS"]["kind"] == "OBJ"
+    assert any("new object" in line for line in B._ref_lines(reg)[2])
+    faults = B.validate(B.number(scenes), sents(), reg, sets={**SETS, **sets})
+    assert not [f for f in faults if "OBJ_THERMOS" in f["msg"]]
+    # invalid object id or missing new_ref fails validation
+    bad_msgs = " | ".join(f["msg"] for f in B.validate_sets({"OBJ_bad": {"layout": "", "slots": [], "views": [], "new_ref": "x"}}, REG))
+    assert "capital letters" in bad_msgs
+    # fix may also define a new object
+    fix_sets: dict = {}
+    _, problems = B.apply_fix(plan([(1, 8)]), json.dumps({"fixes": [{"objects": {"OBJ_PAD": {"new_ref": "a yellow pad"}}}]}), sets=fix_sets)
+    assert not problems and fix_sets["OBJ_PAD"]["new_ref"] == "a yellow pad"
+
+
+def test_slot_ownership_catches_same_scene_takeover_and_cross_scene_collision():
+    reg = B.add_new_places(REG, {"CH_RAY": _person(new_ref="an older man")})
+    # Same-scene takeover: CH_RAY holds chair_1 in shot 1, CH_A steals chair_1 in shot 2 without moved
+    sc = B.number([{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 4, "framing": "medium", "action": "Ray waits", "purpose": "show Ray waiting",
+         "who": ["CH_RAY"], "positions": {"chair_1": "CH_RAY"}, "moved": [], "objects": []},
+        {"from": 5, "to": 8, "framing": "medium", "action": "Joe waits", "purpose": "show Joe waiting",
+         "who": ["CH_A"], "positions": {"chair_1": "CH_A"}, "moved": [], "objects": []},
+    ]}])
+    faults = B.validate(sc, sents(), reg, sets=SETS)
+    assert any(f["level"] == "error" and "belongs to CH_RAY" in f["msg"] for f in faults)
+    # Cross-scene collision on the same (place, slot) produces a warning
+    sc2 = B.number([
+        {"place": "BG_ROOM", "summary": "s1", "status": "actual", "shots": [
+            {"from": 1, "to": 4, "framing": "medium", "action": "Ray waits", "purpose": "show Ray waiting",
+             "who": ["CH_RAY"], "positions": {"chair_1": "CH_RAY"}, "moved": [], "objects": []}]},
+        {"place": "BG_ROOM", "summary": "s2", "status": "actual", "shots": [
+            {"from": 5, "to": 8, "framing": "medium", "action": "Joe waits", "purpose": "show Joe waiting",
+             "who": ["CH_A"], "positions": {"chair_1": "CH_A"}, "moved": [], "objects": []}]},
+    ])
+    faults2 = B.validate(sc2, sents(), reg, sets=SETS)
+    assert any(f["level"] == "warning" and "belonged to CH_RAY" in f["msg"] for f in faults2)
+
+
+def test_named_character_subject_missing_from_who_is_flagged():
+    reg = B.add_new_places(REG, {"CH_GREG": _person(new_ref="a man in a navy pullover")})
+    # Bug from production 197: purpose asks to show Greg, but who only has CH_A
+    sc_bad = B.number([{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 8, "framing": "medium", "action": "stands near the door",
+         "purpose": "show Greg leaning near the door", "who": ["CH_A"], "positions": {"door": "CH_A"},
+         "moved": [], "objects": []}]}])
+    faults = B.validate(sc_bad, sents(), reg, sets=SETS)
+    assert any(f["level"] == "error" and "CH_GREG" in f["msg"] and "not in 'who'" in f["msg"] for f in faults)
+    # Solo close-up mentioning Greg off-camera ("at Greg") should NOT trigger a false positive
+    sc_ok = B.number([{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 8, "framing": "tight", "action": "stares across at Greg calmly",
+         "purpose": "capture a calm reaction", "who": ["CH_A"], "positions": {"door": "CH_A"},
+         "moved": [], "objects": []}]}])
+    faults_ok = B.validate(sc_ok, sents(), reg, sets=SETS)
+    assert not [f for f in faults_ok if "CH_GREG" in f["msg"]]

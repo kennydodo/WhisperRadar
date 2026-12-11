@@ -25,6 +25,8 @@ FRAMINGS = ("wide", "medium", "tight")
 MAX_SEATED_RUN = 6            # more than this many seated shots in a row is an error (4 is the aim)
 NEW_REF_MAX = 450             # a reference prompt shares Flow's limit with the style
 NEW_PLACE_ID = re.compile(r"^BG_[A-Z0-9]+(?:_[A-Z0-9]+)*$")
+NEW_CHARACTER_ID = re.compile(r"^CH_[A-Z0-9]+(?:_[A-Z0-9]+)*$")
+NEW_OBJECT_ID = re.compile(r"^OBJ_[A-Z0-9]+(?:_[A-Z0-9]+)*$")
 MAX_SEATED_SHARE = 0.4        # more than this share of all shots seated is a warning
 MAX_WIDE_SHARE = 0.25          # the DEFAULT share of wide shots above which a plan gets a warning; the real limit is
                                # Settings.max_wide_share (config studio.plan2_max_wide_share, or the channel profile)
@@ -61,10 +63,20 @@ SCHEMA = """{
   "sets": {
     "BG_... place id (ONLY places that have no set yet)": {
       "lighting": "optional default light of this place; a scene can override it",
-      "layout": "one sentence: the fixed furniture and where it stands, e.g. 'one long table against the left wall, three chairs on its near side'",
+      "layout": "one sentence: the fixed furniture and where it stands, e.g. 'one long table against the left wall, three chairs on its near side' (words only: no figures, sizes, prices or other digits)",
       "slots": [ {"id": "driver", "label": "driver seat"}, {"id": "passenger", "label": "front passenger seat"} ],
       "views": [ {"id": "front", "label": "from the dashboard looking back", "left_to_right": ["passenger", "driver"]} ],
       "new_ref": "ONLY for a NEW place that is not in the PLACES list: one sentence describing the EMPTY place for its reference picture"
+    }
+  },
+  "characters": {
+    "CH_... id of a NEW person (ONLY a person who has no id in the CHARACTERS list)": {
+      "new_ref": "one or two sentences: how this person looks for their reference picture (sex, age range, build, hair, face, clothing)"
+    }
+  },
+  "objects": {
+    "OBJ_... id of a NEW recurring object (ONLY a key object not in the OBJECTS list)": {
+      "new_ref": "one sentence: how this object looks for its reference picture (shape, material, color, condition; no people, no hands, no readable text)"
     }
   },
   "scenes": [
@@ -115,9 +127,14 @@ PURPOSE_GUIDE = """PURPOSE, LIGHT AND WHO IS PRESENT:
 - A scene may give "lighting" (time of day, source, mood). Every shot of the scene inherits it, so the same room can be morning daylight in one scene and night in another. The channel's palette and drawing style stay as they are; lighting only says when and how the room is lit.
 - "background" lists people who are established in the room and stay there (customers at a table, a clerk at the counter). A closer crop may leave them out of frame, but a table that is occupied stays occupied wherever it is visible.
 - "props" says who holds or owns each object in the shot and its state, only when the narration says so. Do not invent it.
-- Never turn an abstract idea into a decorative object (padlocks, piles of cash, stacks of paperwork)."""
+- Never turn an abstract idea into a decorative object (padlocks, piles of cash, stacks of paperwork).
+- NO INVENTED FIGURES: a set's layout, lighting and new_ref, and a shot's action and props, may contain a figure (an amount, percentage, rate, date or size such as "1,100-square-foot") only when the narration of that shot says it. These texts are copied into the picture prompts, which must never show an invented figure. Describe sizes and amounts in words ("a small cottage", "a modest house"), and put a figure the narration does say only where it is said."""
 
-PLACEMENT_GUIDE = PLACEMENT_GUIDE + "\n\n" + NEW_PLACES_GUIDE + "\n\n" + PURPOSE_GUIDE
+NEW_CHARACTERS_GUIDE = """NEW PEOPLE: every person who is in a picture needs an id in "who". When the narration puts a person in a scene (they appear, speak to someone, do something, or are looked at) and that person is not in the CHARACTERS list, define a NEW person in "characters" and use the id in "who" and in "positions" like any other. Give it a CH_ id in capital letters, digits and underscores only: CH_<NAME> from the name the narration uses (CH_CLAIRE, CH_UNCLE_RAY), or from the role when the narration gives no name (CH_CASHIER). Never make a new person who is another version of someone in the list (older, younger, other clothes): use the version ids of that person. Give the new person a "new_ref": one or two plain sentences for the reference picture, with the sex, an age range in words, the build, the hair, the face and the everyday clothing that the narration says or suggests, and nothing else (no place, no props, no action, no readable text, no figures that the narration does not say). Define each person ONCE: a person that an earlier part or this part already defined is in the CHARACTERS list and is not defined again. A person who is only mentioned, or only heard on the phone, or who is not in the picture does not need an id."""
+
+NEW_OBJECTS_GUIDE = """NEW OBJECTS: when the narration introduces a recurring or story-critical object (a thermos, a legal pad, a specific car, a tool bag) that is not in the OBJECTS list, define it ONCE in "objects" and use its OBJ_ id in "objects" and "props" like any other. Give it an OBJ_ id in capital letters, digits and underscores only: OBJ_<NAME> (OBJ_STEEL_THERMOS, OBJ_YELLOW_PAD). Give it a "new_ref": one plain sentence describing ONLY the isolated object (shape, material, color, worn condition; no people, no hands, no background, no readable text, no invented figures; at most 400 characters). Reuse an object an earlier part already defined."""
+
+PLACEMENT_GUIDE = PLACEMENT_GUIDE + "\n\n" + NEW_PLACES_GUIDE + "\n\n" + NEW_CHARACTERS_GUIDE + "\n\n" + NEW_OBJECTS_GUIDE + "\n\n" + PURPOSE_GUIDE
 
 SELF_CHECK = """BEFORE YOU REPLY, CHECK EACH OF THESE AND FIX ANYTHING THAT FAILS:
 1. Every sentence number in the range appears in exactly one shot: no gap, no overlap, in order.
@@ -129,7 +146,9 @@ SELF_CHECK = """BEFORE YOU REPLY, CHECK EACH OF THESE AND FIX ANYTHING THAT FAIL
 7. Every shot has a framing (wide, medium or tight). Wide is rare: use it only when the surroundings or seating matter to the narration.
 8. Every place used has a set (here or already defined). In every shot each person in "who" has a slot in "positions", no slot holds two people, and nobody changes slot without being listed in "moved".
 9. Every shot has a purpose that is a visible decision, not a mood. Every id in "props" is also in "objects". Every version id in "who" follows the VERSION TIMELINE when one is given.
-10. The reply is the JSON object only."""
+10. No set layout, lighting or new_ref, and no action or props, contains a figure (an amount, percentage, date or size) that the narration of that shot does not say.
+11. Every person the narration puts in a picture has an id in "who": from the CHARACTERS list, or defined as a NEW person in "characters". Nobody is shown only through the words of an action.
+12. The reply is the JSON object only."""
 
 
 def _ref_lines(reg: dict) -> tuple[list[str], list[str], list[str]]:
@@ -138,7 +157,10 @@ def _ref_lines(reg: dict) -> tuple[list[str], list[str], list[str]]:
         info = reg["refs"][fam]
         extra = f" (also: {', '.join(m for m in members if m != fam)})" if len(members) > 1 else ""
         no_picture = [m for m in members if reg["refs"].get(m, {}).get("pending")]
-        line = (f"- {fam}{extra}: {info['description']}" + (" [new place: its picture will be made]" if info.get("new_ref") else "")
+        line = (f"- {fam}{extra}: {info['description']}" + (({"CH": " [new person: its picture will be made]",
+                                                              "OBJ": " [new object: its picture will be made]"}.get(
+                                                                  info["kind"], " [new place: its picture will be made]"))
+                                           if info.get("new_ref") else "")
                 + (f" [no picture yet: {', '.join(no_picture)}; use it only where the story needs that version]" if no_picture else ""))
         {"CH": ch, "BG": bg, "OBJ": ob}.get(info["kind"], ch).append(line)
     return ch, bg, ob
@@ -254,7 +276,7 @@ def build_prompt(sentences: list[dict], first: int, last: int, reg: dict, *,
         parts.append(tl)
     parts.append(FRAMING_GUIDE)
     parts.append(PLACEMENT_GUIDE)
-    if sets:
+    if sets and any(not str(k).startswith("CH_") for k in sets):
         parts.append("ALREADY DEFINED PLACES (reuse their slots and views; do not define them again):\n"
                      + tag_names(describe_sets(sets), reg))
     if previous.strip():
@@ -275,7 +297,7 @@ def build_prompt(sentences: list[dict], first: int, last: int, reg: dict, *,
 # empty template (the model echoed it, or the chat capture picked up the prompt), never a real answer.
 TEMPLATE_MARKERS = ("ONE visible action, plain words, present tense", "wide | medium | tight",
                     "BG_... id from the list", "ONLY places that have no set yet",
-                    "only for a NEW place", "one line: what happens in this scene",
+                    "only for a NEW place", "ONLY a person who has no id", "ONLY a key object not in the OBJECTS list", "one line: what happens in this scene",
                     "the KEY is the slot id and the VALUE is the person id")
 _WRITER_TEMPLATE = re.compile(r'"prompt"\s*:\s*"\.\.\."')
 
@@ -359,10 +381,46 @@ def _clean_shot(sh: dict) -> dict:
     return out
 
 
+def parse_characters(data) -> dict:
+    """The NEW people of a reply ('characters'): {CH_ id: {layout, slots, views, new_ref}}. They live in the same
+    dict as the places, so chunk files, the assembled plan and the registry carry them without extra plumbing;
+    a person is told apart by the CH_ prefix and has no slots or views."""
+    raw = data.get("characters") if isinstance(data, dict) else None
+    out: dict = {}
+    if not isinstance(raw, dict):
+        return out
+    for ident, st in raw.items():
+        if isinstance(st, str):
+            st = {"new_ref": st}
+        if not isinstance(st, dict):
+            raise ValueError(f"character {ident}: it must be an object {{\"new_ref\": ...}}")
+        text = str(st.get("new_ref") or st.get("description") or st.get("look") or "").strip()
+        out[str(ident).strip()] = {"layout": "", "slots": [], "views": [], **({"new_ref": text} if text else {})}
+    return out
+
+
+def parse_objects(data) -> dict:
+    """The NEW objects of a reply ('objects'): {OBJ_ id: {layout, slots, views, new_ref}}. Stored in the same
+    sets dict as places and characters, distinguished by the OBJ_ prefix."""
+    raw = data.get("objects") if isinstance(data, dict) else None
+    out: dict = {}
+    if not isinstance(raw, dict):
+        return out
+    for ident, st in raw.items():
+        if isinstance(st, str):
+            st = {"new_ref": st}
+        if not isinstance(st, dict):
+            raise ValueError(f"object {ident}: it must be an object {{\"new_ref\": ...}}")
+        text = str(st.get("new_ref") or st.get("description") or st.get("look") or "").strip()
+        out[str(ident).strip()] = {"layout": "", "slots": [], "views": [], **({"new_ref": text} if text else {})}
+    return out
+
+
 def parse_sets(data) -> dict:
     """The 'sets' of a reply: {place id: {layout, slots, views}}, tolerant of shape."""
     raw = data.get("sets") if isinstance(data, dict) else None
-    out: dict = {}
+    out: dict = parse_characters(data)
+    out.update(parse_objects(data))
     if not isinstance(raw, dict):
         return out
     for place, st in raw.items():
@@ -434,10 +492,17 @@ def merge_chunks(parts: list[list[dict]]) -> list[dict]:
 def describe_sets(sets: dict) -> str:
     lines = []
     for place, st in sorted(sets.items()):
+        if place.startswith(("CH_", "OBJ_")):
+            continue                     # a new person or object, not a place: the registry lists them separately
         slots = ", ".join(f"{x['id']} ({x['label']})" if x["label"] else x["id"] for x in st["slots"]) or "none"
         views = "; ".join(f"{v['id']}: {' | '.join(v['left_to_right'])}" for v in st["views"]) or "none"
         lines.append(f"- {place}: slots: {slots}. views (left to right): {views}. layout: {st['layout'] or '-'}")
     return "\n".join(lines)
+
+
+def character_name(ident: str) -> str:
+    """'CH_UNCLE_RAY' -> 'uncle ray': the name the narration is matched against."""
+    return re.sub(r"^CH_", "", ident).replace("_", " ").lower()
 
 
 def place_name(ident: str) -> str:
@@ -445,13 +510,26 @@ def place_name(ident: str) -> str:
     return re.sub(r"^BG_", "", ident).replace("_", " ").lower()
 
 
+def object_name(ident: str) -> str:
+    """'OBJ_STEEL_THERMOS' -> 'steel thermos'."""
+    return re.sub(r"^OBJ_", "", ident).replace("_", " ").lower()
+
+
 def add_new_places(reg: dict, sets: dict | None) -> dict:
-    """A copy of the registry that also lists the places the planner proposed
-    (sets with a ``new_ref`` whose id the registry does not have)."""
+    """A copy of the registry that also lists the places, people and objects the planner proposed
+    (entries with a ``new_ref`` whose id the registry does not have)."""
     out = {**reg, "refs": dict(reg["refs"]), "families": dict(reg["families"])}
     for place, st in (sets or {}).items():
         if isinstance(st, dict) and st.get("new_ref") and place not in out["refs"]:
-            out["refs"][place] = {"kind": "BG", "description": place_name(place), "always": False,
+            if place.startswith("CH_"):
+                kind, desc = "CH", character_name(place)
+            elif place.startswith("OBJ_"):
+                kind, desc = "OBJ", object_name(place)
+            else:
+                kind, desc = "BG", place_name(place)
+            out["refs"][place] = {"kind": kind,
+                                  "description": desc,
+                                  "always": False,
                                   "family": place, "file": None, "new_ref": st["new_ref"]}
             out["families"][place] = [place]
     return out
@@ -469,11 +547,74 @@ def merge_sets(base: dict, new: dict) -> list[str]:
     return again
 
 
+def _figures_in(text: str) -> set[str]:
+    """Figures (amounts, percentages, dates, comma or decimal numbers) in a text. The writer owns the
+    definition and imports this module, so it is imported late."""
+    from . import writer as W
+    return W._figures(text or "")
+
+
+def _figures_said(text: str) -> set[str]:
+    """Figures the narration says, as digits or in words."""
+    from . import writer as W
+    return W._said(text or "")
+
+
+def _list_figs(figs) -> str:
+    return ", ".join(sorted(figs))
+
+
+def _validate_character(ident: str, st: dict, reg: dict | None, f) -> None:
+    """A NEW person: a proper CH_ id, a picture sentence, and not a version of someone who exists."""
+    if reg is None:
+        return
+    if ident in reg["refs"]:
+        if st.get("new_ref") and not reg["refs"][ident].get("new_ref"):
+            f("warning", f"character {ident}: new_ref is ignored because this person already exists")
+        return
+    if not st.get("new_ref"):
+        f("error", f"character {ident}: not in the CHARACTERS list. For a new person add a \"new_ref\" with how "
+                   f"they look, or use a person from the list")
+    elif not NEW_CHARACTER_ID.match(ident):
+        f("error", f"character {ident}: a new person id must be CH_ followed by capital letters, digits and "
+                   f"underscores only")
+    elif len(st["new_ref"]) > NEW_REF_MAX:
+        f("error", f"character {ident}: new_ref is {len(st['new_ref'])} characters; at most {NEW_REF_MAX}")
+    fam = next((r for r in reg["refs"] if reg["refs"][r]["kind"] == "CH" and ident.startswith(r + "_")), None)
+    if fam:
+        f("error", f"character {ident}: this looks like a version of {fam}. Use the version ids of {fam} from the "
+                   f"CHARACTERS list, or give the new person a name of their own")
+
+
+def _validate_object(ident: str, st: dict, reg: dict | None, f) -> None:
+    """A NEW object: a proper OBJ_ id, a picture sentence, and not a version of an existing object."""
+    if reg is None:
+        return
+    if ident in reg["refs"]:
+        if st.get("new_ref") and not reg["refs"][ident].get("new_ref"):
+            f("warning", f"object {ident}: new_ref is ignored because this object already exists")
+        return
+    if not st.get("new_ref"):
+        f("error", f"object {ident}: not in the OBJECTS list. For a new object add a \"new_ref\" describing it, "
+                   f"or use an object from the list")
+    elif not NEW_OBJECT_ID.match(ident):
+        f("error", f"object {ident}: a new object id must be OBJ_ followed by capital letters, digits and "
+                   f"underscores only")
+    elif len(st["new_ref"]) > NEW_REF_MAX:
+        f("error", f"object {ident}: new_ref is {len(st['new_ref'])} characters; at most {NEW_REF_MAX}")
+
+
 def validate_sets(sets: dict, reg: dict | None = None) -> list[dict]:
     faults = []
     for place, st in sets.items():
         def f(level, msg):
             faults.append({"level": level, "id": place, "msg": msg, "shots": [], "scenes": []})
+        if place.startswith("CH_"):
+            _validate_character(place, st, reg, f)
+            continue
+        if place.startswith("OBJ_"):
+            _validate_object(place, st, reg, f)
+            continue
         if reg is not None and place not in reg["refs"]:
             if not st.get("new_ref"):
                 f("error", f"set {place}: not in the PLACES list. For a new place add a \"new_ref\" sentence "
@@ -493,6 +634,15 @@ def validate_sets(sets: dict, reg: dict | None = None) -> list[dict]:
             f("error", f"set {place}: slot ids must be present and different")
         if not st["layout"]:
             f("warning", f"set {place}: no layout sentence")
+        # A set's text is copied into the picture prompt of every shot in the place, where a figure may only
+        # be one the narration says. A set belongs to no single shot, so it may carry none at all.
+        for field in ("layout", "lighting", "new_ref"):
+            figs = _figures_in(st.get(field) or "")
+            if figs:
+                f("error", f"set {place}: the {field} contains the figure {_list_figs(figs)}. A set's text is copied "
+                           f"into the picture prompt of every shot in this place, where a figure the narration does "
+                           f"not say is never allowed. Say it in words instead (\"a small cottage\", not \"a "
+                           f"1,100-square-foot cottage\")")
         if st["slots"] and not st["views"]:
             f("error", f"set {place}: has slots but no view (needed to say left and right)")
         for v in st["views"]:
@@ -573,8 +723,37 @@ def validate(scenes: list[dict], sentences: list[dict], reg: dict | None = None,
     prev_id = None
     refs = (reg or {}).get("refs", {})
     run_framing, run_len, prev_place = None, 0, "\0"
+    place_slot_owner: dict[tuple[str, str], tuple[str, str, str]] = {}
+    ch_subject_checks: list[tuple[str, str, re.Pattern, re.Pattern]] = []
+    if reg is not None:
+        raw_names: list[tuple[str, str]] = []
+        last_counts: dict[str, int] = {}
+        for fam in sorted(reg.get("families", {})):
+            if refs.get(fam, {}).get("kind") == "CH":
+                full = character_name(fam)
+                if len(full) >= 3:
+                    raw_names.append((fam, full))
+                    parts = full.split()
+                    if len(parts) > 1 and len(parts[-1]) >= 3:
+                        last_counts[parts[-1]] = last_counts.get(parts[-1], 0) + 1
+        generic_skip = {"man", "woman", "boy", "girl", "child", "kid", "dad", "mom", "boss", "clerk", "driver"}
+        seen_pairs: set[tuple[str, str]] = set()
+        for fam, full in raw_names:
+            cands = [full]
+            parts = full.split()
+            if len(parts) > 1 and last_counts.get(parts[-1]) == 1 and parts[-1] not in generic_skip:
+                cands.append(parts[-1])
+            for nm in cands:
+                if (fam, nm) not in seen_pairs:
+                    seen_pairs.add((fam, nm))
+                    ch_subject_checks.append((
+                        fam, nm,
+                        re.compile(rf"^\s*{re.escape(nm)}\b", re.I),
+                        re.compile(rf"\bshow\s+{re.escape(nm)}\b", re.I),
+                    ))
     for sc in scenes:
         slot_of: dict[str, str] = {}
+        scene_slot_owner: dict[str, tuple[str, str]] = {}
         scene_variants: dict[str, set] = {}
         mix_warned = False
         st = (sets or {}).get(sc.get("place")) if sets is not None and sc.get("place") else None
@@ -634,6 +813,16 @@ def validate(scenes: list[dict], sentences: list[dict], reg: dict | None = None,
             elif len(pur.split()) < 3 or VAGUE_PURPOSE.match(pur):
                 faults.append(_fault("warning", sid, f"{sid}: the purpose {pur!r} is a mood, not a visible decision; "
                                                      f"say what the picture must show", [sid], [sc["id"]]))
+            said = _figures_said(" ".join(by_id[i].get("text", "") for i in range(a, b + 1) if i in by_id))
+            # the action and props are copied into the picture prompt; the purpose only guides the composition
+            for label, text in (("action", sh.get("action", "")),) + tuple(
+                    (f"props {k}", v) for k, v in (sh.get("props") or {}).items()):
+                extra = _figures_in(text) - said
+                if extra:
+                    faults.append(_fault("warning", sid, f"{sid}: the {label} contains the figure {_list_figs(extra)}, "
+                                                         f"which the narration of this shot does not say. Never invent "
+                                                         f"figures: say sizes and amounts in words (\"a small cottage\") "
+                                                         f"or leave them out", [sid], [sc["id"]]))
             for o in (sh.get("props") or {}):
                 if o not in (sh.get("objects") or []):
                     faults.append(_fault("error", sid, f"{sid}: props names {o}, which is not in this shot's objects",
@@ -716,10 +905,46 @@ def validate(scenes: list[dict], sentences: list[dict], reg: dict | None = None,
                         faults.append(_fault("error", sid, f"{sid}: {person} changes from slot {before} to {slot} "
                                                            f"but is not listed in 'moved'", [sid], [sc["id"]]))
                     slot_of[person] = slot
+                    pfam = refs.get(person, {}).get("family", person)
+                    if slot in scene_slot_owner:
+                        prev_fam, prev_person = scene_slot_owner[slot]
+                        if prev_fam != pfam and person not in moved:
+                            faults.append(_fault("error", sid, f"{sid}: slot {slot} belongs to {prev_person} in this "
+                                                               f"scene; {person} cannot take {prev_person}'s slot",
+                                                 [sid], [sc["id"]]))
+                    else:
+                        scene_slot_owner[slot] = (pfam, person)
+                    if place:
+                        pk = (place, slot)
+                        if pk in place_slot_owner:
+                            prev_fam, prev_person, prev_sid = place_slot_owner[pk]
+                            if prev_fam != pfam:
+                                faults.append(_fault("warning", sid, f"{sid}: {person} uses slot {slot} of {place}, "
+                                                                     f"which belonged to {prev_person} in {prev_sid}; "
+                                                                     f"keep each character in their own slot",
+                                                     [sid], [sc["id"]]))
+                        else:
+                            place_slot_owner[pk] = (pfam, person, sid)
                 for person in moved:
                     if person not in pos.values():
                         faults.append(_fault("warning", sid, f"{sid}: {person} is listed in 'moved' but has no slot",
                                              [sid], [sc["id"]]))
+            if reg is not None and ch_subject_checks:
+                who_fams = {refs.get(p, {}).get("family", p) for p in sh.get("who", [])}
+                act_text = sh.get("action", "")
+                pur_text = sh.get("purpose", "")
+                flagged_fams: set[str] = set()
+                for fam, nm, act_pat, pur_pat in ch_subject_checks:
+                    if fam in who_fams or fam in flagged_fams:
+                        continue
+                    if act_pat.search(act_text):
+                        flagged_fams.add(fam)
+                        faults.append(_fault("error", sid, f"{sid}: action puts {nm} ({fam}) as the subject, "
+                                                           f"but {fam} is not in 'who'", [sid], [sc["id"]]))
+                    elif pur_pat.search(pur_text):
+                        flagged_fams.add(fam)
+                        faults.append(_fault("error", sid, f"{sid}: purpose asks to show {nm} ({fam}), "
+                                                           f"but {fam} is not in 'who'", [sid], [sc["id"]]))
             if reg is not None:
                 for key, want in (("who", {"CH", "other"}), ("objects", {"OBJ"})):
                     for ref in sh.get(key, []):
@@ -812,7 +1037,9 @@ FIX_SCHEMA = """{
     {"scene": "S03", "place": "BG_... or null", "summary": "...", "status": "actual", "lighting": "...", "background": "..."},
     {"sets": {"BG_...": {"layout": "...", "slots": [{"id": "chair_1", "label": "first chair at the table"}],
                          "views": [{"id": "wide", "label": "from the doorway", "left_to_right": ["chair_1"]}],
-                         "new_ref": "only for a NEW place"}}}
+                         "new_ref": "only for a NEW place"}}},
+    {"characters": {"CH_...": {"new_ref": "how a NEW person looks, for the reference picture"}}},
+    {"objects": {"OBJ_...": {"new_ref": "how a NEW object looks, for the reference picture"}}}
     (in "positions" the KEY is the slot id and the VALUE is the person id: {"chair_1": "CH_..."})
   ]
 }"""
@@ -906,12 +1133,13 @@ def apply_fix(scenes: list[dict], reply_text: str, sets: dict | None = None,
         if not isinstance(fx, dict):
             problems.append("a fix is not an object")
             continue
-        if "sets" in fx:
+        if "sets" in fx or "characters" in fx or "objects" in fx:
             if sets is None:
                 problems.append("this plan has no sets to change")
             else:
                 try:
-                    new_sets.update(parse_sets({"sets": fx["sets"]}))
+                    new_sets.update(parse_sets({"sets": fx.get("sets"), "characters": fx.get("characters"),
+                                                "objects": fx.get("objects")}))
                 except ValueError as exc:
                     problems.append(str(exc))
             continue

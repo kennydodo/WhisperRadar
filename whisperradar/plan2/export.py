@@ -451,11 +451,19 @@ def export(breakdown: dict, sentences: list[dict], cues: list[dict], reg: dict, 
     for i in sorted(used):
         text = str(reg["refs"].get(i, {}).get("new_ref") or "").strip()
         if text:
-            if "no people" not in text.lower():
+            if reg["refs"].get(i, {}).get("kind") == "CH":
+                if "full-body" not in text.lower():
+                    text = text.rstrip(".") + (". Full-body character reference, standing, relaxed neutral pose, "
+                                               "three-quarter view, on a plain flat background. No props, no "
+                                               "readable text.")
+            elif reg["refs"].get(i, {}).get("kind") == "OBJ":
+                if "isolated object" not in text.lower():
+                    text = text.rstrip(".") + ". Isolated object reference on a plain flat background. No people, no hands, no readable text."
+            elif "no people" not in text.lower():
                 text = text.rstrip(".") + ". No people, no readable text."
             ref_prompts[i] = text
     if ref_prompts:
-        notes.append("new places whose reference picture has to be generated: " + ", ".join(ref_prompts))
+        notes.append("new references (places, people and objects) whose picture has to be generated: " + ", ".join(ref_prompts))
     shotlist = {"style": style.strip(), "shots": out_shots, "images": out_images,
                 "refs": {i: reg["refs"].get(i, {}).get("file") for i in sorted(used)}, "refPrompts": ref_prompts,
                 "characters": chars, "locations": locs, "objects": objs}

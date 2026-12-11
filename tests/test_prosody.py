@@ -113,6 +113,62 @@ class ProsodyFormattingTests(unittest.TestCase):
         self.assertIn("softer", phrases[3].tags)
         self.assertIn("rising", phrases[4].tags)
 
+    def test_steady_voice_with_background_music_produces_no_false_tags(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy not installed")
+
+        sr = prosody.SAMPLE_RATE
+        # Continuous soft background music (262 Hz piano-like tone, -18 dB below speech)
+        total_s = 16.0
+        t_all = np.arange(int(sr * total_s), dtype=np.float64) / sr
+        bg = (0.025 * np.sin(2 * math.pi * 262.0 * t_all)).astype(np.float32)
+
+        def add_speech(buf, start_s: float, dur_s: float, freq_hz: float, amp: float):
+            i0 = int(start_s * sr)
+            i1 = min(len(buf), i0 + int(dur_s * sr))
+            t = np.arange(i1 - i0, dtype=np.float64) / sr
+            sig = amp * (0.8 * np.sin(2 * math.pi * freq_hz * t)
+                         + 0.2 * np.sin(4 * math.pi * freq_hz * t))
+            buf[i0:i1] += sig.astype(np.float32)
+
+        samples = bg.copy()
+        phrases = []
+        # 6 steady neutral phrases (135..145 Hz, amp ~0.20) separated by 0.6s music pauses
+        for idx, freq in enumerate([138.0, 142.0, 140.0, 137.0, 143.0, 140.0]):
+            s0 = idx * 2.0
+            words = []
+            for wi, txt in enumerate(["calm", "steady", "story", "narration", "here."]):
+                ws = s0 + wi * 0.26
+                we = ws + 0.23
+                add_speech(samples, ws, 0.23, freq, 0.20)
+                words.append(prosody.WordTiming(txt, ws, we))
+            phrases.append(prosody.Phrase(words, words[0].start, words[-1].end,
+                                          pause_before=0.6 if idx else 0.0))
+
+        # 7th phrase: genuine low/soft drop (95 Hz, amp 0.07)
+        s0 = 12.6
+        drop_words = [
+            prosody.WordTiming("not", s0, s0 + 0.4),
+            prosody.WordTiming("once.", s0 + 0.45, s0 + 0.95),
+        ]
+        add_speech(samples, s0, 0.95, 95.0, 0.07)
+        phrases.append(prosody.Phrase(drop_words, drop_words[0].start, drop_words[-1].end,
+                                      pause_before=0.6))
+
+        contour = prosody.extract_acoustic_contour(samples, sr)
+        prosody.annotate_phrases(phrases, contour)
+
+        # None of the 6 steady phrases should have any tags or word emphasis
+        for p in phrases[:6]:
+            self.assertEqual(p.tags, [])
+            self.assertEqual(p.stressed_indices, set())
+
+        # The genuine drop is tagged
+        self.assertIn("low", phrases[6].tags)
+        self.assertIn("softer", phrases[6].tags)
+
 
 class TranscribeAndWebRoutesTests(unittest.TestCase):
     def setUp(self):

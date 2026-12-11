@@ -40,16 +40,20 @@ BEAT_PAUSE_S = 0.75         # counted as a "beat" in the summary
 LONG_PAUSE_S = 1.00         # [long pause X.Xs]
 PARAGRAPH_BREAK_S = 1.50    # explicit [break X.Xs] + blank line
 
-# Delivery tag thresholds (relative to the speaker's own baseline)
-PITCH_HIGH_ST = 3.0         # semitones above median pitch
-PITCH_LOW_ST = -3.0         # semitones below median pitch
-CONTOUR_RISE_ST = 2.5       # end-minus-start semitones (rising only; falling is never tagged)
-ENERGY_LOUD_DB = 3.0        # dB above median speech energy
-ENERGY_SOFT_DB = -3.5       # dB below median speech energy
-PACE_FAST_RATIO = 1.30      # speaking rate vs speaker median
-PACE_SLOW_RATIO = 0.72
-WORD_EMPHASIS_DB = 3.2      # word louder than its own phrase
-WORD_EMPHASIS_ST = 2.6      # word higher than its own phrase
+# Delivery tag thresholds (conservative: only genuine shifts from baseline)
+PITCH_HIGH_ST = 5.5         # semitones above speaker's phrase median
+PITCH_LOW_ST = -5.0         # semitones below speaker's phrase median
+CONTOUR_RISE_ST = 5.0       # end-minus-start semitones (rising only; falling is never tagged)
+ENERGY_LOUD_DB = 5.0        # dB above speaker's phrase median loudness
+ENERGY_SOFT_DB = -5.0       # dB below speaker's phrase median loudness
+PACE_FAST_RATIO = 1.50      # speaking rate (chars/sec) vs speaker median
+PACE_SLOW_RATIO = 0.60
+WORD_EMPHASIS_DB = 5.5      # word peak louder than typical word peak in its phrase
+WORD_EMPHASIS_ST = 5.0      # word pitch higher than typical word pitch in its phrase
+WORD_EMPHASIS_ST_MIN_DB = 2.0  # pitch-only emphasis still needs real vocal energy support
+MIN_VOICED_FRAMES_PITCH = 16   # ~160 ms voiced speech before tagging high/low
+MIN_VOICED_FRAMES_RISE = 20    # ~200 ms voiced speech before tagging rising
+ADAPTIVE_MAD_MULT = 2.8        # require shift >= 2.8x speaker's normal phrase-to-phrase spread
 MAX_EMPHASIS_SHORT = 1      # phrases of up to 7 words
 MAX_EMPHASIS_MID = 2        # 8..15 words
 MAX_EMPHASIS_LONG = 3       # 16+ words
@@ -404,22 +408,55 @@ def pick_emphasis(candidates: dict[int, float], n_words: int) -> set[int]:
     return {i for i, _ in best}
 
 
+def _robust_mad(values: list[float], center: float) -> float:
+    """Scale-normalized median absolute deviation (approx std dev for normal data)."""
+    if len(values) < 4:
+        return 0.0
+    devs = sorted(abs(v - center) for v in values)
+    return 1.4826 * devs[len(devs) // 2]
+
+
+def _phrase_speech_db(p_db) -> float | None:
+    """Median loudness of speech-active frames inside a phrase (ignores micro-gaps)."""
+    import numpy as np
+    if len(p_db) == 0:
+        return None
+    peak = float(np.percentile(p_db, 90))
+    active = p_db[p_db >= peak - 15.0]
+    return float(np.median(active)) if len(active) >= 3 else float(np.median(p_db))
+
+
 def annotate_phrases(phrases: list[Phrase], contour: dict | None) -> dict:
     """Attach pitch, tone contour, loudness, pace, and word emphasis to phrases.
 
+    Only tags clear, genuine delivery shifts relative to the speaker's own
+    normal variation across spoken phrases (ignoring background music in pauses).
     Returns speaker summary metrics dict (baseline_wpm, baseline_hz, etc.).
     """
     if not phrases:
         return {"baseline_wpm": None, "baseline_hz": None, "pauses": 0}
 
-    # Speaking rate (words per second) across phrases with >= 3 words
-    rates = []
+    # In-phrase speaking rate (alphanumeric chars/sec, tracks syllable rate better than
+    # raw word count so short 1-syllable phrases like "Grab it on the way out" don't
+    # falsely register as [fast]).
+    def _spoken_chars(p: Phrase) -> int:
+        return sum(sum(1 for c in w.text if c.isalnum()) for w in p.words)
+
+    char_rates = []
     for p in phrases:
         dur = max(0.15, p.end - p.start)
-        if len(p.words) >= 3:
-            rates.append(len(p.words) / dur)
-    rates.sort()
-    median_wps = rates[len(rates) // 2] if rates else None
+        if len(p.words) >= 4:
+            sc = _spoken_chars(p)
+            if sc >= 12:
+                char_rates.append(sc / dur)
+    char_rates.sort()
+    median_cps = char_rates[len(char_rates) // 2] if char_rates else None
+
+    # True conversational WPM across the recording (includes normal pauses, caps long breaks)
+    total_words = sum(len(p.words) for p in phrases)
+    active_span_s = sum(max(0.05, p.end - p.start) for p in phrases)
+    active_span_s += sum(min(p.pause_before, PARAGRAPH_BREAK_S) for p in phrases[1:])
+    overall_wpm = int(round(total_words / (active_span_s / 60.0))) if active_span_s > 0 else None
 
     baseline_hz = contour["baseline_hz"] if contour else None
     baseline_st = contour["baseline_st"] if contour else None
@@ -435,75 +472,146 @@ def annotate_phrases(phrases: list[Phrase], contour: dict | None) -> dict:
         hop_s = db_arr = f0_arr = None
         n_frames = 0
 
-    for p in phrases:
-        tags: list[str] = []
+    # Pass 1: measure per-phrase speech-only loudness and pitch so background
+    # music during pauses never skews the speaker's baseline or spread.
+    phrase_metrics: list[tuple[float | None, float | None, object]] = []
+    valid_dbs: list[float] = []
+    valid_sts: list[float] = []
 
-        # 1. Pitch & loudness from audio contour
-        if contour is not None and n_frames > 0:
+    if contour is not None and n_frames > 0:
+        for p in phrases:
             i0, i1 = _slice_indices(p.start, p.end, hop_s, n_frames)
             p_db = db_arr[i0:i1]
             p_f0 = f0_arr[i0:i1]
 
-            phrase_db = float(np.median(p_db)) if len(p_db) else baseline_db
-            voiced = p_f0[~np.isnan(p_f0)]
-            phrase_st = None
+            phrase_db = _phrase_speech_db(p_db)
+            if len(p_db):
+                p_peak = float(np.percentile(p_db, 90))
+                speech_mask = p_db >= (p_peak - 12.0)
+                voiced = p_f0[speech_mask & ~np.isnan(p_f0)]
+            else:
+                voiced = np.empty(0, dtype=np.float64)
+            st = 12.0 * np.log2(voiced / 100.0) if len(voiced) else np.empty(0, dtype=np.float64)
+            phrase_st = float(np.median(st)) if len(st) >= MIN_VOICED_FRAMES_PITCH else None
 
-            if baseline_st is not None and len(voiced) >= 4:
-                st = 12.0 * np.log2(voiced / 100.0)
-                phrase_st = float(np.median(st))
-                delta_st = phrase_st - baseline_st
-                if delta_st >= PITCH_HIGH_ST:
+            phrase_metrics.append((phrase_db, phrase_st, st))
+            if phrase_db is not None and (p.end - p.start) >= 0.35:
+                valid_dbs.append(phrase_db)
+            if phrase_st is not None:
+                valid_sts.append(phrase_st)
+
+    # Derive speaker-level phrase baselines & adaptive thresholds when enough phrases exist
+    if len(valid_dbs) >= 6:
+        s_dbs = sorted(valid_dbs)
+        ref_db = s_dbs[len(s_dbs) // 2]
+        mad_db = _robust_mad(valid_dbs, ref_db)
+        loud_thresh = max(ENERGY_LOUD_DB, ADAPTIVE_MAD_MULT * mad_db)
+        soft_thresh = -max(abs(ENERGY_SOFT_DB), ADAPTIVE_MAD_MULT * mad_db)
+    else:
+        ref_db = baseline_db
+        loud_thresh = ENERGY_LOUD_DB
+        soft_thresh = ENERGY_SOFT_DB
+
+    if len(valid_sts) >= 6:
+        s_sts = sorted(valid_sts)
+        ref_st = s_sts[len(s_sts) // 2]
+        mad_st = _robust_mad(valid_sts, ref_st)
+        high_thresh = max(PITCH_HIGH_ST, ADAPTIVE_MAD_MULT * mad_st)
+        low_thresh = -max(abs(PITCH_LOW_ST), ADAPTIVE_MAD_MULT * mad_st)
+        baseline_hz = 100.0 * (2.0 ** (ref_st / 12.0))
+    else:
+        ref_st = baseline_st
+        high_thresh = PITCH_HIGH_ST
+        low_thresh = PITCH_LOW_ST
+
+    # Pass 2: tag only genuine shifts
+    for idx, p in enumerate(phrases):
+        tags: list[str] = []
+        p_dur = max(0.0, p.end - p.start)
+
+        # 1. Pitch, rising contour, loudness, and word emphasis from audio contour
+        if contour is not None and n_frames > 0:
+            phrase_db, phrase_st, st = phrase_metrics[idx]
+
+            if ref_st is not None and phrase_st is not None:
+                delta_st = phrase_st - ref_st
+                if delta_st >= high_thresh:
                     tags.append("high")
-                elif delta_st <= PITCH_LOW_ST:
+                elif delta_st <= low_thresh:
                     tags.append("low")
 
                 # Intonation contour: compare tail vs opening of voiced frames
-                if len(st) >= 8:
-                    third = max(2, len(st) // 3)
+                if len(st) >= MIN_VOICED_FRAMES_RISE and (len(p.words) >= 3 or p_dur >= 0.8):
+                    third = max(4, len(st) // 3)
                     slope = float(np.median(st[-third:]) - np.median(st[:third]))
                     if slope >= CONTOUR_RISE_ST:
                         tags.append("rising")
                     # falling is the normal sentence ending: never tagged
 
-            if baseline_db is not None and phrase_db is not None:
-                delta_db = phrase_db - baseline_db
-                if delta_db >= ENERGY_LOUD_DB:
+            if ref_db is not None and phrase_db is not None and p_dur >= 0.35:
+                delta_db = phrase_db - ref_db
+                if delta_db >= loud_thresh:
                     tags.append("louder")
-                elif delta_db <= ENERGY_SOFT_DB:
+                elif delta_db <= soft_thresh:
                     tags.append("softer")
 
-            # Word-level stress / emphasis inside multi-word phrases
+            # Word-level stress / emphasis: compare each word's peak against the
+            # median of all words' peaks in the same phrase (apples-to-apples).
             if len(p.words) >= 4 and phrase_db is not None:
+                word_dbs: list[float] = []
+                word_sts: list[float | None] = []
+                for w in p.words:
+                    w0, w1 = _slice_indices(w.start, w.end, hop_s, n_frames)
+                    w_db = float(np.percentile(db_arr[w0:w1], 80)) if w1 > w0 else phrase_db
+                    word_dbs.append(w_db)
+                    w_f0 = f0_arr[w0:w1]
+                    w_voiced = w_f0[~np.isnan(w_f0)]
+                    if len(w_voiced) >= 3:
+                        word_sts.append(float(np.percentile(12.0 * np.log2(w_voiced / 100.0), 80)))
+                    else:
+                        word_sts.append(None)
+
+                sorted_wdbs = sorted(word_dbs)
+                med_word_db = sorted_wdbs[len(sorted_wdbs) // 2]
+                valid_wsts = sorted(v for v in word_sts if v is not None)
+                med_word_st = valid_wsts[len(valid_wsts) // 2] if len(valid_wsts) >= 3 else None
+
                 cand: dict[int, float] = {}
                 for wi, w in enumerate(p.words):
                     if not is_content_word(w.text):
                         continue
-                    w0, w1 = _slice_indices(w.start, w.end, hop_s, n_frames)
-                    w_db = float(np.percentile(db_arr[w0:w1], 80)) if w1 > w0 else phrase_db
-                    w_f0 = f0_arr[w0:w1]
-                    w_voiced = w_f0[~np.isnan(w_f0)]
-                    d_db = w_db - phrase_db
-                    d_st = 0.0
-                    if phrase_st is not None and len(w_voiced) >= 2:
-                        d_st = float(np.percentile(12.0 * np.log2(w_voiced / 100.0), 80)) - phrase_st
-                    if d_db >= WORD_EMPHASIS_DB or d_st >= WORD_EMPHASIS_ST:
-                        cand[wi] = max(d_db / WORD_EMPHASIS_DB, d_st / WORD_EMPHASIS_ST)
+                    d_db = word_dbs[wi] - med_word_db
+                    d_st = (
+                        word_sts[wi] - med_word_st
+                        if (med_word_st is not None and word_sts[wi] is not None)
+                        else 0.0
+                    )
+                    hit_db = d_db >= WORD_EMPHASIS_DB
+                    hit_st = d_st >= WORD_EMPHASIS_ST and d_db >= WORD_EMPHASIS_ST_MIN_DB
+                    if hit_db or hit_st:
+                        score = max(
+                            d_db / WORD_EMPHASIS_DB if hit_db else 0.0,
+                            d_st / WORD_EMPHASIS_ST if hit_st else 0.0,
+                        )
+                        cand[wi] = score
                 p.stressed_indices = pick_emphasis(cand, len(p.words))
 
-        # 2. Speaking pace
-        if median_wps and len(p.words) >= 4:
-            dur = max(0.15, p.end - p.start)
-            ratio = (len(p.words) / dur) / median_wps
-            if ratio >= PACE_FAST_RATIO:
-                tags.append("fast")
-            elif ratio <= PACE_SLOW_RATIO:
-                tags.append("slow")
+        # 2. Speaking pace (chars/sec on phrases with >= 6 words to avoid syllable-length noise)
+        if median_cps and len(p.words) >= 6:
+            dur = max(0.15, p_dur)
+            sc = _spoken_chars(p)
+            if sc >= 18:
+                ratio = (sc / dur) / median_cps
+                if ratio >= PACE_FAST_RATIO:
+                    tags.append("fast")
+                elif ratio <= PACE_SLOW_RATIO:
+                    tags.append("slow")
 
         p.tags = tags
 
     pause_count = sum(1 for p in phrases if p.pause_before >= BEAT_PAUSE_S)
     return {
-        "baseline_wpm": int(round(median_wps * 60)) if median_wps else None,
+        "baseline_wpm": overall_wpm,
         "baseline_hz": int(round(baseline_hz)) if baseline_hz else None,
         "pauses": pause_count,
     }

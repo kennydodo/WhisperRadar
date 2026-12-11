@@ -24,6 +24,9 @@
           text-decoration:none; display:inline-block; }
   button:hover, .btn:hover { filter:brightness(1.1); }
   button.secondary { background:#565d6b; }
+  button.green { background:#3fb96f; }
+  button.danger { background:#a63d3d; }
+  button:disabled { opacity:.5; cursor:default; }
   pre { background:var(--panel); border:1px solid var(--border); border-radius:10px;
         padding:20px; white-space:pre-wrap; word-wrap:break-word; font:14px/1.7 Georgia, serif; }
   .analyse { display:flex; flex-wrap:wrap; align-items:flex-end; gap:12px 14px; background:var(--panel);
@@ -50,13 +53,30 @@
     {% if delivery_exists %}
     <a class="btn green" href="/file/{{ row['video_id'] }}?mode=delivery&amp;download=1">Download delivery .txt</a>
     {% endif %}
-    <a class="btn" href="/file/{{ row['video_id'] }}?mode=clean&amp;download=1">Download clean .txt</a>
+    {% if has_clean %}<a class="btn" href="/file/{{ row['video_id'] }}?mode=clean&amp;download=1">Download clean .txt</a>{% endif %}
     <form method="post" action="/transcript/{{ row['video_id'] }}/regenerate-delivery">
       <button type="submit" class="secondary" {{ 'disabled' if delivery_running }}>{{ 'Regenerate delivery script' if delivery_exists else 'Generate delivery script' }}</button>
     </form>
+    {% if not has_clean %}
+    <form method="post" action="/transcript/{{ row['video_id'] }}/retranscribe">
+      <button type="submit" class="green" {{ 'disabled' if delivery_running }} title="Transcribe the saved audio again (clean transcript and delivery script)">Re-transcribe</button>
+    </form>
+    {% endif %}
+    {% if delivery_exists %}
+    <form method="post" action="/transcript/{{ row['video_id'] }}/delete-scripts" onsubmit="return confirm('Delete the delivery script? The clean transcript and the audio stay.');">
+      <input type="hidden" name="which" value="delivery">
+      <button type="submit" class="danger" {{ 'disabled' if delivery_running }}>Delete delivery script</button>
+    </form>
+    {% endif %}
+    {% if has_clean or delivery_exists %}
+    <form method="post" action="/transcript/{{ row['video_id'] }}/delete-scripts" onsubmit="return confirm('Delete the clean transcript and the delivery script? The audio stays, and you can re-transcribe it.');">
+      <input type="hidden" name="which" value="all">
+      <button type="submit" class="danger" {{ 'disabled' if delivery_running }}>Delete transcripts</button>
+    </form>
+    {% endif %}
     <a class="btn secondary" href="/">Dashboard</a>
   </div>
-  {% if delivery_running %}<div id="delivrun" style="margin-bottom:12px;color:#e0a93f">Generating delivery script in the background &mdash; this page will refresh when it finishes.</div>{% endif %}
+  {% if delivery_running %}<div id="delivrun" style="margin-bottom:12px;color:#e0a93f">Working in the background (transcribing or generating the delivery script) &mdash; this page will refresh when it finishes.</div>{% endif %}
   {% if delivery_failure %}<div id="delivfail" style="margin-bottom:12px;padding:10px 12px;border:1px solid #7a2d2d;border-radius:8px;background:#2a1517;color:#ff8f8f">Delivery script regeneration failed: {{ delivery_failure.error }}.
     {% if delivery_failure.previous_kept %}<strong>The delivery script shown here is the previous version &mdash; it was not updated.</strong>{% else %}No delivery script exists for this video yet.{% endif %}</div>{% endif %}
   {% if msg %}<div style="margin-bottom:12px;color:#3fb96f">{{ msg }}</div>{% endif %}
@@ -90,10 +110,18 @@
     {% if delivery_exists %}
     <a class="tab {{ 'active' if mode == 'delivery' else '' }}" href="/transcript/{{ row['video_id'] }}?mode=delivery">Delivery script</a>
     {% endif %}
+    {% if has_clean %}
     <a class="tab {{ 'active' if mode == 'clean' else '' }}" href="/transcript/{{ row['video_id'] }}?mode=clean">Clean transcript</a>
+    {% endif %}
+    {% if mode != 'none' %}
     <button type="button" class="secondary" id="copyview" style="margin-left:auto" title="Copy the text shown below to the clipboard">Copy text</button>
+    {% endif %}
   </div>
+  {% if mode == 'none' %}
+  <p class="analyse-note" style="font-size:14px">No transcript for this video right now. The audio is kept &mdash; click <b>Re-transcribe</b> above to make the clean transcript and the delivery script again.</p>
+  {% else %}
   <pre class="copyable">{{ text }}</pre>
+  {% endif %}
 </div>
 <script>
   (function () {
