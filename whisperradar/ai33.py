@@ -407,7 +407,8 @@ MAX_POLL_HICCUPS = 20          # consecutive "busy" answers tolerated while poll
 
 def generate(cfg, text: str, voice_id: str | None, *, speed: float = 1.0,
              file_name: str | None = None, timeout_s: int = 3300,
-             log=None, task_id: str | None = None) -> str:
+             log=None, task_id: str | None = None,
+             tts_settings: dict | None = None) -> str:
     """Submit a v3 TTS task, poll until done, return the audio URL.
 
     The service answers "Task polling temporarily busy" (HTTP 503) from time to
@@ -422,12 +423,17 @@ def generate(cfg, text: str, voice_id: str | None, *, speed: float = 1.0,
     if task_id:
         log(f"resuming task {task_id}")
     else:
-        body, ctype = _multipart({
+        from . import tts_settings as _tts_settings
+        effective_voice = voice_id or "edge_en-US-BrianMultilingualNeural"
+        extra = _tts_settings.build_ai33_fields(effective_voice, tts_settings)
+        payload = {
             "text": text,
-            "voice_id": voice_id or "edge_en-US-BrianMultilingualNeural",
+            "voice_id": effective_voice,
             "speed": speed,
             "file_name": file_name,
-        })
+        }
+        payload.update(extra)
+        body, ctype = _multipart(payload)
         resp = None
         for attempt in range(1, 5):
             try:

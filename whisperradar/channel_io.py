@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from . import briefs, db, settings, studio
+from . import briefs, db, settings, studio, tts_settings
 
 FORMAT = "whisperradar-channels"
 VERSION = 1
@@ -36,7 +36,7 @@ _INT = {"active": (0, 1), "default_upscale": (0, 4),
 _FLOAT = {"script_min_rating": (1.0, 10.0), "scene_plan_min_rating": (0.0, 10.0), "script_max_overlap": (0.0, 1.0),
           "shotlist_min_alignment": (0.0, 1.0), "brief_min_hold": (0.0, 600.0),
           "brief_max_hold": (0.0, 600.0), "narration_speed": (0.5, 2.0)}
-_JSON = {"watched_channels", "brief_custom", "brief_types"}
+_JSON = {"watched_channels", "brief_custom", "brief_types", "tts_settings"}
 _PROVIDER = {"producer_llm_provider", "script_judge_provider",
              "shotlist_judge_provider"}
 _MULTILINE = {"style", "bible", "writing_style", "brief_presentation",
@@ -125,6 +125,12 @@ def _clean(key, value, known_watched, provider_names, notes, label):
             notes.append(f"{label}: shot-type caps ignored (invalid)")
             return _DROP
         return json.dumps(spec)
+    if key == "tts_settings":
+        if not isinstance(value, dict):
+            notes.append(f"{label}: tts_settings ignored (not an object)")
+            return _DROP
+        cleaned = tts_settings.dumps(value)
+        return cleaned or None
     if not isinstance(value, str):
         notes.append(f"{label}: {key} ignored (not text)")
         return _DROP

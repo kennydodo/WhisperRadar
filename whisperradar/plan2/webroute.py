@@ -27,15 +27,44 @@ json_ready.ready_wait = READY_WAIT
 
 
 class WebAsk:
-    """``ask(name, prompt)`` over a webchat transport: a NEW chat per prompt, so a long
-    run never drifts on an old conversation, and a reply is accepted once it parses."""
+    """``ask(name, prompt)`` over a webchat transport: ONE chat per stage (all the breakdown
+    chunks share one, all the writer groups share another), so a production leaves a couple of
+    chats behind instead of dozens. A fix round continues the chat of its unit. A stage chat is
+    replaced after ``MAX_ASKS`` prompts (a long one drifts) or when it was lost (window closed)."""
 
-    def __init__(self, transport, site: str, log=print):
+    MAX_ASKS = 8
+
+    def __init__(self, transport, site: str, log=print, max_asks: int | None = None):
         self.transport, self.site, self.log = transport, site, log
+        self.max_asks = max_asks or self.MAX_ASKS
+        self._chat: dict[str, dict] = {}        # stage -> {"url": ..., "asks": n}
+
+    @staticmethod
+    def stage_of(name: str) -> str:
+        """``chunk_03`` / ``chunk_03_fix1`` -> ``chunk``; ``group_02_retry1`` -> ``group``."""
+        return name.split("_", 1)[0] or name
 
     def __call__(self, name: str, prompt: str) -> str:
-        self.log(f"{name}: asking {self.site} ({len(prompt):,} characters)")
-        return self.transport.ask(self.site, prompt, new_chat=True, ready=json_ready)
+        from ..webchat import ChatLost
+        stage = self.stage_of(name)
+        cur = self._chat.get(stage)
+        cont = bool(cur and cur["url"] and cur["asks"] < self.max_asks)
+        self.log(f"{name}: asking {self.site} ({len(prompt):,} characters, "
+                 f"{'same chat as ' + stage if cont else 'new chat'})")
+        if cont:
+            self.transport.adopt(self.site, cur["url"])
+            try:
+                reply = self.transport.ask(self.site, prompt, new_chat=False, ready=json_ready)
+            except ChatLost:
+                # the prompt was not sent: start the stage's chat again with the same prompt
+                self.log(f"{name}: the {stage} chat is not open any more; opening a new one")
+                cont = False
+        if not cont:
+            reply = self.transport.ask(self.site, prompt, new_chat=True, ready=json_ready)
+            cur = self._chat[stage] = {"url": None, "asks": 0}
+        cur["asks"] += 1
+        cur["url"] = (self.transport.urls() or {}).get(self.site) or cur["url"]
+        return reply
 
 
 def route_choices(builtin_keys=()) -> list[str]:

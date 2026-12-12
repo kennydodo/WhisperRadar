@@ -310,29 +310,12 @@
             </div>
             </details>
             <details class="grp" id="edit-{{ ch['id'] }}-production">
-              <summary>Production defaults <span class="muted">voice, image engine, render, upscale, auto run, caps</span></summary>
+              <summary>Production defaults <span class="muted">image engine, render, upscale, auto run, caps</span></summary>
             <div class="muted" style="font-size:12px; margin:10px 0 6px">
               Production - "inherit" uses the global value from
               <a href="/settings">Settings</a>.
             </div>
             <div class="inline">
-              <label>narration voice
-                <select name="default_voice" class="voice-select"
-                        data-current="{{ ch['default_voice'] or '' }}"
-                        style="width:230px">
-                  <option value="">inherit</option>
-                  {% if ch['default_voice'] %}
-                  <option value="{{ ch['default_voice'] }}" selected>{{ ch['default_voice'] }}</option>
-                  {% endif %}
-                </select>
-              </label>
-              <label>narration speed (0.5-2)
-                <input type="number" step="0.01" min="0.5" max="2"
-                       name="narration_speed"
-                       value="{{ ch['narration_speed'] if ch['narration_speed'] is not none else '' }}"
-                       placeholder="inherit" style="width:110px"
-                       title="1.0 = as the voice engine made it. Applied with ffmpeg right after the voice is generated (the pitch stays). Natural range: about 0.9-1.15.">
-              </label>
               <label data-needs="images">image engine
                 <select name="default_engine" class="engine-select">
                   <option value="">inherit</option>
@@ -436,6 +419,45 @@
                   {% endfor %}
                 </select>
               </label>
+            </div>
+            </details>
+            <details class="grp" id="edit-{{ ch['id'] }}-audio">
+              <summary>Audio defaults <span class="muted">narration voice, speed &amp; provider settings</span></summary>
+            <div class="muted" style="font-size:12px; margin:10px 0 6px">
+              Audio - "inherit" uses the global value from
+              <a href="/settings">Settings</a>.
+            </div>
+            <div class="inline" style="gap:12px; margin-bottom:10px;">
+              <label>narration voice
+                <select name="default_voice" class="voice-select"
+                        data-current="{{ ch['default_voice'] or '' }}"
+                        style="width:240px">
+                  <option value="">inherit</option>
+                  {% if ch['default_voice'] %}
+                  <option value="{{ ch['default_voice'] }}" selected>{{ ch['default_voice'] }}</option>
+                  {% endif %}
+                </select>
+              </label>
+              <label>narration speed (0.5-2)
+                <input type="number" step="0.01" min="0.5" max="2"
+                       name="narration_speed"
+                       value="{{ ch['narration_speed'] if ch['narration_speed'] is not none else '' }}"
+                       placeholder="inherit" style="width:120px"
+                       title="1.0 = as the voice engine made it. Applied with ffmpeg right after the voice is generated (the pitch stays). Natural range: about 0.9-1.15.">
+              </label>
+            </div>
+            <div class="tts-prov-box" data-tts-channel style="padding:12px 14px; border:1px solid var(--border); border-radius:8px; background:var(--panel2);">
+              <div class="inline" style="gap:10px; margin-bottom:10px;">
+                <span style="font-size:12px; color:var(--muted)">Provider:</span>
+                <select class="tts-prov-select" style="width:auto; min-width:170px;">
+                  {% for p, lbl in tts_provider_labels.items() %}
+                  <option value="{{ p }}">{{ lbl }}</option>
+                  {% endfor %}
+                </select>
+                <span class="badge on tts-prov-badge"></span>
+                <input type="hidden" name="tts_settings" value="{{ ch['tts_settings'] or '' }}">
+              </div>
+              <div class="tts-cfg-fields" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(175px, 1fr)); gap:10px 14px; align-items:end;"></div>
             </div>
             </details>
             <details class="grp" data-needs="images" id="edit-{{ ch['id'] }}-creative">
@@ -1349,6 +1371,7 @@
         groups[provider].forEach(function (v) {
           var opt = document.createElement('option');
           opt.value = v.voice_id;
+          if (v.provider) opt.dataset.provider = v.provider;
           opt.textContent = v.name + (v.language ? ' - ' + v.language : '');
           if (v.voice_id === current) { opt.selected = true; }
           og.appendChild(opt);
@@ -1378,7 +1401,10 @@
           status.style.color = 'var(--amber)';
           return;
         }
-        selects.forEach(function (sel) { populate(sel, voices); });
+        selects.forEach(function (sel) {
+          populate(sel, voices);
+          sel.dispatchEvent(new Event('tts-voices-loaded'));
+        });
         status.textContent = voices.length + ' favorite voice(s) loaded.';
         status.style.color = 'var(--muted)';
       })
@@ -1599,6 +1625,15 @@
     refresh();
   });
 })();
+</script>
+<script src="{{ url_for('static', filename='tts_settings.js') }}"></script>
+<script>
+  wrInitTtsChannels(
+    {{ tts_provider_specs|tojson }},
+    {{ tts_provider_labels|tojson }},
+    {{ (global_values.get('tts_settings') or '')|tojson }},
+    {{ (global_default_voice or '')|tojson }}
+  );
 </script>
 </body>
 </html>

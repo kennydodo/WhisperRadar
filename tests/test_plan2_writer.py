@@ -78,3 +78,38 @@ def test_an_anchored_shot_must_carry_the_master_sentence_in_full():
     body = "Ann (CH_A) in 14 Larkspur Court (BG_ROOM) holds a phone (OBJ_PHONE)."
     assert W.check_prompt(it, "The attached approved master image. " + body, 900)
     assert not W.check_prompt(it, X.ANCHOR + " " + body, 900)
+
+
+# ---- a seat phrase that points AT a person is not a seat for that person -----------------------------
+
+DESK_SEATS = [("chair across the oak desk", "CH_JOE"), ("behind the oak desk", "CH_NADINE")]
+DESK_OTHERS = ["seated in the chair across the oak desk", "seated behind the oak desk"]
+DESK_POS = (" Positions: seated in the chair across the oak desk: Joe (CH_JOE) (left of frame); seated behind "
+            "the oak desk: Nadine (CH_NADINE) (right of frame).")
+
+
+def _desk(text):
+    return W.seat_faults(text, DESK_SEATS, DESK_OTHERS)
+
+
+def test_across_the_desk_to_a_named_person_does_not_seat_that_person():
+    for verb in ("explaining his hesitation across the desk to Nadine (CH_NADINE)",
+                 "talking across the desk with Nadine (CH_NADINE)",
+                 "looking across the desk at Nadine (CH_NADINE)"):
+        assert not _desk(f"Joe (CH_JOE) leans forward in the visitor chair, {verb}." + DESK_POS), verb
+
+
+def test_a_person_put_in_the_wrong_seat_still_fails():
+    f = _desk("Nadine (CH_NADINE) sits in the chair across the oak desk." + DESK_POS)
+    assert any("puts CH_NADINE in the chair across the oak desk" in x for x in f)
+
+
+def test_a_seat_phrase_that_runs_straight_into_a_name_still_introduces_that_person():
+    text = "Mia (CH_MIA) smiles, and in the driver seat Joe (CH_JOE) laughs."
+    people = [(0, 12, "CH_MIA"), (text.index("Joe"), text.index("Joe") + 12, "CH_JOE")]
+    start = text.index("driver")
+    assert W._owner_of(text, start, start + len("driver seat"), people) == "CH_JOE"
+    pointing = "Mia (CH_MIA) smiles, and across the desk to Joe (CH_JOE) she nods."
+    people = [(0, 12, "CH_MIA"), (pointing.index("Joe"), pointing.index("Joe") + 12, "CH_JOE")]
+    start = pointing.index("across")
+    assert W._owner_of(pointing, start, start + len("across the desk"), people) == "CH_MIA"

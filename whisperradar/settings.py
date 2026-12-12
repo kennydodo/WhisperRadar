@@ -338,6 +338,14 @@ SPEC: list[dict] = [
                 "set its own value.",
     },
     {
+        "key": "tts_settings", "type": "str", "default": "",
+        "label": "Voice provider settings",
+        "help": "Optional per-provider OpenSpeaker (ai33.pro) TTS parameters "
+                "(e.g. ElevenLabs model/stability/style, MiniMax model/pitch/emotion, "
+                "Fish Audio temperature/top_p, loudness normalization). A channel can "
+                "override any field or leave it blank to inherit.",
+    },
+    {
         "key": "script_min_rating", "type": "float", "default": 8.5,
         "min": 1.0, "max": 10.0,
         "label": "Script: minimum rating",
@@ -707,7 +715,7 @@ GROUPS: list[tuple[str, list[str]]] = [
     ("Production & images", [
         "flow_multi_account", "flow_default_account",
         "default_engine", "default_render_mode", "default_upscale",
-        "narration_speed", "images_chunk_size", "images_stop_on_failure",
+        "narration_speed", "tts_settings", "images_chunk_size", "images_stop_on_failure",
         "images_max_consecutive_failures", "images_resume_wait_minutes",
         "images_still_busy_wait_minutes", "images_throttle_wait_minutes",
         "images_delay_seconds", "chrome_efficiency_off", "generate_references",
@@ -788,6 +796,9 @@ def _coerce(entry: dict, raw):
         return text if text in entry["choices"] else entry["default"]
     if kind == "time":
         return text if _TIME_RE.match(text) else entry["default"]
+    if entry["key"] == "tts_settings":
+        from . import tts_settings
+        return tts_settings.dumps(tts_settings.parse_json(text))
     return text
 
 
@@ -853,13 +864,18 @@ def for_production(conn, prod) -> dict:
         upscale_warning = (f"upscale tier {configured} does not match render "
                            f"resolution {resolution} - using {derived} "
                            f"(the resolution wins)")
-    from . import frames
+    from . import frames, tts_settings
+    voice = (row_get(prod, "voice") or row_get(own, "default_voice")
+             or None)
+    tts_merged = tts_settings.merge(glob.get("tts_settings"),
+                                    row_get(own, "tts_settings"))
     return {
         "frame": frames.effective(prod, own),
-        "voice": (row_get(prod, "voice") or row_get(own, "default_voice")
-                  or None),
+        "voice": voice,
         "narration_speed": float(row_get(own, "narration_speed",
                                          glob["narration_speed"]) or 1.0),
+        "tts_settings": tts_settings.for_voice(tts_merged, voice),
+        "tts_settings_all": tts_merged,
         "engine": row_get(own, "default_engine", glob["default_engine"]),
         "render_mode": (row_get(prod, "render_mode")
                         or row_get(own, "default_render_mode")

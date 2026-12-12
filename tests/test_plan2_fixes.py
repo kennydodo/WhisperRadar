@@ -383,3 +383,57 @@ def test_a_prompt_only_over_the_limit_loses_articles_but_never_the_required_sent
     assert short and len(short) <= limit and keep in short and "Ann (CH_A)" in short
     assert W.trim_to_budget(it, text, 60) is None                          # removing words is not enough
     assert W.trim_to_budget(it, "Ann walks.", 150) is None                 # not over: nothing to trim
+
+
+# ---- fix23: one web chat per stage, not one per prompt -----------------------------------
+
+class _FakeTransport:
+    def __init__(self, lose_at=()):
+        self.calls, self.n, self.url, self.lose_at, self.adopted = [], 0, None, set(lose_at), []
+
+    def adopt(self, key, url):
+        self.adopted.append(url)
+
+    def urls(self):
+        return {"gemini": self.url} if self.url else {}
+
+    def ask(self, key, prompt, files=(), new_chat=True, **kw):
+        from whisperradar.webchat import ChatLost
+        self.n += 1
+        if not new_chat and self.n in self.lose_at:
+            raise ChatLost("gone")
+        self.calls.append(new_chat)
+        if new_chat:
+            self.url = f"https://g/chat{self.n}"
+        return "{}"
+
+
+def test_each_stage_shares_one_chat_and_fix_rounds_continue_it():
+    t = _FakeTransport()
+    ask = WR.WebAsk(t, "gemini", log=lambda m: None)
+    for name in ["chunk_01", "chunk_01_fix1", "chunk_02", "group_01", "group_01_fix1", "group_02"]:
+        ask(name, "p")
+    assert t.calls == [True, False, False, True, False, False]       # 2 chats for 6 prompts
+    assert t.adopted == ["https://g/chat1"] * 2 + ["https://g/chat4"] * 2
+
+
+def test_a_stage_chat_is_replaced_after_max_asks():
+    t = _FakeTransport()
+    ask = WR.WebAsk(t, "gemini", log=lambda m: None, max_asks=3)
+    for i in range(1, 8):
+        ask(f"chunk_{i:02d}", "p")
+    assert t.calls == [True, False, False, True, False, False, True]
+
+
+def test_a_lost_stage_chat_opens_a_new_one_with_the_same_prompt():
+    t = _FakeTransport(lose_at=[2])
+    ask = WR.WebAsk(t, "gemini", log=lambda m: None)
+    ask("chunk_01", "p")
+    ask("chunk_02", "p")
+    assert t.calls == [True, True]
+    ask("chunk_03", "p")                                              # continues the NEW chat
+    assert t.calls == [True, True, False] and t.adopted[-1] == "https://g/chat3"
+
+
+def test_stage_names():
+    assert [WR.WebAsk.stage_of(n) for n in ("chunk_03", "chunk_03_fix2", "group_02_retry1")] == ["chunk", "chunk", "group"]

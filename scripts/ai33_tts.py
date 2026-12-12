@@ -18,6 +18,7 @@ minimax_male-qn-qingse, elevenlabs_21m00Tcm4TlvDq8ikWAM.
 """
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -46,6 +47,9 @@ def main() -> int:
                         "AI33_VOICE env var or %(default)s default")
     parser.add_argument("--speed", type=float, default=1.0,
                         help="0.5-1.5 (default: 1)")
+    parser.add_argument("--tts-settings", default=None,
+                        help="JSON object of provider-specific TTS settings "
+                             "(default: WR_AI33_TTS_SETTINGS env var)")
     parser.add_argument("--file-name", default=None,
                         help="friendly name for the task in OpenSpeaker")
     parser.add_argument("--timeout", type=int, default=3300,
@@ -113,8 +117,19 @@ def main() -> int:
     voice = (args.voice or "").strip() \
         or os.environ.get("AI33_VOICE") or DEFAULT_VOICE
 
+    raw_opts = args.tts_settings or os.environ.get("WR_AI33_TTS_SETTINGS")
+    tts_opts = None
+    if raw_opts:
+        try:
+            parsed = json.loads(raw_opts)
+            if isinstance(parsed, dict):
+                tts_opts = parsed
+        except ValueError:
+            pass
+
     url = ai33.generate(cfg, text, voice, speed=args.speed,
-                        file_name=args.file_name, timeout_s=args.timeout)
+                        file_name=args.file_name, timeout_s=args.timeout,
+                        tts_settings=tts_opts)
     ai33.download(cfg, url, args.out)
     return 0
 

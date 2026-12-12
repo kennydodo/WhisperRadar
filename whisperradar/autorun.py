@@ -973,13 +973,19 @@ def _run_audio(cfg, pid: int) -> None:
         if script_readiness.pending(pdir, cfg):
             raise _Paused("Script warnings need review before audio. Open the production, edit the script or ignore warnings for this version, then Resume.")
         out = pdir / "audio.mp3"
-        voice = _effective(cfg, pid)["voice"]
-        # Hand the TTS hook the AI33 key resolved from Settings > LLM (or
-        # config/env), so it does not depend on the process environment.
+        eff = _effective(cfg, pid)
+        voice = eff["voice"]
+        tts_opts = eff.get("tts_settings") or {}
+        # Hand the TTS hook the AI33 key and resolved provider settings so it
+        # does not depend on the process environment.
         hook_env = None
         ai33_key = ai33.api_key(cfg)
-        if ai33_key:
-            hook_env = {**os.environ, "WR_AI33_API_KEY": ai33_key}
+        if ai33_key or tts_opts:
+            hook_env = dict(os.environ)
+            if ai33_key:
+                hook_env["WR_AI33_API_KEY"] = ai33_key
+            if tts_opts:
+                hook_env["WR_AI33_TTS_SETTINGS"] = json.dumps(tts_opts)
         studio.run_hook(cfg.studio_tts_command,
                         {"script": script, "out": out, "voice": voice or ""},
                         env=hook_env)

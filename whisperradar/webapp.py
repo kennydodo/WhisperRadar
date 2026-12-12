@@ -2386,7 +2386,7 @@ def create_app(cfg) -> Flask:
 
     @app.get("/settings")
     def settings_page():
-        from . import cli_llm
+        from . import cli_llm, tts_settings
         conn = db.connect(cfg.db_path)
         db.init_db(conn)
         try:
@@ -2419,11 +2419,13 @@ def create_app(cfg) -> Flask:
             scheduler=sched.status(),
             services=services.MANAGER.status_cached(cfg),
             flowbatch_ready=studio.flowbatch_ready(cfg),
+            tts_provider_specs=tts_settings.PROVIDER_SPECS,
+            tts_provider_labels=tts_settings.PROVIDER_LABELS,
             msg=request.args.get("msg"), error=request.args.get("error"))
 
     @app.post("/settings/cli-llm/save")
     def settings_cli_llm_save():
-        from . import cli_llm
+        from . import cli_llm, tts_settings
         try:
             cli_llm.save(cfg, request.form)
         except ValueError as exc:
@@ -2432,7 +2434,7 @@ def create_app(cfg) -> Flask:
 
     @app.post("/settings/cli-llm/<provider>/check")
     def settings_cli_llm_check(provider):
-        from . import cli_llm
+        from . import cli_llm, tts_settings
         if provider not in cli_llm.NAMES:
             abort(404)
         result = cli_llm.check(cfg, provider)
@@ -2667,7 +2669,7 @@ def create_app(cfg) -> Flask:
             watched_channels = db.list_channels(conn, active_only=True)
             watched_by_oc = {c["id"]: db.own_channel_watched(c)
                              for c in own_channels}
-            from . import explainer_channel
+            from . import explainer_channel, tts_settings
             explainer_ctx = explainer_channel.context(conn, own_channels)
         finally:
             conn.close()
@@ -2707,6 +2709,9 @@ def create_app(cfg) -> Flask:
             brief_type_codes=briefs.TYPE_CODES,
             flow_model_std=flow_models.model_names(cfg)[0],
             flow_model_v3=flow_models.model_names(cfg)[1],
+            tts_provider_specs=tts_settings.PROVIDER_SPECS,
+            tts_provider_labels=tts_settings.PROVIDER_LABELS,
+            global_default_voice=cfg.studio_ai33_voice or "",
             msg=request.args.get("msg"), error=request.args.get("error"))
 
     @app.get("/my-channels/export")
@@ -2992,6 +2997,10 @@ def create_app(cfg) -> Flask:
         for key in ("default_engine", "default_render_mode", "topic_pick"):
             if key in request.form:
                 fields[key] = (request.form.get(key) or "").strip() or None
+        if "tts_settings" in request.form:
+            from . import tts_settings
+            fields["tts_settings"] = tts_settings.dumps(
+                tts_settings.parse_json(request.form.get("tts_settings"))) or None
         if "producer_llm_provider" in request.form:
             # only a configured provider is meaningful; anything else inherits
             raw = (request.form.get("producer_llm_provider") or "").strip()
@@ -3124,7 +3133,7 @@ def create_app(cfg) -> Flask:
             except ValueError as exc:
                 return redirect("/my-channels?error=" + quote(str(exc)))
             if "explainer_present" in request.form:
-                from . import explainer_channel
+                from . import explainer_channel, tts_settings
                 bad = explainer_channel.save(conn, oc_id, request.form)
                 if bad:
                     return redirect("/my-channels?error=" + quote(bad))
@@ -4504,7 +4513,7 @@ def create_app(cfg) -> Flask:
         readiness = script_readiness.ensure(pdir)
         from . import script_fixes
         fix_preview = script_fixes.load(pdir)
-        from . import cli_llm
+        from . import cli_llm, tts_settings
         fix_providers = {name: bool(cli_llm.resolve(cfg, name)) for name in cli_llm.NAMES}
         fix_default = cli_llm.load(cfg)["default"]
         fix_enabled = cli_llm.load(cfg)["show_fixes"]
