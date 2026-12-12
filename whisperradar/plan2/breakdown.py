@@ -106,9 +106,9 @@ SCHEMA = """{
 }"""
 
 FRAMING_GUIDE = """CAMERA FRAMING (every shot has one):
-- wide: the whole place is visible and people are small. Use it only when the surroundings carry something the narration needs: who sits where, how a room or street is laid out, or someone moving through the space. Keep it rare: about one shot in five at most.
-- medium: people from about the waist up with their gestures and the objects between them. This is the normal choice for one to three people talking or doing something together.
-- tight: one face, a pair of hands or one object fills the frame. Use it for a turning point, a strong line, a reaction, or a detail the narration points at (a document, a screen). Show ONE subject; at most two people.
+- wide: the whole place is visible and people are small. Use it only when the surroundings carry something the narration needs: who sits where, how a room or street is laid out, or someone moving through the space. Keep it rare: about one shot in five at most. When a person is in a wide shot, keep them in the foreground or midground rather than a tiny speck in the far distance. NEVER open a scene with two consecutive empty (who: []) wide shots — bring the hero, action, or key prop into frame immediately.
+- medium: people from about the waist up filling most of the frame height, with their gestures and the objects between them. This is the normal choice for one to three people talking or doing something together. Vary camera angles across consecutive shots in the same place (front, side two-shot, over-the-shoulder, opposite side) using distinct views in "sets" instead of repeating one wide angle.
+- tight: one face (chest-up), a pair of hands, or one object/document/screen fills the frame with a tightly cropped background. Use it for a turning point, a strong line, a reaction, or a detail the narration points at. Show ONE subject; at most two people.
 Mix them, leaning on medium and tight. A new place does not need a wide opening shot; open it with whatever the narration shows. Do not use the same framing more than five times in a row."""
 
 PLACEMENT_GUIDE = """PLACES, SLOTS AND POSITIONS:
@@ -853,7 +853,10 @@ def validate(scenes: list[dict], sentences: list[dict], reg: dict | None = None,
                             mix_warned = True
                             break
             if max_refs:
-                need = list(dict.fromkeys(list(sh.get("who", [])) + ([sc["place"]] if sc.get("place") else [])
+                place_needed = ([sc["place"]] if sc.get("place")
+                                and not (sh.get("framing") == "tight"
+                                         and (sh.get("who") or sh.get("objects"))) else [])
+                need = list(dict.fromkeys(list(sh.get("who", [])) + place_needed
                                           + list(sh.get("objects", []))))
                 if len(need) > max_refs:
                     faults.append(_fault("error", sid, f"{sid}: needs {len(need)} references ({', '.join(need)}) but "
@@ -872,6 +875,13 @@ def validate(scenes: list[dict], sentences: list[dict], reg: dict | None = None,
                 if run_len == SAME_FRAMING_RUN + 1:
                     faults.append(_fault("warning", sid, f"{sid}: more than {SAME_FRAMING_RUN} {fr} shots in a row; "
                                                          f"vary the framing", [sid], [sc["id"]]))
+            if (len(sc["shots"]) >= 2 and sh is sc["shots"][1]
+                    and sc["shots"][0].get("framing") == "wide" and fr == "wide"
+                    and not sc["shots"][0].get("who") and not sh.get("who")):
+                faults.append(_fault("warning", sid, f"{sc['id']}: opens with two consecutive empty wide shots "
+                                                     f"({sc['shots'][0]['id']} and {sid}); bring a person, action, "
+                                                     f"or key prop into frame sooner",
+                                     [sc["shots"][0]["id"], sid], [sc["id"]]))
             if st is not None and not st["slots"] and sh.get("positions"):
                 faults.append(_fault("error", sid, f"{sid}: positions are given but {sc['place']} has no slots; "
                                                    f"define its slots in 'sets' or leave positions empty",
@@ -908,10 +918,13 @@ def validate(scenes: list[dict], sentences: list[dict], reg: dict | None = None,
                     pfam = refs.get(person, {}).get("family", person)
                     if slot in scene_slot_owner:
                         prev_fam, prev_person = scene_slot_owner[slot]
-                        if prev_fam != pfam and person not in moved:
-                            faults.append(_fault("error", sid, f"{sid}: slot {slot} belongs to {prev_person} in this "
-                                                               f"scene; {person} cannot take {prev_person}'s slot",
-                                                 [sid], [sc["id"]]))
+                        if prev_fam != pfam:
+                            if person in moved:
+                                scene_slot_owner[slot] = (pfam, person)
+                            else:
+                                faults.append(_fault("error", sid, f"{sid}: slot {slot} belongs to {prev_person} in this "
+                                                                   f"scene; {person} cannot take {prev_person}'s slot",
+                                                     [sid], [sc["id"]]))
                     else:
                         scene_slot_owner[slot] = (pfam, person)
                     if place:

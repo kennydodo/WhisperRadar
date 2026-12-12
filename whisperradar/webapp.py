@@ -36,7 +36,7 @@ from flask import (
     session,
 )
 
-from . import external_prompts, flow_accounts, prodfiles, prodtransfer
+from . import external_prompts, flow_accounts, flow_models, prodfiles, prodtransfer
 from . import textfiles
 from . import refcatalog
 from . import storyboard_view
@@ -2705,6 +2705,8 @@ def create_app(cfg) -> Flask:
             brief_motion_codes=briefs.MOTION_CODE_INFO,
             brief_starters=briefs.PRESENTATION_STARTERS,
             brief_type_codes=briefs.TYPE_CODES,
+            flow_model_std=flow_models.model_names(cfg)[0],
+            flow_model_v3=flow_models.model_names(cfg)[1],
             msg=request.args.get("msg"), error=request.args.get("error"))
 
     @app.get("/my-channels/export")
@@ -2984,6 +2986,9 @@ def create_app(cfg) -> Flask:
             raw = (request.form.get("visual_density") or "").strip()
             fields["visual_density"] = (raw if raw in studio.DENSITIES
                                         else None)   # empty = rich
+        if "banana3" in request.form:
+            raw = (request.form.get("banana3") or "").strip()
+            fields["banana3"] = 1 if raw == "1" else (0 if raw == "0" else None)
         for key in ("default_engine", "default_render_mode", "topic_pick"):
             if key in request.form:
                 fields[key] = (request.form.get(key) or "").strip() or None
@@ -4503,8 +4508,14 @@ def create_app(cfg) -> Flask:
         fix_providers = {name: bool(cli_llm.resolve(cfg, name)) for name in cli_llm.NAMES}
         fix_default = cli_llm.load(cfg)["default"]
         fix_enabled = cli_llm.load(cfg)["show_fixes"]
+        _prod_ch = next((c for c in own_channels if c["id"] == prod["own_channel_id"]), None)
+        flow_model_std, flow_model_v3 = flow_models.model_names(cfg)
+        flow_model_channel = flow_models.image_model(cfg, channel=_prod_ch)
+        flow_model_eff = flow_models.image_model(cfg, prod=prod, channel=_prod_ch)
         page = render_template(
             "studio_detail.html", script_readiness=readiness, fix_preview=fix_preview, fix_enabled=fix_enabled,
+            flow_model_std=flow_model_std, flow_model_v3=flow_model_v3,
+            flow_model_channel=flow_model_channel, flow_model_eff=flow_model_eff,
             fix_providers=fix_providers, fix_default=fix_default, prod=prod, prod_label=prod_label, steps=steps, history=history,
             skipped_stages=skipped_stages, explainer_mode=explainer_mode,
             scene_review=scene_review, scene_plan_exists=scene_plan_exists,
@@ -5326,6 +5337,27 @@ def create_app(cfg) -> Flask:
             "inherit (" + studio.DENSITY_LABELS[eff_v] + ")")
             + ". It applies the next time the shotlist is planned or "
             "reviewed.")
+
+    @app.post("/studio/<int:pid>/image-model")
+    def studio_image_model_save(pid):
+        raw = (request.form.get("banana3") or "").strip()
+        v = 1 if raw == "1" else (0 if raw == "0" else None)   # empty = inherit channel
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            prod = db.get_production(conn, pid)
+            if not prod:
+                return _studio_url(pid, error="Unknown production")
+            db.update_production(conn, pid, banana3=v)
+            prod = db.get_production(conn, pid)
+            ch = (db.get_own_channel(conn, prod["own_channel_id"])
+                  if prod["own_channel_id"] else None)
+            eff_m = flow_models.image_model(cfg, prod=prod, channel=ch)
+        finally:
+            conn.close()
+        return _studio_url(pid, msg="Flow image model: " + (
+            eff_m if v is not None else f"inherit channel ({eff_m})")
+            + ". Applies to both reference and production images.")
 
     @app.post("/studio/<int:pid>/voice")
     def studio_voice_save(pid):

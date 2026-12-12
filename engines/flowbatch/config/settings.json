@@ -25,7 +25,7 @@
   "generation": {
     "mode": "image",
     "agent": false,
-    "model": "Nano Banana 3",
+    "model": "Nano Banana 2.1",
     "aspectRatio": "16:9",
     "outputs": 1,
     "refMode": "reuse",

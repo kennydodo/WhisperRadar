@@ -38,7 +38,7 @@ def test_refs_people_first_place_then_objects_and_capped():
 
 
 def test_prompt_uses_the_version_in_the_shot_and_drops_absent_tags():
-    sh = {"framing": "medium", "action": "Ann looks at the phone while Bob waits", "who": ["CH_A_OLD"],
+    sh = {"framing": "wide", "action": "Ann looks at the phone while Bob waits", "who": ["CH_A_OLD"],
           "positions": {"s1": "CH_A_OLD", "s2": "CH_B"}, "objects": []}
     sc = {"place": "BG_ROOM", "summary": "x"}
     st = {"layout": "a table", "slots": [{"id": "s1", "label": "chair"}, {"id": "s2", "label": "sofa"}],
@@ -100,7 +100,7 @@ def _shot(i, framing, who, pos):
 
 
 def test_every_prompt_leads_with_what_each_reference_controls_and_ends_with_keep():
-    sh = _shot(1, "medium", ["CH_A"], {"s1": "CH_A"})
+    sh = _shot(1, "wide", ["CH_A"], {"s1": "CH_A"})
     p = X.build_prompt(sh, {"place": "BG_ROOM"}, ST, REG, ["CH_A", "BG_ROOM"], budget=2000)
     assert p.startswith("Refs: faces, clothing from character refs; room from room ref")
     assert p.endswith("add nothing new.") and "anyone established" in p
@@ -140,7 +140,7 @@ def test_export_sets_continues_to_the_master_image_and_can_be_turned_off():
 
 def test_required_pieces_that_do_not_fit_stop_the_export_instead_of_vanishing():
     import pytest
-    bd = _bd([_shot(1, "medium", ["CH_A"], {"s1": "CH_A"})])
+    bd = _bd([_shot(1, "wide", ["CH_A"], {"s1": "CH_A"})])
     sents = [{"id": 1, "cue_first": 1, "cue_last": 1, "start_ms": 0, "end_ms": 1000}]
     with pytest.raises(ValueError) as e:
         X.export(bd, sents, _cues(1), REG, style="s" * 2300)       # a style that leaves no room
@@ -179,3 +179,43 @@ def test_new_person_becomes_a_character_reference_to_generate():
     assert "navy pullover" in rp and "Full-body character reference" in rp and "No people" not in rp
     assert "CH_BEN" in sl["images"][0]["refs"] and "Ben (CH_BEN)" in sl["images"][0]["prompt"]
     assert any("has to be generated" in n and "CH_BEN" in n for n in notes)
+
+
+def test_tight_shots_drop_bg_ref_layout_and_wide_camera():
+    sh = {"framing": "tight", "action": "Ann looks down at the phone", "who": ["CH_A"],
+          "positions": {"s1": "CH_A"}, "objects": ["OBJ_PHONE"]}
+    refs, _ = X.shot_refs(sh, "BG_ROOM", 6)
+    assert "BG_ROOM" not in refs and refs == ["CH_A", "OBJ_PHONE"]
+    p = X.build_prompt(sh, {"place": "BG_ROOM"}, ST, REG, refs, lighting="warm lamp")
+    assert "Tight chest-up close-up filling the frame" in p
+    assert "BG_ROOM" not in p and "Layout:" not in p and "Camera from the door" not in p
+    assert "seats, furniture" not in p and "Lighting: warm lamp." in p
+
+
+def test_tight_object_insert_drops_bg_ref_and_uses_insert_phrase():
+    sh = {"framing": "tight", "action": "The phone screen lights up on the desk", "who": [],
+          "positions": {}, "objects": ["OBJ_PHONE"]}
+    refs, _ = X.shot_refs(sh, "BG_ROOM", 6)
+    assert refs == ["OBJ_PHONE"]
+    p = X.build_prompt(sh, {"place": "BG_ROOM"}, ST, REG, refs, lighting="cool morning")
+    assert "Tight close-up insert filling the frame" in p and "BG_ROOM" not in p and "Layout:" not in p
+
+
+def test_medium_shots_omit_layout_and_instruct_reframe():
+    sh = _shot(1, "medium", ["CH_A"], {"s1": "CH_A"})
+    refs, _ = X.shot_refs(sh, "BG_ROOM", 6)
+    assert "BG_ROOM" in refs
+    p = X.build_prompt(sh, {"place": "BG_ROOM"}, ST, REG, refs)
+    assert "Waist-up medium shot" in p
+    assert "never duplicate a table or desk behind the subjects" in p
+    assert "Layout:" not in p
+
+
+def test_continuity_does_not_attach_master_across_different_camera_views():
+    s1 = {**_shot(1, "medium", ["CH_A", "CH_B"], {"s1": "CH_A", "s2": "CH_B"}), "view": "front"}
+    s2 = {**_shot(2, "medium", ["CH_A", "CH_B"], {"s1": "CH_A", "s2": "CH_B"}), "view": "reverse"}
+    s3 = {**_shot(3, "tight", ["CH_A", "CH_B"], {"s1": "CH_A", "s2": "CH_B"}), "view": "reverse"}
+    bd = _bd([s1, s2, s3])
+    flat = [(sc, sh) for sc in bd["scenes"] for sh in sc["shots"]]
+    # s2 changes view -> cannot continue s1 (starts its own master); s3 keeps s2's view -> continues s2
+    assert X.continuity(flat) == {"S01_03": "S01_02"}

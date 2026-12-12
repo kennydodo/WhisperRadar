@@ -11,7 +11,12 @@ import re
 
 from . import breakdown as B
 
-FRAMING_PHRASE = {"wide": "Wide shot", "medium": "Medium shot", "tight": "Close-up"}
+FRAMING_PHRASE = {
+    "wide": "Wide shot",
+    "medium": "Waist-up medium shot",
+    "tight": "Tight chest-up close-up filling the frame",
+}
+TIGHT_INSERT_PHRASE = "Tight close-up insert filling the frame"
 FLOW_LIMIT = 2420      # Flow takes style + one prompt together (studio.FLOWBATCH_MAX_PROMPT_CHARS)
 DEVICE_WORDS = ("laptop", "phone", "screen", "tablet", "monitor", "computer", "calculator")
 DEFAULT_MAX_REFS = 6
@@ -102,9 +107,14 @@ def _retag(text: str, reg: dict, chosen: dict[str, str]) -> str:
 
 
 def shot_refs(sh: dict, place: str | None, max_refs: int) -> tuple[list[str], list[str]]:
-    """People first, then the place, then objects; the list is cut at max_refs."""
+    """People first, then the place, then objects; the list is cut at max_refs.
+    Tight (close-up) shots drop the wide BG place reference whenever people or objects
+    are present, so Nano Banana does not lock onto the wide establishing angle."""
+    who = list(sh.get("who", []))
+    objs = list(sh.get("objects", []))
+    include_place = bool(place) and not (sh.get("framing") == "tight" and (who or objs))
     seen: list[str] = []
-    for i in list(sh.get("who", [])) + ([place] if place else []) + list(sh.get("objects", [])):
+    for i in who + ([place] if include_place else []) + objs:
         if i and i not in seen:
             seen.append(i)
     dropped = seen[max_refs:]
@@ -131,11 +141,12 @@ def continuity(flat: list[tuple[dict, dict]], max_refs: int | None = None) -> di
         who = set(sh.get("who", []))
         if not sc.get("place") or not who:
             continue
+        view = sh.get("view")
         room = max_refs is None or len(shot_refs(sh, sc.get("place"), 10 ** 6)[0]) <= max_refs - 1
-        if master and who <= master[1] and not sh.get("moved") and room:
+        if master and who <= master[1] and not sh.get("moved") and view == master[2] and room:
             out[sh["id"]] = master[0]
             continue
-        master = (sh["id"], who) if sh.get("framing") != "tight" else None
+        master = (sh["id"], who, view) if sh.get("framing") != "tight" else None
     used = set(out.values())
     return out if used else {}
 
@@ -145,6 +156,8 @@ _NOT_A_SEAT = re.compile(r"\b(standing|stands?|door|doorway|window|counter|wall|
 ROLES = {"people": "faces, clothing from character refs",
          "place": "room from room ref",
          "objects": "objects from own refs"}
+PLACE_ROLE_MEDIUM = ("room ref for walls, windows, lighting and furniture placement "
+                     "(reframe closer at the room's own furniture; never duplicate a table or desk behind the subjects)")
 SCENE_PIECES = ("layout", "lighting", "background")      # checked by their facts, not word for word
 COVERAGE = 0.7
 NUMBERS = {"one", "two", "three", "four", "five", "six", "seven", "eight", "single", "pair", "both", "double"}
@@ -251,7 +264,11 @@ def seat_label(label: str) -> str:
 
 ANCHOR = ("The attached approved scene image is the master for room, seating, lighting and people; faces "
           "and clothing come from the character refs. Only framing and action change.")
+ANCHOR_TIGHT = ("The attached approved scene image is the master for lighting and mood; faces and clothing "
+                "come from the character refs. Reframe tightly into a close-up filling the frame, cropping the background.")
 KEEP = "Keep named people, seats, furniture and anyone established in frame; add nothing new."
+KEEP_MEDIUM = "Keep named people, their relative sides, and foreground props; add nothing new."
+KEEP_TIGHT = "Keep only the in-frame subject in exact clothing from character ref and held prop; crop the background tightly and add nothing new."
 
 
 def build_prompt(sh: dict, scene: dict, st: dict | None, reg: dict, refs: list[str], *,
@@ -261,13 +278,19 @@ def build_prompt(sh: dict, scene: dict, st: dict | None, reg: dict, refs: list[s
     """The draft prompt of a shot. Framing, place and action always. Then, in this order of
     importance and while they fit ``budget``: the positions (as words, else the left-to-right
     order), the master image sentence (anchored shots) or the reference roles, the keep clause, the
-    camera and the room layout. Nothing is dropped silently: what did not fit is appended to
-    ``dropped`` (when given) as piece names."""
+    camera and the room layout (wide shots only). Nothing is dropped silently: what did not fit is
+    appended to ``dropped`` (when given) as piece names."""
     required = required if required is not None else []
     chosen = {reg["refs"][i].get("family", i): i for i in refs if i in reg["refs"]}
+    framing = sh.get("framing")
+    is_tight = framing == "tight"
+    is_medium = framing == "medium"
     place = scene.get("place")
-    head = FRAMING_PHRASE.get(sh.get("framing"), "Shot")
-    if place and place in reg["refs"]:
+    if is_tight and not sh.get("who"):
+        head = TIGHT_INSERT_PHRASE
+    else:
+        head = FRAMING_PHRASE.get(framing, "Shot")
+    if not is_tight and place and place in reg["refs"] and place in refs:
         head += f", {_title(reg, place)} ({place})"
     action = _prompt_text(sh["action"].strip().rstrip("."), reg, chosen)
     absent = [i for i in refs if (reg["refs"].get(i, {}).get("kind") or "other") in ("CH", "OBJ", "other")
@@ -281,7 +304,14 @@ def build_prompt(sh: dict, scene: dict, st: dict | None, reg: dict, refs: list[s
     pos = sh.get("positions") or {}
     kinds = {k: [i for i in refs if (reg["refs"].get(i, {}).get("kind") or "other") in want]
              for k, want in (("people", ("CH", "other")), ("place", ("BG",)), ("objects", ("OBJ",)))}
-    roles = [ROLES[k] for k in ("people", "place", "objects") if kinds[k]]
+    place_role = PLACE_ROLE_MEDIUM if is_medium else ROLES["place"]
+    roles = []
+    if kinds["people"]:
+        roles.append(ROLES["people"])
+    if kinds["place"]:
+        roles.append(place_role)
+    if kinds["objects"]:
+        roles.append(ROLES["objects"])
     pieces: list[tuple[str, str, str | None, bool]] = []
     if st and pos:
         named = {k: f"{_title(reg, reg['refs'].get(v, {}).get('family', v))} ({v})" for k, v in pos.items()}       # "Joe (CH_JOE)", so a seat is tied to a name
@@ -297,20 +327,21 @@ def build_prompt(sh: dict, scene: dict, st: dict | None, reg: dict, refs: list[s
         pieces.append(("positions", "Positions: " + B.describe_placement(st, sh.get("view"), named) + ".",
                        shorts, True))
     if anchor:
-        pieces.append(("anchor", ANCHOR, None, True))
+        pieces.append(("anchor", ANCHOR_TIGHT if is_tight else ANCHOR, None, True))
     elif roles:
         pieces.append(("roles", "Refs: " + "; ".join(roles) + ".", None, True))
     if not anchor and (pos or st):
-        pieces.append(("keep", KEEP, None, True))
-    if view and view.get("label"):
+        keep_text = KEEP_TIGHT if is_tight else (KEEP_MEDIUM if is_medium else KEEP)
+        pieces.append(("keep", keep_text, None, True))
+    if not is_tight and view and view.get("label"):
         pieces.append(("camera", "Camera " + view["label"].rstrip(".") + ".", None, False))
-    if not anchor and background:
+    if not anchor and not is_tight and background:
         full = "Background, wherever it falls in frame: " + _retag(background.rstrip("."), reg, chosen) + "."
         pieces.append(("background", full, compact(full), True))
     if not anchor and lighting:
         full = "Lighting: " + _retag(lighting.rstrip("."), reg, chosen) + "."
         pieces.append(("lighting", full, compact(full), True))
-    if not anchor and st and st.get("layout") and st.get("slots"):
+    if not anchor and framing == "wide" and st and st.get("layout") and st.get("slots"):
         full = "Layout: " + _retag(st["layout"].rstrip("."), reg, chosen) + "."
         pieces.append(("layout", full, compact(full), True))
     required[:] = [(n, f) for n, f, _s, r in pieces if r and n != "positions"]

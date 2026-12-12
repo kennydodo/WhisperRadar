@@ -178,7 +178,7 @@ def _facts(sh: dict, sc: dict, st: dict | None, reg: dict, light: str) -> dict:
         "purpose": sh.get("purpose") or None, "action": sh.get("action", ""),
         "framing": sh.get("framing"), "people": people,
         "positions": B.describe_placement(st, sh.get("view"), sh["positions"]) if st and sh.get("positions") else None,
-        "layout": (st or {}).get("layout") or None, "lighting": light or None,
+        "layout": (st or {}).get("layout") if sh.get("framing") == "wide" else None, "lighting": light or None,
         "background": sc.get("background") or None,
         "props": sh.get("props") or None,
         "objects": [(o, X._title(reg, o)) for o in sh.get("objects", [])],
@@ -237,6 +237,12 @@ def build_prompt(group: list[dict], budget: int, *, previous: str = "") -> str:
         "light that the facts do not give.\n"
         "- Keep each person on the side of the frame the draft gives, and keep the draft's position words (the "
         "seat or spot names) so every prompt, close-ups too, says where each person is.\n"
+        "- FRAMING DISCIPLINE (Nano Banana): on tight (close-up) shots, crop tightly around the subject's "
+        "face/hands/object filling the frame, keep exact clothing from the character ref, and NEVER add "
+        "full-room layout or wide establishing angles. On medium shots, frame from the waist up so characters "
+        "fill most of the frame height, seat or place them at the room's own single table/furniture matching "
+        "its orientation in the room ref (never duplicate a table or desk behind them), and vary the camera "
+        "angle (front, side two-shot, over-the-shoulder) instead of repeating a wide establishing view.\n"
         "- Reply with ONE json code block and nothing else: " + SCHEMA + "\n\n"
         "SHOTS\n" + "\n\n".join(rows))
 
@@ -262,7 +268,9 @@ _SEAT_GENERIC = {"seat", "seats", "chair", "chairs", "the", "an", "in", "on", "o
                  "sitting", "standing", "sits", "stands"}
 _NOT_A_SEAT = X._NOT_A_SEAT
 seat_label = X.seat_label
-_SEAT_TAIL = re.compile(r"(?:\s+(?:seat|seats|chair|chairs|bench|benches|stool|booth|sofa|couch))*", re.I)
+_SEAT_TAIL = re.compile(r"(?:\s+(?:seat|seats|chair|chairs|bench|benches|stool|stools|booth|sofa|couch))+", re.I)
+_SURFACE_NOUNS = {"desk", "table", "counter", "bar", "window", "door", "wall", "bookshelf", "shelf"}
+_SEAT_NOUNS = {"seat", "seats", "chair", "chairs", "bench", "benches", "stool", "stools", "booth", "sofa", "couch"}
 _PERSON_NAME = re.compile(r"[A-Za-z']+ \((?:CH_[A-Z0-9_]+)\)")
 _PERSON_TAG = re.compile(r"\((CH_[A-Z0-9_]+|[A-Z]{2,4}_[A-Z0-9_]+)\)")
 
@@ -279,20 +287,36 @@ def _mentions(sentence: str, words: dict[str, set[str]]) -> list[tuple[int, int,
     out: list[tuple[int, int, str]] = []
     low = sentence.lower()
     for m in re.finditer(r"[a-z]+", low):
+        tok = m.group(0)
         near = set(re.findall(r"[a-z]+", low[max(0, m.start() - 30): m.end() + 30]))
-        score = {lab: len(w & near) / len(w) for lab, w in words.items() if m.group(0) in w}
+        tail_m = _SEAT_TAIL.match(low, m.end())
+        end = tail_m.end() if tail_m else m.end()
+        score = {}
+        for lab, w in words.items():
+            if tok not in w:
+                continue
+            # A surface noun ("desk", "table", "counter") only names a seat like "desk chair"
+            # when followed by a seat noun ("desk chair", not "beside the desk" / "toward the desk").
+            if tok in _SURFACE_NOUNS and (set(re.findall(r"[a-z]+", lab.lower())) & _SEAT_NOUNS) and end == m.end():
+                continue
+            score[lab] = len(w & near) / len(w)
         if not score:
             continue
         top = max(score.values())
         best = [lab for lab, s in score.items() if s == top]
         if len(best) != 1:
             continue
-        end = _SEAT_TAIL.match(low, m.end()).end()
         if out and out[-1][2] == best[0] and m.start() - out[-1][1] <= 30:
             out[-1] = (out[-1][0], max(end, out[-1][1]), best[0])
         else:
             out.append((m.start(), end, best[0]))
     return out
+
+
+# A seat phrase followed by "to / from / toward / with ... <Name>" points AT that person ("explaining his hesitation
+# across the desk to Nadine"); it does not put them in the seat. Only a phrase that runs straight into the name
+# ("..., and in the driver seat Joe (CH_J)") introduces the next person.
+_LINKS_TO_NEXT = re.compile(r"\b(?:to|from|toward|towards|at|with|for|by|beside|near|about|of|than|as)\b", re.I)
 
 
 def _owner_of(sentence: str, start: int, end: int, people: list[tuple[int, int, str]]) -> str | None:
@@ -305,7 +329,8 @@ def _owner_of(sentence: str, start: int, end: int, people: list[tuple[int, int, 
     if prev and nxt:
         gap_before = sentence[prev[1]:start]
         gap_after = sentence[end:nxt[0]]
-        if re.search(r",|\band\b|\bwhile\b", gap_before) and not re.search(r"[,;:]", gap_after) and len(gap_after) <= 20:
+        if (re.search(r",|\band\b|\bwhile\b", gap_before) and not re.search(r"[,;:]", gap_after)
+                and len(gap_after) <= 20 and not _LINKS_TO_NEXT.search(gap_after)):
             return nxt[2]
         return prev[2]
     return (prev or nxt or (0, 0, None))[2]

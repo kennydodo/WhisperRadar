@@ -375,6 +375,12 @@
                   {% endfor %}
                 </select>
               </label>
+              <label data-needs="images" title="Google Flow image model for this channel (applies to both reference images and production images). Individual productions can override it.">Flow image model
+                <select name="banana3">
+                  <option value="" {{ 'selected' if not ch['banana3'] else '' }}>{{ flow_model_std }} (default)</option>
+                  <option value="1" {{ 'selected' if ch['banana3'] == 1 else '' }}>{{ flow_model_v3 }}</option>
+                </select>
+              </label>
               <label>render mode
                 <select name="default_render_mode" class="rendermode-select">
                   <option value="">inherit</option>

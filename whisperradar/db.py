@@ -344,8 +344,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # permanent short label for the channel (NATURE, TLM ...): production
     # labels are CODE-number and survive a rename
     _add_column_if_missing(conn, "own_channels", "code", "TEXT")
+    _add_column_if_missing(conn, "own_channels", "banana3", "INTEGER")
     _assign_channel_codes(conn)
     _add_column_if_missing(conn, "productions", "opening_config", "TEXT")
+    _add_column_if_missing(conn, "productions", "banana3", "INTEGER")
     # how long a recorded step took (seconds); NULL for steps recorded before
     # this existed or outside a job
     _add_column_if_missing(conn, "production_steps", "duration_seconds", "REAL")
@@ -1076,7 +1078,7 @@ _PROD_FIELDS = {"youtube_video_id", "title", "genre", "stage", "status", "notes"
                 "own_channel_id", "warning", "flow_project_url",
                 "flow_project_id", "autorun", "last_attempt_at",
                 "style_override", "bible_override", "published_at",
-                "style_variant", "visual_density",
+                "style_variant", "visual_density", "banana3",
                 "handover", "opening_config", "frame"}
 
 
@@ -1415,7 +1417,7 @@ _OWN_CHANNEL_FIELDS = {
     "generate_references", "flow_native_upscale", "brief_motion", "brief_presentation",
     "animate_enabled", "animate_seconds", "animate_model",
     "brief_reveal", "brief_sfx", "brief_text_overlays", "brief_device_overlay", "brief_min_hold", "brief_max_hold", "brief_custom", "brief_types",
-    "watched_channels",
+    "watched_channels", "banana3",
     "renderly_channel_id", "renderly_channel_name",
 }
 

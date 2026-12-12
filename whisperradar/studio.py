@@ -1460,10 +1460,10 @@ def _write_refs_job(cfg, pdir: Path, pid: int, refs: dict) -> Path:
         # title mapping for older projects and a rename that Flow cannot confirm.
         "nameAssets": True,
         "recordAssetTitles": True,
-        # reference images default to Nano Banana 3 (flow_models.py)
+        # reference images follow the production/channel Nano Banana 2.1/3 selection
         "defaults": {"mode": "image", "agent": False, "aspectRatio": "16:9",
                      "outputs": 1, "refMode": "reuse",
-                     "model": flow_models.ref_model(cfg)},
+                     "model": flow_refs_model(cfg, pid)},
         "images": [{"file": f"{name}.png", "prompt": r["prompt"]}
                    for name, r in refs.items()],
     }
@@ -1880,9 +1880,35 @@ def _continuity_copy(pid_dir: Path, anchor_path: Path, ref_name: str) -> Path:
     return target.resolve()
 
 
+def _resolve_banana3(cfg, pid: int | None) -> bool:
+    """Resolve whether Nano Banana 3 is enabled for this production (production overrides channel)."""
+    db_path = getattr(cfg, "db_path", None)
+    if not db_path or not pid:
+        return False
+    from . import db
+    try:
+        conn = db.connect(db_path)
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        prod = db.get_production(conn, pid)
+        ch = (db.get_own_channel(conn, prod["own_channel_id"])
+              if prod is not None and prod["own_channel_id"] else None)
+        return flow_models.use_v3(prod=prod, channel=ch)
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        conn.close()
+
+
+def flow_refs_model(cfg, pid: int) -> str:
+    """The Flow model for this production's reference images (defaults to Nano Banana 2.1)."""
+    return flow_models.ref_model(cfg, use_newer=_resolve_banana3(cfg, pid))
+
+
 def flow_images_model(cfg, pid: int) -> str:
-    """The Flow model for this production's images (defaults to Nano Banana 3, sent explicitly)."""
-    return flow_models.image_model(cfg)
+    """The Flow model for this production's images (defaults to Nano Banana 2.1, sent explicitly)."""
+    return flow_models.image_model(cfg, use_newer=_resolve_banana3(cfg, pid))
 
 
 def missing_refs(refs, registry: dict) -> list[str]:
@@ -7034,7 +7060,8 @@ def shotlist_structural_faults(data: dict, cue_count: int,
             for w in sh.get("who") or []:
                 want += [ref_name(x) for x in (sb_chars.get(w) or [])]
             bg = ref_name(sb_places.get(str(sh.get("where") or "").strip()) or "")
-            if bg:
+            is_tight = sh.get("framing") == "tight" and (bool(sh.get("who")) or bool(sh.get("objects")))
+            if bg and not is_tight:
                 want.append(bg)
             for o in sh.get("objects") or []:
                 ob = ref_name(sb_objects.get(o) or "")

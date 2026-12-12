@@ -626,3 +626,30 @@ def test_named_character_subject_missing_from_who_is_flagged():
          "moved": [], "objects": []}]}])
     faults_ok = B.validate(sc_ok, sents(), reg, sets=SETS)
     assert not [f for f in faults_ok if "CH_GREG" in f["msg"]]
+
+
+def test_consecutive_empty_opening_wide_shots_warns():
+    sc = B.number([{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 4, "framing": "wide", "action": "Empty room in the morning",
+         "purpose": "show the empty room", "who": [], "positions": {}, "moved": [], "objects": []},
+        {"from": 5, "to": 8, "framing": "wide", "action": "Sunlight hits the empty chairs",
+         "purpose": "show morning light on the chairs", "who": [], "positions": {}, "moved": [], "objects": []},
+    ]}])
+    faults = B.validate(sc, sents(), REG, sets=SETS)
+    assert any(f["level"] == "warning" and "two consecutive empty wide shots" in f["msg"] for f in faults)
+
+
+def test_moved_person_becomes_new_owner_of_slot_for_later_shots():
+    reg = B.add_new_places(REG, {"CH_RAY": _person(new_ref="an older man")})
+    sc = B.number([{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 2, "framing": "medium", "action": "Ray stands by the door", "purpose": "show Ray at door",
+         "who": ["CH_RAY"], "positions": {"door": "CH_RAY"}, "moved": [], "objects": []},
+        {"from": 3, "to": 4, "framing": "medium", "action": "Ray sits down and Joe walks to the door",
+         "purpose": "show Ray seated and Joe at door", "who": ["CH_RAY", "CH_A"],
+         "positions": {"head": "CH_RAY", "door": "CH_A"}, "moved": ["CH_RAY", "CH_A"], "objects": []},
+        {"from": 5, "to": 8, "framing": "medium", "action": "Joe speaks from the door while Ray listens",
+         "purpose": "show Joe speaking at door", "who": ["CH_RAY", "CH_A"],
+         "positions": {"head": "CH_RAY", "door": "CH_A"}, "moved": [], "objects": []},
+    ]}])
+    faults = B.validate(sc, sents(), reg, sets=SETS)
+    assert not [f for f in faults if f["level"] == "error"]

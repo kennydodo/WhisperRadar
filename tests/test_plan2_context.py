@@ -85,13 +85,13 @@ STAGES = {"CH_LEON": [{"variant": "CH_LEON_CHILD", "from": 1}, {"variant": "CH_L
 
 
 def test_adult_leon_in_a_child_moment_is_an_error_and_the_right_version_passes():
-    wrong = _faults([_sh(1, 1, 3, ["CH_LEON"], {"driver": "CH_LEON"}, purpose="show Leon at the wheel as a boy"),
-                     _sh(2, 4, 6, ["CH_LEON"], {"driver": "CH_LEON"}, purpose="show Leon at the wheel today")],
+    wrong = _faults([_sh(1, 1, 3, ["CH_LEON"], {"driver": "CH_LEON"}, action="Leon grips the wheel", purpose="show Leon at the wheel as a boy"),
+                     _sh(2, 4, 6, ["CH_LEON"], {"driver": "CH_LEON"}, action="Leon grips the wheel", purpose="show Leon at the wheel today")],
                     stages=STAGES)
     assert [f["shots"][0] for f in wrong if f["level"] == "error"] == ["S01_01"]
     assert "CH_LEON_CHILD" in [f for f in wrong if f["level"] == "error"][0]["msg"]
-    right = _faults([_sh(1, 1, 3, ["CH_LEON_CHILD"], {"driver": "CH_LEON_CHILD"}, purpose="show Leon at the wheel"),
-                     _sh(2, 4, 6, ["CH_LEON"], {"driver": "CH_LEON"}, purpose="show Leon at the wheel today")],
+    right = _faults([_sh(1, 1, 3, ["CH_LEON_CHILD"], {"driver": "CH_LEON_CHILD"}, action="Leon grips the wheel", purpose="show Leon at the wheel"),
+                     _sh(2, 4, 6, ["CH_LEON"], {"driver": "CH_LEON"}, action="Leon grips the wheel", purpose="show Leon at the wheel today")],
                     stages=STAGES)
     assert not [f for f in right if f["level"] == "error"]
 
@@ -127,18 +127,25 @@ def test_lighting_belongs_to_the_scene_and_a_place_default_is_only_a_default():
 
 def test_a_tighter_crop_keeps_the_background_people_and_the_furniture():
     st = {**BENCH}
-    sh = {"framing": "tight", "action": "Joe pushes the check away", "who": ["CH_JOE"], "positions": {"near": "CH_JOE"}}
-    req = []
-    p = X.build_prompt(sh, _scene(), st, REG, ["CH_JOE", "BG_DINER"], budget=2000, lighting="night",
-                       background="two customers at the far table", required=req)
-    assert "Background, wherever it falls in frame: two customers at the far table." in p
-    assert "Layout: a booth" in p and "anyone established" in p and "Lighting: night." in p
-    assert "background" in dict(req) and "layout" in dict(req)
+    # Wide keeps both Layout and Background; tight drops them to prevent Nano Banana zooming out
+    sh_wide = {"framing": "wide", "action": "Joe pushes the check away", "who": ["CH_JOE"], "positions": {"near": "CH_JOE"}}
+    req_w = []
+    pw = X.build_prompt(sh_wide, _scene(), st, REG, ["CH_JOE", "BG_DINER"], budget=2000, lighting="night",
+                        background="two customers at the far table", required=req_w)
+    assert "Background, wherever it falls in frame: two customers at the far table." in pw
+    assert "Layout: a booth" in pw and "anyone established" in pw and "Lighting: night." in pw
+    assert "background" in dict(req_w) and "layout" in dict(req_w)
+
+    sh_tight = {"framing": "tight", "action": "Joe pushes the check away", "who": ["CH_JOE"], "positions": {"near": "CH_JOE"}}
+    req_t = []
+    pt = X.build_prompt(sh_tight, _scene(), st, REG, ["CH_JOE"], budget=2000, lighting="night",
+                        background="two customers at the far table", required=req_t)
+    assert "Layout:" not in pt and "Background" not in pt and "Lighting: night." in pt
 
 
 def test_background_people_that_do_not_fit_stop_the_export():
     import pytest
-    sh = {"id": "S01_01", "from": 1, "to": 1, "framing": "tight", "action": "Joe pushes the check away",
+    sh = {"id": "S01_01", "from": 1, "to": 1, "framing": "medium", "action": "Joe pushes the check away",
           "who": ["CH_JOE"], "positions": {"near": "CH_JOE"}, "moved": [], "objects": []}
     bd = {"sets": {"BG_DINER": BENCH}, "scenes": [_scene(background="two customers at the far table", shots=[sh])]}
     sents = [{"id": 1, "cue_first": 1, "cue_last": 1, "start_ms": 0, "end_ms": 1000}]
