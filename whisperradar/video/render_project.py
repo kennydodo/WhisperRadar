@@ -152,10 +152,14 @@ def render_final(project_folder: str, preview: bool,
                  issue_sink: Optional[Callable[[m.ValidationIssue], None]] = None,
                  cancel_event: Optional[threading.Event] = None,
                  max_parallelism: int = 2,
-                 reuse_unchanged_segments: bool = False) -> Tuple[bool, str, List[str]]:
+                 reuse_unchanged_segments: bool = True) -> Tuple[bool, str, List[str]]:
     """Render out/timeline.json. Returns (success, output_path, errors).
 
     preview=True -> out/preview.mp4; else out/final/final.mp4 (+ captions.srt copied beside it).
+
+    A render that stopped or crashed carries on: segments already finished in out/.../render
+    (same arguments, same input files) are kept and only the rest is rendered. Delete the
+    ``out`` folder to render everything again.
     """
     folder = os.path.abspath(project_folder)
     if options is None:
