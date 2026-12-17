@@ -1141,7 +1141,28 @@
         <form class="row" method="post" action="/studio/{{ prod['id'] }}/plan2/adopt" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px"
               onsubmit="return wrConfirmSubmit(this, 'Use the finished plan v2 as this production\'s shotlist.json? The current shotlist.json is kept as shotlist_before_plan2_*.json. Images that already exist are not touched.')">
           <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Use the finished plan v2 as the shotlist</button>
+          <label class="muted" style="font-size:12px"><input type="checkbox" name="accept_faults" value="1"> Use it even if the checks against the approved storyboard fail</label>
           <span class="muted" style="font-size:12px">Then run the references and images stages as usual.</span>
+        </form>
+        {{ stop_run(job, prod) }}
+      </details>
+      {% endif %}
+      {% if show_lean_shots %}
+      <details class="substep" data-key="lean_shots" style="border:1px solid var(--border); background:var(--panel2); border-radius:8px; padding:12px 14px; margin:12px 0">
+        <summary style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px; cursor:pointer">
+          <b>Lean pacing planner (no brief)</b>
+          <span class="muted" style="font-size:11px; border:1px solid var(--border); border-radius:10px; padding:1px 8px">branch</span>
+        </summary>
+        <div class="muted" style="font-size:12px; margin-bottom:8px">
+          Plans directly from timestamped narration using this channel's hold/motion preset, visual style, and active refs (enforcing framing variety and Left/Right screen direction; keeps existing transitions).
+        </div>
+        <form class="row" method="post" action="/studio/{{ prod['id'] }}/webchat/lean-shots" style="gap:8px; align-items:center; flex-wrap:wrap"
+              onsubmit="return wrConfirmSubmit(this, 'Plan shots with the lean pacing planner in a web chat? This replaces shotlist.json when it passes.')">
+          <div style="flex-basis:100%; display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+            <label>Writer <select name="writer"><option value="deepseek_writer">DeepSeek</option><option value="zai">z.ai</option><option value="chatgpt">ChatGPT</option></select></label>
+          </div>
+          <label style="flex-basis:100%"><input type="checkbox" name="same_chats"> Same chats as the script</label>
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Plan lean shots in web chat</button>
         </form>
         {{ stop_run(job, prod) }}
       </details>

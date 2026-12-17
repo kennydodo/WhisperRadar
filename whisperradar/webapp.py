@@ -4354,6 +4354,7 @@ def create_app(cfg) -> Flask:
             simple_mode = bool(_glob.get("simple_mode"))
             show_storyboard = bool(_glob.get("show_storyboard", True))
             show_plan2 = bool(_glob.get("show_plan2", True))
+            show_lean_shots = bool(_glob.get("show_lean_shots", True))
             show_shotlist = bool(_glob.get("show_shotlist", True))
             own_channels = db.list_own_channels(conn)
             prod_label = db.production_label(prod, db.channel_codes(own_channels))
@@ -4574,6 +4575,7 @@ def create_app(cfg) -> Flask:
             simple_mode=simple_mode,
             show_storyboard=show_storyboard,
             show_plan2=show_plan2,
+            show_lean_shots=show_lean_shots,
             show_shotlist=show_shotlist,
             ref_catalog=(refcatalog.overview(pdir) if refcatalog.has_catalog(pdir) else []),
             ref_catalog_off=(not refcatalog.has_catalog(pdir)
@@ -5966,8 +5968,8 @@ def create_app(cfg) -> Flask:
         """Run the script or shotlist stage in web chats (webstages.py): a
         writer chat and a judge chat, the judge's feedback going back to the
         writer. Uses the external-LLM prompts; the API loop is not involved."""
-        if stage not in ("script", "shots", "elements", "beats", "storyboard",
-                         "storyboard-prompts", "plan2"):
+        if stage not in ("script", "shots", "elements", "beats", "lean-shots",
+                         "storyboard", "storyboard-prompts", "plan2"):
             return _studio_url(pid, error="Unknown web-chat stage")
         redirected_to_storyboard = False
         if stage in ("shots", "beats") and request.form.get("ignore_storyboard") != "on":
@@ -6005,7 +6007,8 @@ def create_app(cfg) -> Flask:
             conn.close()
         log = sjob.log.append
         run = {"script": webstages.script_job, "elements": webstages.elements_job,
-               "beats": webstages.beats_job, "storyboard": webstages.storyboard_job,
+               "beats": webstages.beats_job, "lean-shots": webstages.lean_shots_job,
+               "storyboard": webstages.storyboard_job,
                "storyboard-prompts": webstages.storyboard_prompts_job,
                "plan2": webstages.plan2_job
                }.get(stage, webstages.shotlist_job)
@@ -6016,7 +6019,7 @@ def create_app(cfg) -> Flask:
         if stage == "beats":
             options["beats_quality_judge"] = request.form.get("quality_judge") == "on"
             options["beats_same_chats"] = request.form.get("same_chats") == "on"
-        if stage in ("storyboard", "storyboard-prompts", "plan2"):
+        if stage in ("storyboard", "storyboard-prompts", "plan2", "lean-shots"):
             options["beats_same_chats"] = request.form.get("same_chats") == "on"
         if stage == "storyboard-prompts":
             # an independent review of the finished prompts (who does what, ownership,
@@ -6028,7 +6031,7 @@ def create_app(cfg) -> Flask:
         same_chats = request.form.get("same_chats") == "on"
 
         def worker():
-            if stage in ("script", "elements", "beats", "storyboard",
+            if stage in ("script", "elements", "beats", "lean-shots", "storyboard",
                          "storyboard-prompts", "plan2"):
                 run(cfg, pid, writer, judge, log, lambda: job.cancel,
                     options)
@@ -6037,6 +6040,7 @@ def create_app(cfg) -> Flask:
                     options, resume, same_chats)
 
         label = {"script": "script", "elements": "elements", "beats": "beats",
+                 "lean-shots": "lean shots (no brief)",
                  "storyboard": "storyboard",
                  "storyboard-prompts": "prompts from the storyboard",
                  "plan2": "plan v2 (shotlist without a manifest)"}.get(stage, "shotlist")
@@ -6242,6 +6246,15 @@ def create_app(cfg) -> Flask:
         if faults:
             return _studio_url(pid, error=("Plan v2 does not pass the shotlist checks, so shotlist.json "
                                            "was not changed: " + " | ".join(faults[:6]))[:1500])
+        # the same checks a saved edit must pass, against the approved storyboard (when there is
+        # one): plan v2 does not skip them
+        found = storyboard_mod.shotlist_context_faults(storyboard_mod.load(pdir) or {}, data)
+        if found and request.form.get("accept_faults") != "1":
+            return _studio_url(
+                pid, error=(f"Plan v2 was not adopted: {len(found)} problem(s) against the approved "
+                            f"storyboard: " + " | ".join(found[:6]) + (" ..." if len(found) > 6 else "")
+                            + ". shotlist.json was not changed. Fix them, or tick 'Use it even if "
+                            "the checks fail'.")[:1500])
         current = pdir / "shotlist.json"
         stale = []
         try:
@@ -6852,13 +6865,19 @@ def create_app(cfg) -> Flask:
             ranges, faults, warns, _c = _storyboard_recheck(pid, rows)
         except Exception as e:  # PromptError etc: show it, change nothing
             return redirect(f"/studio/{pid}/storyboard/edit?error=" + quote(str(e)[:300]))
-        approved = bool(approve and not faults)
         keep = sb.get("compiled") or {}
         chars, locs = storyboard_mod.apply_maps(request.form)
         objs = storyboard_mod.apply_object_map(request.form)
+        rvs = storyboard_mod.apply_ref_versions(request.form)
+        # a person with age or period versions must resolve to ONE reference in every row
+        faults = list(faults) + storyboard_mod.version_faults(
+            rows, storyboard_mod.row_ids(rows),
+            chars if chars is not None else sb.get("characters"),
+            rvs if rvs is not None else sb.get("ref_versions"))
+        approved = bool(approve and not faults)
         storyboard_mod.save(pdir, rows, ranges, sb.get("style", ""), faults, warns,
                             approved=approved, compiled=keep,
-                            characters=chars, locations=locs, objects=objs)
+                            characters=chars, locations=locs, objects=objs, ref_versions=rvs)
         if approve and faults:
             return redirect(f"/studio/{pid}/storyboard/edit?error=" + quote(
                 f"Not approved: {len(faults)} fault(s) left. Fix them first."))
@@ -6931,13 +6950,14 @@ def create_app(cfg) -> Flask:
         if got["refresh"]:
             shutil.copyfile(storyboard_mod.path(pdir), Path(pdir) / (
                 f"storyboard_before_refresh_{time.strftime('%Y%m%d_%H%M%S')}.json"))
-            storyboard_mod.write_fingerprints(pdir, got["compiled"], got["compiled_refs"])
+            storyboard_mod.write_fingerprints(pdir, got["compiled"], got["compiled_refs"],
+                                              got.get("compiled_fields"))
         held = got["held"]
         text = f"Refreshed {len(got['refresh'])} shot(s)."
         if held:
             first = "; ".join(f"{a}: {v[0].split(':', 1)[-1].strip()}" for a, v in
                               sorted(held.items())[:4])
-            text += f" {len(held)} stay marked because their prompt or references do not pass: {first}"
+            text += f" {len(held)} stay marked: their prompt or references do not pass, or their record changed after the prompt was written: {first}"
         return redirect(f"/studio/{pid}/storyboard/edit?" + ("error=" if held and not got["refresh"] else "msg=")
                         + quote(text[:900]))
 

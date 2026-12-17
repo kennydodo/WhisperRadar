@@ -678,6 +678,13 @@ SPEC.append({
 })
 
 SPEC.append({
+    "key": "show_lean_shots", "type": "bool", "default": True,
+    "label": "Show the Lean pacing planner (no brief)",
+    "help": "On: the Lean pacing planner box appears in stage 5 of a production "
+            "even in simple mode. Off: the box is hidden.",
+})
+
+SPEC.append({
     "key": "show_shotlist", "type": "bool", "default": True,
     "label": "Show the Shotlist with a judge section",
     "help": "On: the web-chat and external-LLM boxes that plan the shotlist "
@@ -692,7 +699,7 @@ SPEC_BY_KEY = {entry["key"]: entry for entry in SPEC}
 # group lands in "Other", so adding a SPEC entry can never hide it.
 GROUPS: list[tuple[str, list[str]]] = [
     ("Simple mode", ["simple_mode", "lean_script", "show_storyboard",
-                     "show_plan2", "show_shotlist"]),
+                     "show_plan2", "show_lean_shots", "show_shotlist"]),
     ("LLM", ["llm_default", "producer_llm_provider", "llm_fallback_provider",
              "ai33_api_key", "ai33_base_url"]),
     ("Auto Run", [

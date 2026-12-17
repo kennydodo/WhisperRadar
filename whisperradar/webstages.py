@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import autorun, beats as beatsmod, briefs, db, external_prompts as ep, handover, prodfiles, storyboard as sbmod, studio, webchat
+from . import autorun, beats as beatsmod, briefs, db, external_prompts as ep, handover, lean_shots as leanshotsmod, prodfiles, storyboard as sbmod, studio, webchat
 
 # Above this the prompt is split into attached files (external_prompts' files
 # mode). Both chat boxes took 30k+ characters when tried by hand.
@@ -1649,6 +1649,16 @@ def run_beats(cfg, pid: int, transport, writer: str = "zai",
             dump(f"beats_fix_round{rnd}_{attempt}", fixed)
             got_fix = beatsmod.parse_fix(fixed, allowed)
             if got_fix:
+                if not allow_ai_motion:
+                    for _, repl in got_fix.get("replace") or []:
+                        for b in repl:
+                            b.pop("ai_motion", None)
+                for n_idx, repl in got_fix.get("replace") or []:
+                    if len(repl) == 1 and 1 <= n_idx <= len(beats):
+                        orig = beats[n_idx - 1]
+                        for meta_k in ("location", "framing", "positions"):
+                            if meta_k not in repl[0] and meta_k in orig:
+                                repl[0][meta_k] = orig[meta_k]
                 try:
                     updated = beatsmod.apply_fix(beats, got_fix)
                 except ValueError as e:
@@ -1911,7 +1921,8 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
     locations = sbmod.sync_locations(rows, sb.get("locations"), library=library)
     objects = sbmod.sync_objects(rows, sb.get("objects"), library=library)
     # the references of every row are decided by the reviewed maps, not by the writer
-    row_refs = [sbmod.expected_refs(r, characters, locations, objects) if plan["allow_refs"] else []
+    row_refs = [sbmod.expected_refs(r, characters, locations, objects, sb.get("ref_versions"))
+                if plan["allow_refs"] else []
                 for r in rows]
     if plan["allow_refs"]:
         ref_budget = max(200, studio.FLOWBATCH_MAX_PROMPT_CHARS - (len(style) + 1 if style else 0))
@@ -2032,6 +2043,9 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
         if plan["allow_refs"]:
             register_refs(plan_meta, {**supplied, **disk_needed},
                           {x for n in range(1, len(rows) + 1) for x in final_refs(by_n, n)})
+        for n, r in enumerate(rows, 1):             # a declared device orientation the writer left out
+            if (by_n.get(n) or {}).get("prompt"):
+                by_n[n]["prompt"] = sbmod.add_declared_states(by_n[n]["prompt"], r)
         if plan["allow_refs"]:
             for n, r in enumerate(rows, 1):         # write each ref's name after its subject
                 if (by_n.get(n) or {}).get("prompt"):
@@ -2044,7 +2058,12 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
         # the prompts say and against the rows around them
         faults += sbmod.context_faults(
             rows, names, by_n, characters, objects if plan["allow_refs"] else None,
-            [final_refs(by_n, n) for n in range(1, len(rows) + 1)] if plan["allow_refs"] else None)
+            [final_refs(by_n, n) for n in range(1, len(rows) + 1)] if plan["allow_refs"] else None,
+            style)
+        if plan["allow_refs"]:
+            faults += sbmod.version_faults(rows, names, characters, sb.get("ref_versions"))
+            faults += sbmod.record_faults(rows, names, by_n, characters,
+                                          sb.get("ref_versions"), locations, style)
         beats = merged_beats(by_n)
         data, _ = beatsmod.build_shotlist(beats, ranges, style, plan_meta, cues)
         if plan["allow_refs"]:
@@ -2075,7 +2094,8 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
                     rows, ranges, cues, names, by_n, row_refs if plan["allow_refs"] else None,
                     channel_context=ep.prompt_writer_context(
                         cfg, ctx, plan, "Review the finished prompts for these approved rows."),
-                    style=style, bible=ctx["bible"], ref_defs=plan_meta.get("refPrompts"))
+                    style=style, bible=ctx["bible"], ref_defs=plan_meta.get("refPrompts"),
+                    ref_versions=sb.get("ref_versions"))
                 dump(f"storyboard_prompts_judge_prompt_round{rnd}", text_)
                 return text_
             try:
@@ -2141,16 +2161,18 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
             sb_rows = []
             compiled = {}
             compiled_refs = {}
+            compiled_fields = {}
             for r, nm, rr in zip(rows, names, row_refs):
                 d = dict(r, asset=nm)
                 sb_rows.append(d)
                 compiled[nm] = sbmod.row_hash(r)
+                compiled_fields[nm] = sbmod.field_hashes(r)
                 if plan["allow_refs"]:          # references off: nothing to track
                     compiled_refs[nm] = list(rr)
             sbmod.save(pdir, sb_rows, ranges, style, [], sb.get("warnings") or [],
                        approved=True, compiled=compiled,
                        characters=characters, locations=locations, objects=objects,
-                       compiled_refs=compiled_refs)
+                       compiled_refs=compiled_refs, compiled_fields=compiled_fields)
             sbmod.set_prompt_faults(pdir, [])
             (pdir / "shotlist_flagged_candidate.json").unlink(missing_ok=True)
             cand_path.unlink(missing_ok=True)
@@ -2205,6 +2227,13 @@ def run_storyboard_prompts(cfg, pid: int, transport, writer: str = "zai",
         except StageFailed as e:
             log(f"no usable correction ({e})")
             break
+        # only the rows that were asked about may change, and a ref already defined keeps its
+        # definition: a reply that rewrites another row or restates a reference is not applied
+        fixed, dropped, meta = sbmod.accept_corrections(
+            fixed, bad[:60], meta, plan_meta.get("refPrompts"))
+        if dropped:
+            log(f"{writer}: ignored the correction for row(s) {dropped} - they were not asked "
+                "about, so their prompts stay as they were")
         by_n.update(fixed)
         keep_flags(fixed)
         for k, v in (meta or {}).items():
@@ -2260,6 +2289,183 @@ def storyboard_prompts_job(cfg, pid: int, writer: str, judge: str, log,
         finally:
             save_chats(cfg, pid, t)
 
+
+
+def run_lean_shots(cfg, pid: int, transport, writer: str = "zai",
+                   log: Callable[[str], None] = print,
+                   should_stop: Callable[[], bool] = lambda: False,
+                   same_chats: bool = False) -> dict:
+    """Lean Stage 5 planner (no brief_template.md): plans directly from
+    timestamped narration using the channel's MotionProfile limits, visual
+    style, and active refs, enforcing framing variety and L/R screen direction."""
+    ctx = ep._context(cfg, pid)
+    plan = ep._plan_inputs(cfg, pid, ctx)
+    cues, profile, pdir = plan["cues"], plan["profile"], ctx["pdir"]
+    cap, tol = plan["max_hold"], profile.max_hold_tol
+    allowed = list(profile.allowed or briefs.MOTION_CODES)
+    min_hold = getattr(profile, "min_hold", None) or 0.0
+    supplied = {Path(f).stem: f"refs/{f}" for f in studio.find_supplied_refs(pdir)}
+    if not plan["allow_refs"]:
+        supplied = {}
+    animation_note = ep._animation_note(ctx.get("eff", {}), cues)
+    allow_ai_motion = bool((animation_note or "").strip())
+    eff = ctx.get("eff") or {}
+    presentation = (eff.get("brief_presentation") or "").strip()
+    prod = ctx.get("prod")
+    prod_notes = (str(prod["notes"] or "").strip()
+                  if prod is not None and "notes" in prod.keys() else "")
+    if prod_notes:
+        presentation = (presentation + "\n\nPRODUCTION NOTES:\n" + prod_notes).strip()
+
+    def dump(name: str, text: str) -> None:
+        _dump(cfg, pid, name, text)
+
+    def build_prompt(_files):
+        text = leanshotsmod.prompt(
+            cues, ctx["visual_style"], ctx["bible"], allowed, cap,
+            min_hold=min_hold, presentation=presentation,
+            allow_refs=plan["allow_refs"], supplied_refs=supplied,
+            animation_note=animation_note,
+            types_spec=getattr(profile, "types", None),
+        )
+        dump("lean_shots_prompt", text)
+        return text
+
+    kept = (adopt_chats(cfg, pid, transport, {writer}, log)
+            if same_chats else set())
+    reply, _ = _send_in(transport, writer, build_prompt, log,
+                        writer in kept, ready=_has_json)
+    dump("lean_shots_reply_1", reply)
+    body = _json_chunk(reply, True)
+    got = None
+    for i in range(MAX_CONTINUES + 1):
+        got = leanshotsmod.parse(body, allowed, allow_ai_motion=allow_ai_motion)
+        if got:
+            break
+        if i == MAX_CONTINUES:
+            break
+        log(f"{writer}: no complete beats in lean reply yet - sending 'continue' ({i + 1}/{MAX_CONTINUES})")
+        chunk = transport.ask(
+            writer,
+            "continue - same task. Output ONLY the remaining beat objects in ONE ```json block and end with ] }.",
+            (), new_chat=False, ready=_has_json,
+        )
+        dump(f"lean_shots_reply_{i + 2}", chunk)
+        body = leanshotsmod.join_continuation(body, _json_chunk(chunk, False))
+    if not got:
+        raise StageFailed(f"{writer} returned no usable beats JSON for lean shots.")
+
+    beats, style = got["beats"], got["style"] or ctx["visual_style"]
+    plan_meta = beatsmod.metadata(got)
+    log(f"{writer}: {len(beats)} lean beat(s) received")
+
+    prev_faults, same = None, 0
+    for rnd in range(1, BEATS_MAX_ROUNDS + 2):
+        if should_stop():
+            raise StageFailed("Stopped by you.")
+        if supplied:
+            plan_meta.setdefault("refs", {}).update(supplied)
+            for name in supplied:
+                plan_meta.get("refPrompts", {}).pop(name, None)
+        starts, ranges, faults = leanshotsmod.check(
+            beats, cues, allowed, cap, tol,
+            allow_reveal=profile.reveal, profile=profile, plan_meta=plan_meta,
+        )
+        data, names = beatsmod.build_shotlist(beats, ranges, style, plan_meta, cues)
+        if not plan["allow_refs"] and studio.shotlist_uses_refs(data):
+            faults.append("References are disabled for this channel: remove refs/refPrompts.")
+        if not faults:
+            try:
+                _, loc = ep.shotlist_judge_prompt(
+                    cfg, pid, json.dumps(data, ensure_ascii=False, indent=1), []
+                )
+                faults.extend(str(x) for x in (loc or []))
+            except (ep.PromptError, RuntimeError, ValueError) as e:
+                log(f"code checks could not run: {e}")
+                faults.append(f"Code checks could not run: {e}")
+        beatsmod.save(pdir, beats, ranges, names, style, plan_meta)
+        if not faults:
+            old = pdir / "shotlist.json"
+            if old.exists():
+                shutil.copyfile(old, pdir / "shotlist_before_lean.json")
+            gap = save_shotlist(
+                cfg, pid, data,
+                f"web chat {writer}: {len(beats)} lean beats (no brief), round {rnd}",
+                advance=True,
+            )
+            log(f"round {rnd}: no faults - shotlist saved ({len(data['shots'])} shots)"
+                + (f"; coverage gap: {gap}" if gap else "; next stage unlocked"))
+            return data
+        log(f"round {rnd}: {len(faults)} fault(s): " + " | ".join(f[:140] for f in faults[:3]))
+        key = "\n".join(faults)
+        same = same + 1 if key == prev_faults else 0
+        prev_faults = key
+        if same >= 2 or rnd > BEATS_MAX_ROUNDS:
+            break
+        # Cap faults per round so the writer's replace JSON stays under output limits
+        batch_faults = faults[:12]
+        msg = beatsmod.fix_prompt(batch_faults, beats, ranges, cues, names, allowed, cap,
+                                 plan_meta=plan_meta, channel_context=animation_note)
+        msg += '\nKeep "location", "framing", and "positions" on every beat.'
+        if not allow_ai_motion:
+            msg = re.sub(
+                r'For opening beats include "ai_motion":[^.]*\. Keep existing ai_motion when fixing another field\. ',
+                'Do NOT include "ai_motion" (animated opening is turned off). ',
+                msg,
+            )
+        got_fix = None
+        for attempt in (1, 2):
+            dump(f"lean_shots_fix_prompt_round{rnd}_{attempt}", msg)
+            fixed = transport.ask(writer, msg, (), new_chat=False, ready=_has_json)
+            dump(f"lean_shots_fix_round{rnd}_{attempt}", fixed)
+            got_fix = leanshotsmod.parse_fix(fixed, allowed, allow_ai_motion=allow_ai_motion)
+            if got_fix:
+                if not allow_ai_motion:
+                    for _, repl in got_fix.get("replace") or []:
+                        for b in repl:
+                            b.pop("ai_motion", None)
+                for n_idx, repl in got_fix.get("replace") or []:
+                    if len(repl) == 1 and 1 <= n_idx <= len(beats):
+                        orig = beats[n_idx - 1]
+                        for meta_k in ("location", "framing", "positions"):
+                            if meta_k not in repl[0] and meta_k in orig:
+                                repl[0][meta_k] = orig[meta_k]
+                try:
+                    updated = beatsmod.apply_fix(beats, got_fix)
+                except ValueError as e:
+                    msg = f"Your correction was rejected: {e}\n\n" + msg
+                    got_fix = None
+                else:
+                    break
+            else:
+                msg = 'Reply with ONLY the {"replace": [...]} JSON object.\n\n' + msg
+        if not got_fix:
+            break
+        beats = updated
+        for key_m, entries in beatsmod.metadata(got_fix).items():
+            if entries:
+                plan_meta.setdefault(key_m, {}).update(entries)
+        if got_fix["style"]:
+            style = got_fix["style"]
+    raise StageFailed(
+        f"The lean shot plan did not pass checks. beats.json holds the last try; "
+        f"shotlist.json was not changed. Still wrong: {(prev_faults or '')[:300]}"
+    )
+
+
+def lean_shots_job(cfg, pid: int, writer: str, judge: str, log,
+                   should_stop: Callable[[], bool] = lambda: False,
+                   options: dict | None = None) -> None:
+    options = dict(options or {})
+    same_chats = bool(options.pop("beats_same_chats", False))
+    with web_transport(cfg, log, options) as t:
+        log(f"settings: {t.options}")
+        t.set_stop(should_stop)
+        try:
+            run_lean_shots(cfg, pid, t, writer, log, should_stop,
+                           same_chats=same_chats)
+        finally:
+            save_chats(cfg, pid, t)
 
 
 def beats_job(cfg, pid: int, writer: str, judge: str, log,
