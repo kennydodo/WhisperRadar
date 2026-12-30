@@ -6723,6 +6723,47 @@ def create_app(cfg) -> Flask:
         sjob.start(worker, "image generation")
         return _studio_url(pid, msg="Image rendering started")
 
+    @app.get("/studio/<int:pid>/images/list")
+    def studio_images_list(pid):
+        """The images in images\\ with their change time, for the grid to fill
+        itself while a job runs."""
+        out = []
+        for p in studio.find_images(studio.prod_dir(cfg, pid)):
+            try:
+                out.append({"name": p.name, "v": str(p.stat().st_mtime_ns)})
+            except OSError:
+                pass
+        return {"images": out}
+
+    @app.post("/studio/<int:pid>/images/edit")
+    def studio_images_edit(pid):
+        """Edit one image in Flow with the typed instruction."""
+        if sjob.running:
+            return _studio_url(pid, error="A job is already running")
+        name = request.form.get("name") or ""
+        instruction = " ".join((request.form.get("instruction") or "").split())
+        if not instruction:
+            return _studio_url(pid, error="Type what to change")
+        pdir = studio.prod_dir(cfg, pid)
+        if name not in [p.name for p in studio.find_images(pdir)]:
+            return _studio_url(pid, error="No such image")
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            eff = settings.for_production(conn, db.get_production(conn, pid))
+        finally:
+            conn.close()
+        upscale = autorun._upscale_for(eff)
+        _job = sjob._real()
+
+        def worker():
+            studio.run_flowbatch_edit(cfg, pdir, pid, name, instruction,
+                                      upscale=upscale, log=sjob.log.append,
+                                      cancel=(lambda _j=_job: _j.cancel))
+
+        sjob.start(worker, f"image generation (Flow edit {name})")
+        return _studio_url(pid, msg=f"Editing {name} in Flow")
+
     @app.post("/studio/<int:pid>/images/delete")
     def studio_images_delete(pid):
         name = request.form.get("name") or ""

@@ -359,6 +359,9 @@ export function loadJob(jobPath, { settings, repairEncoding = false } = {}) {
 
   const outputsDir = fromRoot(raw.outputsDir ?? path.join('output', name));
 
+  // Where the pre-upscale originals go; without it they stay beside the upscaled copy.
+  const originalsDir = raw.originalsDir ? fromRoot(raw.originalsDir) : null;
+
   // Flow refuses over-long prompts with the same generic "unusual activity"
   // message it uses for rate limiting, which makes the two easy to confuse.
   // Measured boundary: 2427 characters succeeded and 2510 was refused three
@@ -404,6 +407,7 @@ export function loadJob(jobPath, { settings, repairEncoding = false } = {}) {
     refAssets,
     refsGenerated: raw.refsGenerated && typeof raw.refsGenerated === 'object' ? raw.refsGenerated : null,
     outputsDir,
+    originalsDir,
     refMode: raw.refMode ?? defaults.refMode ?? null,
     style,
     stylePosition,

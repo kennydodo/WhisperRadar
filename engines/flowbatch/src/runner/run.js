@@ -9,6 +9,7 @@ import { GenerationError } from '../lib/errors.js';
 import { sniffImageExtension } from '../lib/image.js';
 import { engineLabel, loadUpscaleSettings, upscaleImage } from '../upscale/index.js';
 import { STATUS } from './state.js';
+import { keepUpscaled, moveOver } from './originals.js';
 import { uniqueNewTitle } from '../flow/asset-titles.js';
 
 function resolveGenSettings(item, settings) {
@@ -85,8 +86,7 @@ export function printPlan(job, items, settings) {
  * The picture among `names` (in the folder of `file`) that it is an exact copy of, or null. Flow never makes the same picture twice, so
  * a copy is an old tile of the gallery that was taken for the new result.
  */
-export function findOlderCopy(file, names) {
-  const dir = path.dirname(file);
+export function findOlderCopy(file, names, dir = path.dirname(file)) {
   const bytes = fs.readFileSync(file);
   for (const name of names) {
     if (!/\.(?:png|jpe?g|webp)$/i.test(name)) continue;
@@ -104,6 +104,9 @@ const OLD_PICTURE_LIMIT = 5;
 
 export async function runJob({ job, driver, state, settings, options }) {
   fs.mkdirSync(job.outputsDir, { recursive: true });
+  if (job.originalsDir) fs.mkdirSync(job.originalsDir, { recursive: true });
+  // Half-made files stay out of a folder that is being shown as it fills.
+  const workDir = job.originalsDir ?? job.outputsDir;
 
   const items = selectItems(job.items, {
     only: options.only,
@@ -296,6 +299,7 @@ export async function runJob({ job, driver, state, settings, options }) {
         let saved;
         let oldPictures = 0;
         const olderPictures = fs.existsSync(job.outputsDir) ? fs.readdirSync(job.outputsDir) : [];
+        const olderOriginals = job.originalsDir ? fs.readdirSync(job.originalsDir) : [];
         // Another round only when an old picture was handed over instead of the new one. Nothing is generated again.
         takeResult: for (;;) {
         outcome = await driver.waitForNewAssets(before, expected, {
@@ -313,7 +317,7 @@ export async function runJob({ job, driver, state, settings, options }) {
           const requestedExt = path.extname(requested).toLowerCase();
           const requestedStem = path.basename(requested, path.extname(requested));
           const stem = outcome.added.length > 1 ? `${requestedStem}-${index + 1}` : requestedStem;
-          let tempPath = path.join(job.outputsDir, `${stem}.download`);
+          let tempPath = path.join(workDir, `${stem}.download`);
 
           // The tile's signed CDN URL serves the full-resolution still and needs no
           // UI interaction, so try it first and fall back to the export menu.
@@ -364,7 +368,9 @@ export async function runJob({ job, driver, state, settings, options }) {
             finalExt = sourceExt;
           }
 
-          const copyOf = findOlderCopy(tempPath, olderPictures);
+          const copyOf =
+            findOlderCopy(tempPath, olderPictures, job.outputsDir) ??
+            (job.originalsDir ? findOlderCopy(tempPath, olderOriginals, job.originalsDir) : null);
           if (copyOf && expected === 1) {
             fs.rmSync(tempPath, { force: true });
             oldPictures += 1;
@@ -376,14 +382,15 @@ export async function runJob({ job, driver, state, settings, options }) {
           }
 
           const destPath = path.join(job.outputsDir, `${stem}${finalExt}`);
-          fs.renameSync(tempPath, destPath);
+          if (job.originalsDir) moveOver(tempPath, destPath);
+          else fs.renameSync(tempPath, destPath);
           saved.push(destPath);
           log.ok(`Saved ${path.relative(ROOT, destPath)} (via ${download.method})`);
 
           // Flow hands back roughly 720p. Upscale next to the original so the
           // 720p master survives for a different level later.
           if (upscaleEnabled) {
-            const upscaledPath = path.join(job.outputsDir, `${stem}_${upscale.tier}.png`);
+            const upscaledPath = path.join(workDir, `${stem}_${upscale.tier}.png`);
             try {
               const started = Date.now();
               const upscaled = upscaleImage(destPath, upscaledPath, {
@@ -395,9 +402,15 @@ export async function runJob({ job, driver, state, settings, options }) {
                 supersample: upscale.supersample,
                 enginePath: upscale.enginePath,
               });
-              saved.push(upscaledPath);
+              let kept = upscaledPath;
+              if (job.originalsDir) {
+                kept = keepUpscaled({ original: destPath, upscaled: upscaledPath, originalsDir: job.originalsDir });
+                saved[saved.indexOf(destPath)] = kept;
+              } else {
+                saved.push(upscaledPath);
+              }
               log.ok(
-                `Upscaled ${path.relative(ROOT, upscaledPath)} to ${upscaled.width}x${upscaled.height} ` +
+                `Upscaled ${path.relative(ROOT, kept)} to ${upscaled.width}x${upscaled.height} ` +
                   `via ${engineLabel(upscaled)} (${((Date.now() - started) / 1000).toFixed(1)}s)`,
               );
             } catch (error) {

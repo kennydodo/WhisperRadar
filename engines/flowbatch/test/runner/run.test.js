@@ -508,3 +508,18 @@ for (const renameFails of [false, true]) {
     assert.equal(state.isDone('CH_AYA'), true);
   });
 }
+
+test('with originalsDir the download is made there and only the picture lands in outputs', async (t) => {
+  const driver = makeDriver({
+    waitForNewAssets: async () => ({ added: [{ key: 'k1', index: 0 }], selector: 'grid' }),
+    fetchAssetBytes: async () => JPG,
+  });
+  const dir = makeTempDir();
+  t.after(() => removeDir(dir));
+  const originalsDir = path.join(dir, 'originals');
+  const { outputsDir, result } = await runFixture(t, { items: [item('S01_01')], driver, jobOptions: { originalsDir } });
+  assert.equal(result.ok, 1);
+  // The upscale fails here (no upscaler), so the picture stays as downloaded and nothing is set aside.
+  assert.deepEqual(fs.readdirSync(outputsDir), ['S01_01.jpg']);
+  assert.deepEqual(fs.readdirSync(originalsDir), []);
+});

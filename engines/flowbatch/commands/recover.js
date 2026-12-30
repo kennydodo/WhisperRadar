@@ -11,6 +11,7 @@ import { writeJson } from '../src/lib/json.js';
 import { sniffImageExtension } from '../src/lib/image.js';
 import { engineLabel, loadUpscaleSettings, upscaleImage } from '../src/upscale/index.js';
 import { sleep } from '../src/lib/time.js';
+import { keepUpscaled } from '../src/runner/originals.js';
 
 /**
  * Adopt images a stopped batch already generated into the Flow project's
@@ -116,12 +117,14 @@ function promptsDistinct(items) {
   return seen.size === items.length;
 }
 
-async function saveTileAsset({ driver, tile, item, outputsDir, upscale }) {
+async function saveTileAsset({ driver, tile, item, outputsDir, originalsDir, upscale }) {
   const requested = expectedFileOf(item);
   const requestedExt = path.extname(requested).toLowerCase();
   const stem = path.basename(requested, path.extname(requested));
-  const tempPath = path.join(outputsDir, `${stem}.download`);
+  const workDir = originalsDir ?? outputsDir;
+  const tempPath = path.join(workDir, `${stem}.download`);
   fs.mkdirSync(outputsDir, { recursive: true });
+  fs.mkdirSync(workDir, { recursive: true });
 
   // Same path the runner uses: the tile's signed CDN URL first (no UI), then
   // the export menu by tile index, re-resolved every attempt because the grid
@@ -170,7 +173,7 @@ async function saveTileAsset({ driver, tile, item, outputsDir, upscale }) {
   log.ok(`Recovered ${path.relative(ROOT, destPath)} (via ${download.method}) for ${item.id}`);
 
   if (upscale && upscale.tier !== 'off') {
-    const upscaledPath = path.join(outputsDir, `${stem}_${upscale.tier}.png`);
+    const upscaledPath = path.join(workDir, `${stem}_${upscale.tier}.png`);
     try {
       const upscaled = upscaleImage(destPath, upscaledPath, {
         tier: upscale.tier,
@@ -181,8 +184,14 @@ async function saveTileAsset({ driver, tile, item, outputsDir, upscale }) {
         supersample: upscale.supersample,
         enginePath: upscale.enginePath,
       });
-      saved.push(upscaledPath);
-      log.ok(`Upscaled ${path.relative(ROOT, upscaledPath)} via ${engineLabel(upscaled)}`);
+      let kept = upscaledPath;
+      if (originalsDir) {
+        kept = keepUpscaled({ original: destPath, upscaled: upscaledPath, originalsDir });
+        saved[0] = kept;
+      } else {
+        saved.push(upscaledPath);
+      }
+      log.ok(`Upscaled ${path.relative(ROOT, kept)} via ${engineLabel(upscaled)}`);
     } catch (error) {
       log.warn(`Upscale failed for ${stem}: ${error.message}`);
     }
@@ -230,6 +239,7 @@ export async function recoverJob({ job, driver, state, reportPath, upscale = loa
       tile,
       item,
       outputsDir: job.outputsDir,
+      originalsDir: job.originalsDir,
       upscale,
     });
     if (!saved) return false;

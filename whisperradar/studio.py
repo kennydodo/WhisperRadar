@@ -2047,10 +2047,11 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
         raise RuntimeError(
             "All shotlist images already exist - nothing to render")
 
-    out_dir = pid_dir / "flow_images"
     job: dict = {
         "name": f"wr-{pid}",
-        "outputsDir": str(out_dir),
+        # downloaded straight into images\\; the pre-upscale file is kept aside
+        "outputsDir": str(pid_dir / "images"),
+        "originalsDir": str(pid_dir / ORIGINALS_DIR),
         "refMode": "reuse",
         "refs": registry,
         "defaults": {"mode": "image", "agent": False,
@@ -2276,9 +2277,10 @@ def duplicate_review(pdir: Path, log=None) -> list[str]:
 
 def _adopt_flowbatch_outputs(pdir: Path, names: list[str],
                                  tier: str) -> list[str]:
-    """Copy FlowBatch's results into images\\ under the shotlist's own
-    file names, preferring the upscaled <stem>_<tier>.png over the master
-    (both are written, so the pipeline would otherwise see duplicates)."""
+    """Which of `names` are now in images\\. FlowBatch downloads straight
+    there. A picture it saved under another extension gets the shotlist's name,
+    and one that an older run left in flow_images\\ is copied over, preferring
+    the upscaled <stem>_<tier> file."""
     out_dir = pdir / "flow_images"
     img_dir = pdir / "images"
     img_dir.mkdir(exist_ok=True)
@@ -2287,6 +2289,16 @@ def _adopt_flowbatch_outputs(pdir: Path, names: list[str],
         stem, dot, ext = name.rpartition(".")
         stem = stem or name
         ext = ext if dot else ""
+        target = img_dir / name
+        if target.is_file():
+            adopted.append(name)
+            continue
+        other = next((img_dir / f"{stem}{e}" for e in (".png", ".jpg", ".jpeg", ".webp")
+                      if (img_dir / f"{stem}{e}").is_file()), None)
+        if other is not None:
+            other.replace(target)
+            adopted.append(name)
+            continue
         candidates = []
         if tier and tier != "off":
             candidates += [f"{stem}_{tier}.{ext}" if ext else f"{stem}_{tier}"]
@@ -2296,18 +2308,9 @@ def _adopt_flowbatch_outputs(pdir: Path, names: list[str],
         for cand in candidates:
             src = out_dir / cand
             if src.is_file():
-                prodfiles.link_or_copy(src, img_dir / name)
+                prodfiles.link_or_copy(src, target)
                 adopted.append(name)
-                # FlowBatch writes BOTH the Flow master and the upscaled
-                # <stem>_<tier> file. Keep the master (the real source - a bad
-                # upscale gets redone later) and drop ONLY the specific
-                # upscaled file just adopted - it is now duplicated under
-                # images\<name>. Do NOT glob-delete every "{stem}_*" file in
-                # flow_images: a stale "{stem}_<othertier>" left over from an
-                # earlier run/resume at a different tier setting was never
-                # copied anywhere THIS time, so deleting it would be real
-                # data loss, not cleanup - only `cand` itself (the file this
-                # adopt actually consumed) is a genuine duplicate.
+                # only the upscaled file just used is a duplicate now
                 if cand != name and cand.startswith(f"{stem}_"):
                     try:
                         src.unlink()
@@ -2331,6 +2334,84 @@ def _safe_log(log, message) -> None:
             log(str(message).encode("ascii", "replace").decode("ascii"))
         except Exception:  # noqa: BLE001
             pass
+
+
+ORIGINALS_DIR = "images_original"
+
+
+def flow_asset_of(repo: Path, pid: int, image: Path) -> dict:
+    """{"url", "title"} FlowBatch recorded for this picture, from its run state
+    (the newest entry of the render and edit jobs that saved this file)."""
+    best: dict = {}
+    for job_name in (f"wr-{pid}", f"wr-{pid}-edit"):
+        try:
+            state = json.loads((repo / "state" / f"{job_name}.json")
+                               .read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for entry in (state.get("items") or {}).values():
+            if not any(Path(str(f)).name == image.name
+                       for f in entry.get("files") or []):
+                continue
+            stamp = str(entry.get("updatedAt") or "")
+            if stamp >= best.get("stamp", ""):
+                best = {"stamp": stamp, "url": entry.get("assetUrl"),
+                        "title": entry.get("assetTitle")}
+    return best
+
+
+@flow_accounts.isolated
+def run_flowbatch_edit(cfg, pid_dir: Path, pid: int, name: str,
+                       instruction: str, upscale: int | None = None, log=None,
+                       cancel=None) -> None:
+    """Edit one picture in Flow: open it in the production's Flow project, apply
+    `instruction`, and download the result over images\\<name>. It never creates
+    a project and never draws a new picture when the original cannot be found."""
+    if not flowbatch_ready(cfg):
+        raise RuntimeError("Set studio.flowbatch_repo in config.yaml to "
+                           "your FlowBatch checkout (and run npm install)")
+    image = pid_dir / "images" / name
+    if not image.is_file():
+        raise RuntimeError(f"{name} is not in images\\")
+    url, _source = flow_project_url_for(cfg, pid, None)
+    if not url:
+        raise RuntimeError("No Flow project is stored for this production, so "
+                           "there is nothing to edit in Flow")
+    data = json.loads((pid_dir / "shotlist.json").read_text(encoding="utf-8"))
+    shot = next((i for i in data.get("images", [])
+                 if isinstance(i, dict) and i.get("file") == name), {})
+    repo = flowbatch_dir(cfg)
+    asset = flow_asset_of(repo, pid, image)
+    original = pid_dir / ORIGINALS_DIR / name
+    aspect = "9:16" if production_frame(cfg, pid) == "9:16" else "16:9"
+    item = {"file": name, "prompt": shot.get("prompt") or instruction,
+            "editInstruction": instruction,
+            "editSearchPrompt": shot.get("prompt") or "",
+            "editTargetUrl": asset.get("url") or "",
+            "editTargetTitle": asset.get("title") or "",
+            "sourceImagePath": str(original if original.is_file() else image)}
+    job = {"name": f"wr-{pid}-edit",
+           "outputsDir": str(pid_dir / "images"),
+           "originalsDir": str(pid_dir / ORIGINALS_DIR),
+           "projectUrl": url, "refMode": "reuse",
+           "defaults": {"mode": "image", "agent": False, "aspectRatio": aspect,
+                        "outputs": 1, "model": flow_images_model(cfg, pid)},
+           "images": [item]}
+    job_path = prodfiles.wpath(pid_dir, "flowbatch_edit.json")
+    job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
+    set_flowbatch_tier(cfg, cfg.renderly_upscale if upscale is None else upscale)
+    from . import chrome_profile
+    chrome_profile.apply(cfg, "flowbatch", log)
+    cmd = _flowbatch_cmd(["generate", "--job", str(job_path),
+                          "--output", str(pid_dir / "images"), "--no-resume",
+                          "--project-url", url, "--no-color"])
+    _safe_log(log, f"FlowBatch: editing {name} in Flow")
+    _safe_log(log, "$ " + " ".join(cmd))
+    with batch_scope(pid_dir):          # so Stop can kill it
+        code, tail = _flowbatch_stream(cmd, repo, log, cancel)
+    if code != 0:
+        raise RuntimeError(f"Flow edit of {name} failed (exit {code}): "
+                           + " | ".join(tail[-4:])[:400])
 
 
 FLOW_PREPARE_REPORT = "flow_prepare.json"
@@ -2724,8 +2805,8 @@ def run_flowbatch_recover(cfg, pid_dir: Path, pid: int,
     (before the pause): Flow already generated them, so re-running the prompts would pay twice for the
     same stills. Builds the same missing-only job `generate` uses, asks the
     FlowBatch CLI to match gallery result tiles to those items and download
-    what is missing into flow_images\\, then adopts it (which also sweeps up
-    files a crashed run had downloaded but never adopted). Returns
+    what is missing into images\\ (and picks up files an older run left in
+    flow_images\\). Returns
     {recovered, still_missing} as shotlist file names. It never generates."""
     log = log or (lambda m: None)
     if not flowbatch_ready(cfg):
@@ -2754,7 +2835,7 @@ def run_flowbatch_recover(cfg, pid_dir: Path, pid: int,
     from . import chrome_profile
     chrome_profile.apply(cfg, "flowbatch", log)
     cmd = _flowbatch_cmd(["recover", "--job", str(job_path),
-                          "--output", str(pid_dir / "flow_images"),
+                          "--output", str(pid_dir / "images"),
                           "--report", str(report_path), "--no-color",
                           "--project-url", url])
     _safe_log(log, f"FlowBatch recover: {len(names)} missing image(s), Flow "
@@ -2850,7 +2931,7 @@ def _run_imagegen_flowbatch_once(cfg, pid_dir: Path, pid: int,
     from . import chrome_profile
     chrome_profile.apply(cfg, "flowbatch", log)
     cmd = _flowbatch_cmd(["generate", "--job", str(job_path),
-                              "--output", str(pid_dir / "flow_images"),
+                              "--output", str(pid_dir / "images"),
                               "--no-color"])
     chunk, stop_on_failure, max_consecutive_failures, _refusal_wait, _busy = (
         image_batch_limits(cfg, pid))

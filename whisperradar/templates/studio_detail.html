@@ -88,6 +88,8 @@
     cursor: copy; user-select: all; }
   .thumb:hover .cap { display: block; }
   .thumb form { position: absolute; top: 4px; right: 4px; }
+  .thumb form.flowedit { right: auto; left: 4px; }
+  .thumb form.flowedit button { background: rgba(0,0,0,.75); color: #fff; }
   .thumb button { padding: 1px 8px; font-size: 11px; }
   .hist { list-style: none; margin: 0; padding: 0; }
   .hist li { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
@@ -1460,7 +1462,6 @@
       {% endif %}
 
     {% elif stage == "images" %}
-      {% if images %}
       <script>
       // click a thumbnail's file name to copy it (the clipboard API needs https or
       // localhost - on the phone/Tailscale address it falls back to select + copy)
@@ -1483,21 +1484,75 @@
       }
       </script>
 
-      <div class="thumbgrid" style="margin:10px 0">
-        {% for name in images %}
-        <div class="thumb" title="{{ name.rsplit('.', 1)[0] }}">
+      {% macro thumb(name) %}
+        <div class="thumb" data-name="{{ name }}" title="{{ name.rsplit('.', 1)[0] }}">
           <img src="/studio/file/{{ prod['id'] }}/images/{{ name }}" alt="{{ name }}">
           <span class="cap" title="Click to copy the name" onclick="wrCopyName(this)">{{ name.rsplit('.', 1)[0] }}</span>
           <form method="post" action="/studio/{{ prod['id'] }}/images/delete">
             <input type="hidden" name="name" value="{{ name }}">
             <button type="submit" class="ghost">x</button>
           </form>
+          {% if flowbatch_ready %}
+          <form method="post" action="/studio/{{ prod['id'] }}/images/edit" class="flowedit"
+                onsubmit="return wrAskEdit(this)">
+            <input type="hidden" name="name" value="{{ name }}">
+            <input type="hidden" name="instruction" value="">
+            <button type="submit" class="ghost" {{ 'disabled' if job.running else '' }}
+                    title="{{ 'A job is already running' if job.running else 'Edit this image in Flow' }}">Edit in Flow</button>
+          </form>
+          {% endif %}
         </div>
-        {% endfor %}
+      {% endmacro %}
+      <div class="thumbgrid" id="thumbgrid" style="margin:10px 0">
+        {% for name in images %}{{ thumb(name) }}{% endfor %}
       </div>
-      {% else %}
-      <div class="muted" style="margin-bottom:8px">No images yet. Render the shotlist through Renderly or upload your own (plan the shots at the shotlist stage first).</div>
+      <template id="thumbtpl">{{ thumb('__NAME__') }}</template>
+      {% if not images %}
+      <div class="muted" id="noimages" style="margin-bottom:8px">No images yet. Render the shotlist through Renderly or upload your own (plan the shots at the shotlist stage first).</div>
       {% endif %}
+      <script>
+      function wrAskEdit(form) {
+        const name = form.elements.name.value;
+        const text = window.prompt('Edit ' + name + ' in Flow. What should change?');
+        if (!text || !text.trim()) return false;
+        form.elements.instruction.value = text.trim();
+        return true;
+      }
+      // while a job runs, put each new or changed image in the grid
+      async function wrRefreshImages() {
+        const grid = document.getElementById('thumbgrid');
+        const tpl = document.getElementById('thumbtpl');
+        const data = await (await fetch('/studio/{{ prod["id"] }}/images/list', {cache: 'no-store'})).json();
+        const have = {};
+        grid.querySelectorAll('.thumb').forEach((el) => { have[el.dataset.name] = el; });
+        data.images.forEach((image, index) => {
+          let el = have[image.name];
+          delete have[image.name];
+          if (!el) {
+            const holder = document.createElement('div');
+            // the template is this server's own markup; the name is escaped
+            const safe = image.name.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+            const stem = safe.replace(/\.[^.]*$/, '');
+            holder.innerHTML = tpl.innerHTML.split('__NAME__').join(safe);
+            el = holder.firstElementChild;
+            el.title = image.name.replace(/\.[^.]*$/, '');
+            el.querySelector('.cap').innerHTML = stem;
+            el.querySelectorAll('.flowedit button').forEach((b) => { b.disabled = true; });
+            grid.insertBefore(el, grid.children[index] || null);
+          }
+          if (el.dataset.v !== image.v) {
+            if (el.dataset.v) {
+              el.querySelector('img').src = '/studio/file/{{ prod["id"] }}/images/' +
+                encodeURIComponent(image.name) + '?v=' + image.v;
+            }
+            el.dataset.v = image.v;
+          }
+        });
+        Object.values(have).forEach((el) => el.remove());
+        const none = document.getElementById('noimages');
+        if (none && data.images.length) none.remove();
+      }
+      </script>
       <div class="muted" style="font-size:12px; margin-bottom:8px">
         Render the missing shotlist images with the <b>Renderly</b> engine
         (every shot through FlowBatch on Google Flow, with the Renderly API as
@@ -1989,6 +2044,7 @@
             ' - this page updates when it finishes';
         }
         if (box) { box.style.display = ''; box.textContent = s.log.join('\n'); box.scrollTop = box.scrollHeight; }
+        if (typeof wrRefreshImages === 'function') await wrRefreshImages();
       } else if (wasRunning) {
         wasRunning = false;
         if (s.error) {
