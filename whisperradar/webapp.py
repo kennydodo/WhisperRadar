@@ -6049,6 +6049,7 @@ def create_app(cfg) -> Flask:
                }.get(stage, webstages.shotlist_job)
 
         job = sjob._real()
+        log = sjob.log.append
         options = _chat_options(request.form)
 
         if stage == "beats":
@@ -6309,6 +6310,7 @@ def create_app(cfg) -> Flask:
         pause_after_bible = request.form.get("pause_after_bible") == "1"
 
         job = sjob._real()
+        log = sjob.log.append
         options = _chat_options(request.form)
 
         def _work():
