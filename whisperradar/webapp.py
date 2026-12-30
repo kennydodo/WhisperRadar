@@ -4352,6 +4352,7 @@ def create_app(cfg) -> Flask:
             eff = settings.for_production(conn, prod)
             _glob = settings.load(conn)
             simple_mode = bool(_glob.get("simple_mode"))
+            show_legacy_stage5 = bool(_glob.get("show_legacy_stage5", False))
             show_storyboard = bool(_glob.get("show_storyboard", True))
             show_plan2 = bool(_glob.get("show_plan2", True))
             show_lean_shots = bool(_glob.get("show_lean_shots", True))
@@ -4522,6 +4523,34 @@ def create_app(cfg) -> Flask:
         flow_model_std, flow_model_v3 = flow_models.model_names(cfg)
         flow_model_channel = flow_models.image_model(cfg, channel=_prod_ch)
         flow_model_eff = flow_models.image_model(cfg, prod=prod, channel=_prod_ch)
+        # Flow Director policy & live scorecard (Stage 5) + visual audit (Stage 6)
+        from .director import (
+            policy as _dir_policy,
+            gates as _dir_gates,
+            bible_pass as _dir_bible,
+            visual_audit as _dir_audit,
+        )
+        _dir_pol = None
+        _dir_sc = None
+        try:
+            _c = db.connect(cfg.db_path)
+            try:
+                _dir_pol = _dir_policy.from_production(cfg, _c, prod, pdir)
+            finally:
+                _c.close()
+            _sl_path = pdir / "shotlist.json"
+            _srt_path = pdir / "subtitles.srt"
+            if _dir_pol and _sl_path.is_file() and _srt_path.is_file():
+                _sl_data = json.loads(_sl_path.read_text(encoding="utf-8"))
+                _cues_data = studio.parse_srt_cues(_srt_path.read_text(encoding="utf-8-sig"))
+                _dir_sc = _dir_gates.scorecard(
+                    _sl_data, _cues_data, _dir_pol, bible=_dir_bible.load_bible(pdir)
+                )
+        except Exception:  # noqa: BLE001 - never break studio detail page
+            pass
+        _dir_bible_exists = bool(_dir_bible.load_bible(pdir))
+        _dir_audit_state = _dir_audit.load_audit(pdir)
+
         page = render_template(
             "studio_detail.html", script_readiness=readiness, fix_preview=fix_preview, fix_enabled=fix_enabled,
             flow_model_std=flow_model_std, flow_model_v3=flow_model_v3,
@@ -4573,10 +4602,16 @@ def create_app(cfg) -> Flask:
             source_video=source_video, attach_sources=attach_sources,
             human_review=human_review.load(pdir),
             simple_mode=simple_mode,
+            show_legacy_stage5=show_legacy_stage5,
             show_storyboard=show_storyboard,
             show_plan2=show_plan2,
             show_lean_shots=show_lean_shots,
             show_shotlist=show_shotlist,
+            director_policy=_dir_pol.summary_dict() if _dir_pol else None,
+            director_scorecard=_dir_sc,
+            director_bible_exists=_dir_bible_exists,
+            visual_audit_checks=_dir_audit.AUDIT_CHECKS,
+            visual_audit_state=_dir_audit_state,
             ref_catalog=(refcatalog.overview(pdir) if refcatalog.has_catalog(pdir) else []),
             ref_catalog_off=(not refcatalog.has_catalog(pdir)
                              and bool(refcatalog.images_in(pdir / "refs"))),
@@ -6014,6 +6049,7 @@ def create_app(cfg) -> Flask:
                }.get(stage, webstages.shotlist_job)
 
         job = sjob._real()
+        log = sjob.log.append
         options = _chat_options(request.form)
 
         if stage == "beats":
@@ -6237,6 +6273,142 @@ def create_app(cfg) -> Flask:
         finally:
             conn.close()
         return _studio_url(pid, msg="Shotlist saved")
+
+    @app.get("/studio/<int:pid>/director/scorecard")
+    def studio_director_scorecard(pid):
+        """Return the live Flow Director pre-flight scorecard as JSON."""
+        from .director import policy as _dp, gates as _dg, bible_pass as _db_p
+        pdir = studio.prod_dir(cfg, pid)
+        sl_path = pdir / "shotlist.json"
+        srt_path = pdir / "subtitles.srt"
+        if not sl_path.is_file() or not srt_path.is_file():
+            return jsonify({"ok": False, "error": "Needs shotlist.json and subtitles.srt"})
+        conn = db.connect(cfg.db_path)
+        try:
+            prod = db.get_production(conn, pid)
+            if not prod:
+                return jsonify({"ok": False, "error": "Production not found"}), 404
+            pol = _dp.from_production(cfg, conn, prod, pdir)
+        finally:
+            conn.close()
+        try:
+            data = json.loads(sl_path.read_text(encoding="utf-8"))
+            cues = studio.parse_srt_cues(srt_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            return jsonify({"ok": False, "error": str(exc)})
+        sc = _dg.scorecard(data, cues, pol, bible=_db_p.load_bible(pdir))
+        return jsonify({"ok": True, "scorecard": sc, "policy": pol.summary_dict()})
+
+    @app.post("/studio/<int:pid>/director/run")
+    def studio_director_run(pid):
+        """Run the unified Flow Director pipeline (Pass 1 Bible -> Pass 2 SRT Breakdown -> Compile -> 18 Gates)."""
+        if sjob.running:
+            return _studio_url(pid, error="A job is already running")
+        transport_kind = (request.form.get("transport") or "api").strip().lower()
+        provider = (request.form.get("provider") or "").strip() or None
+        writer_site = (request.form.get("writer") or "zai").strip()
+        pause_after_bible = request.form.get("pause_after_bible") == "1"
+
+        job = sjob._real()
+        log = sjob.log.append
+        options = _chat_options(request.form)
+
+        def _work():
+            from .director import policy as _dp, runner as _dr
+            pdir = studio.prod_dir(cfg, pid)
+            srt_path = pdir / "subtitles.srt"
+            if not srt_path.is_file():
+                raise RuntimeError("Generate subtitles first")
+            cues = studio.parse_srt_cues(srt_path.read_text(encoding="utf-8-sig"))
+            if not cues:
+                raise RuntimeError("subtitles.srt contains no cues")
+            conn = db.connect(cfg.db_path)
+            try:
+                prod = db.get_production(conn, pid)
+                if not prod:
+                    raise RuntimeError("Production not found")
+                studio.seed_production(cfg, conn, prod)
+                pol = _dp.from_production(cfg, conn, prod, pdir)
+                _s, _s2, bible_text, _b2 = autorun.style_bible(cfg, conn, prod, pdir)
+            finally:
+                conn.close()
+
+            if transport_kind == "webchat":
+                with webstages.web_transport(cfg, log, options) as t:
+                    t.set_stop(lambda: job.cancel)
+                    log(f"settings: {t.options}")
+
+                    def _ask_wc(step_name, prompt_text):
+                        return t.ask(writer_site, prompt_text, new_chat=(step_name == "bible_r1"))
+
+                    try:
+                        res = _dr.run_director(
+                            pdir, cues, pol, _ask_wc,
+                            existing_bible_text=bible_text or "",
+                            pause_after_bible=pause_after_bible,
+                            log=log,
+                        )
+                    finally:
+                        webstages.save_chats(cfg, pid, t)
+            else:
+                def _ask_api(step_name, prompt_text):
+                    return studio.llm_generate(
+                        cfg, prompt_text, provider=provider, temperature=0.4
+                    )
+
+                res = _dr.run_director(
+                    pdir, cues, pol, _ask_api,
+                    existing_bible_text=bible_text or "",
+                    pause_after_bible=pause_after_bible,
+                    log=log,
+                )
+
+            if pause_after_bible and res.scorecard.get("paused_after") == "bible":
+                log("Paused after Production Bible for review: production_bible.json saved.")
+                return
+
+            # Backup existing shotlist.json before writing the new compiled plan
+            cur = pdir / "shotlist.json"
+            if cur.is_file():
+                backup = pdir / f"shotlist_before_director_{time.strftime('%Y%m%d_%H%M%S')}.json"
+                shutil.copyfile(cur, backup)
+            cur.write_text(
+                json.dumps(res.shotlist, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            conn = db.connect(cfg.db_path)
+            db.init_db(conn)
+            try:
+                status_tag = "ok" if res.ok else f"{len(res.faults)} fault(s)"
+                db.add_step(
+                    conn, pid, "shots", f"director-{transport_kind}",
+                    detail=f"Flow Director: {res.scorecard['shots']} shots, "
+                           f"max {res.scorecard['max_total_chars']}/{res.scorecard['flow_limit']} chars, "
+                           f"{status_tag}",
+                )
+                if res.ok:
+                    autorun._advance(cfg, pid, "shots")
+            finally:
+                conn.close()
+
+        sjob.start(_work, f"Flow Director ({transport_kind})")
+        return _studio_url(pid, msg="Flow Director started")
+
+    @app.post("/studio/<int:pid>/director/audit/requeue")
+    def studio_director_audit_requeue(pid):
+        """Move visually flagged images aside so FlowBatch re-renders only those cards."""
+        from .director import visual_audit as _va
+        files = [f.strip() for f in request.form.getlist("flag_file") if f.strip()]
+        if not files:
+            return _studio_url(pid, error="Tick at least one image to regenerate")
+        pdir = studio.prod_dir(cfg, pid)
+        res = _va.queue_regeneration(pdir, files)
+        return _studio_url(
+            pid,
+            msg=f"Queued {len(res['moved'])} image(s) for regeneration "
+                f"(moved to images_rejected/). Run Render images to regenerate them.",
+        )
+
     @app.post("/studio/<int:pid>/plan2/adopt")
     def studio_plan2_adopt(pid):
         """Use the finished plan v2 (plan_v2\\shotlist.json) as this production's shotlist.json.

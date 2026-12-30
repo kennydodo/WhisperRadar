@@ -1,0 +1,393 @@
+"""Offline unit tests for the unified Stage 5 Flow Director engine."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from whisperradar.director import (
+    FLOW_MAX_CHARS,
+    STYLE_TARGET_MAX,
+    ChannelPolicy,
+    balance_motions,
+    bible_prompt,
+    chunk_cues,
+    compile_shotlist,
+    compile_style_lock,
+    find_duplicate_refs,
+    generate_location_crops,
+    kind_ref_prompt,
+    parse_bible,
+    parse_breakdown,
+    run_director,
+    scorecard,
+    validate_bible,
+    check_shotlist,
+)
+from whisperradar.director.policy import from_eff
+from whisperradar.director.visual_audit import queue_regeneration
+
+
+def _make_cues(count: int, dur_s: float = 4.0) -> list[dict]:
+    cues = []
+    t = 0.0
+    for i in range(1, count + 1):
+        s_ms = int(round(t * 1000))
+        e_ms = int(round((t + dur_s) * 1000))
+        t += dur_s
+        sh, rem = divmod(s_ms, 3600000)
+        sm, rem = divmod(rem, 60000)
+        ss, sf = divmod(rem, 1000)
+        eh, rem = divmod(e_ms, 3600000)
+        em, rem = divmod(rem, 60000)
+        es, ef = divmod(rem, 1000)
+        cues.append({
+            "index": i,
+            "start": f"{sh:02d}:{sm:02d}:{ss:02d},{sf:03d}",
+            "end": f"{eh:02d}:{em:02d}:{es:02d},{ef:03d}",
+            "text": f"Sentence {i} happens at the table with $850.",
+        })
+    return cues
+
+
+def _sample_bible() -> dict:
+    return {
+        "characters": {
+            "CH_HERO": {
+                "name": "David",
+                "role": "protagonist",
+                "era": "present",
+                "age_group": "40s",
+                "build": "lean, average height",
+                "face_shape": "narrow angular jaw, stubble",
+                "hair": "short cropped dark brown hair",
+                "skin_tone": "warm light olive",
+                "age_markers": "faint forehead creases",
+                "default_wardrobe": "slate-blue crew-neck t-shirt with chest pocket, khaki chinos",
+                "default_side": "right",
+                "default_hands": {"phone": "right", "envelope": "left"},
+                "base_character": None,
+            },
+            "CH_NEIGHBOR": {
+                "name": "Gary",
+                "role": "neighbor",
+                "era": "present",
+                "age_group": "50s",
+                "build": "stocky broad-shouldered",
+                "face_shape": "round full face, thick mustache",
+                "hair": "balding gray fringe",
+                "skin_tone": "ruddy fair",
+                "age_markers": "deep laugh lines",
+                "default_wardrobe": "olive flannel overshirt over white tee, dark jeans",
+                "default_side": "left",
+                "default_hands": {},
+                "base_character": None,
+            },
+            "CH_HERO_YOUNG": {
+                "name": "Young David",
+                "role": "protagonist flashback",
+                "era": "past",
+                "age_group": "20s",
+                "build": "slender youthful",
+                "face_shape": "narrow angular jaw, clean-shaven",
+                "hair": "full thick dark brown hair",
+                "skin_tone": "warm light olive",
+                "age_markers": "smooth youthful skin",
+                "default_wardrobe": "plain gray hoodie, jeans",
+                "default_side": "right",
+                "default_hands": {},
+                "base_character": "CH_HERO",
+            },
+        },
+        "locations": {
+            "BG_KITCHEN": {
+                "name": "Hero kitchen",
+                "kind": "interior",
+                "furniture_lock": "fridge far left, window mid-left, oak table center-right",
+                "negative_furniture": "no kitchen island, no extra tables, no extra counters",
+                "default_sides": {"CH_HERO": "right", "CH_NEIGHBOR": "left"},
+                "lighting": "cool morning daylight from left window",
+                "derived_from": None,
+                "derived_change": "",
+                "crop_zones": {
+                    "left": [0.0, 0.08, 0.45, 0.72],
+                    "center": [0.22, 0.14, 0.56, 0.72],
+                    "right": [0.50, 0.10, 0.48, 0.72],
+                },
+            },
+            "BG_HOUSE": {
+                "name": "Hero house exterior",
+                "kind": "exterior_street",
+                "furniture_lock": "two-story colonial house set back behind green lawn and sidewalk",
+                "negative_furniture": "",
+                "default_sides": {"CH_HERO": "right"},
+                "lighting": "overcast afternoon daylight",
+                "derived_from": None,
+                "derived_change": "",
+                "crop_zones": {},
+            },
+            "BG_HOUSE_EXPANDED": {
+                "name": "Hero house with guest wing",
+                "kind": "exterior_street",
+                "furniture_lock": "same colonial house with new guest wing added on right side",
+                "negative_furniture": "",
+                "default_sides": {"CH_HERO": "right"},
+                "lighting": "overcast afternoon daylight",
+                "derived_from": "BG_HOUSE",
+                "derived_change": "single-story guest wing on the right side matching siding and roof",
+                "crop_zones": {},
+            },
+        },
+        "objects": {
+            "OBJ_ENVELOPE": {
+                "name": "White envelope",
+                "description": "plain sealed white letter envelope, completely blank",
+                "owner": "CH_HERO",
+            }
+        },
+    }
+
+
+class TestPolicyAndStyle(unittest.TestCase):
+    def test_compresses_4407_char_style_under_target(self):
+        long_style = " ".join(
+            f"Clean crisp editorial 2D illustration rule {i} with consistent flat shading and warm muted tones."
+            for i in range(60)
+        )
+        self.assertGreater(len(long_style), 4000)
+        compressed = compile_style_lock(long_style, max_chars=STYLE_TARGET_MAX)
+        self.assertLessEqual(len(compressed), STYLE_TARGET_MAX)
+        self.assertGreater(len(compressed), 500)
+
+    def test_channel_policy_respects_presets_and_vertical(self):
+        p_static = from_eff({"brief_motion": "static", "frame": "16:9"}, raw_style="Flat ink style.")
+        self.assertEqual(p_static.allowed_motions, ("ST",))
+        self.assertTrue(p_static.is_static_only)
+
+        p_shorts = from_eff({"frame": "9:16"}, raw_style="Bold flat style.")
+        self.assertTrue(p_shorts.vertical)
+        self.assertNotIn("PL", p_shorts.allowed_motions)
+        self.assertNotIn("PR", p_shorts.allowed_motions)
+        self.assertEqual(p_shorts.max_hold, 4.0)
+
+        p_renderer = from_eff({"brief_text_overlays": 1}, raw_style="Clean vector style.")
+        self.assertEqual(p_renderer.figure_mode, "renderer_overlay")
+
+        p_anim = from_eff({"animate_enabled": 1, "animate_seconds": 45}, raw_style="Editorial.")
+        self.assertTrue(p_anim.animate_enabled)
+        self.assertEqual(p_anim.animate_seconds, 45)
+
+
+class TestBibleValidation(unittest.TestCase):
+    def test_valid_bible_passes(self):
+        faults = validate_bible(_sample_bible(), narration="He put the bill in his shirt pocket.")
+        self.assertEqual(faults, [])
+
+    def test_detects_pocket_wardrobe_mismatch(self):
+        b = _sample_bible()
+        b["characters"]["CH_HERO"]["default_wardrobe"] = "plain blue tee, jeans"
+        faults = validate_bible(b, narration="He slipped the bill into his shirt pocket.")
+        self.assertTrue(any("pocket" in f.lower() for f in faults))
+
+    def test_detects_clone_silhouette_templates(self):
+        b = _sample_bible()
+        b["characters"]["CH_CLONE"] = dict(b["characters"]["CH_HERO"], name="Bob", base_character=None)
+        faults = validate_bible(b)
+        self.assertTrue(any("similar" in f.lower() for f in faults))
+
+
+class TestCompilerAndGates(unittest.TestCase):
+    def test_balances_lopsided_zi_zo_ratios(self):
+        policy = from_eff({"brief_motion": "zooms_only"}, raw_style="Editorial illustration.")
+        cues = _make_cues(20, dur_s=3.0)
+        shots = [{"cues": str(i), "scene": 1, "type": "SCN", "motion": "ZI"} for i in range(1, 21)]
+        balanced = balance_motions(shots, policy, cues=cues)
+        zi = sum(1 for s in balanced if s["motion"] == "ZI")
+        zo = sum(1 for s in balanced if s["motion"] == "ZO")
+        self.assertEqual(zi, 10)
+        self.assertEqual(zo, 10)
+
+    def test_routes_crop_variants_and_stays_under_2420_chars(self):
+        style = "Clean editorial 2D ink and flat color illustration. " * 22
+        policy = from_eff({"brief_motion": "zooms_only"}, raw_style=style)
+        bible = _sample_bible()
+        cues = _make_cues(6, dur_s=4.0)
+        shots = [
+            {
+                "cues": "1", "scene": 1, "type": "SCN", "motion": "ZI",
+                "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [
+                    {"id": "CH_NEIGHBOR", "side": "left", "posture": "seated", "expression": "tense", "hands": "holding envelope"},
+                    {"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "calm", "hands": "resting on table"},
+                ],
+                "props": ["OBJ_ENVELOPE"],
+                "action": "Gary slides the blank envelope toward David across the oak table",
+                "figure_overlay": "$18,700",
+            },
+            {
+                "cues": "2", "scene": 1, "type": "CU", "motion": "ZO",
+                "camera_setup": "CU_REACTION", "location": "BG_KITCHEN", "zone": "right",
+                "blocking": [
+                    {"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "surprised", "hands": ""},
+                ],
+                "props": [],
+                "action": "David looks down at the table in quiet surprise",
+                "figure_overlay": None,
+            },
+            {
+                "cues": "3-4", "scene": 1, "type": "SCN", "motion": "ZI",
+                "camera_setup": "TWO_SHOT_MEDIUM", "location": "BG_HOUSE", "zone": "center",
+                "blocking": [
+                    {"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "steady", "hands": ""},
+                ],
+                "props": [],
+                "action": "David stands on the concrete sidewalk looking back at his house",
+                "figure_overlay": None,
+            },
+            {
+                "cues": "5-6", "scene": 1, "type": "SCN", "motion": "ZO",
+                "camera_setup": "OTS_LEFT_TO_RIGHT", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [
+                    {"id": "CH_NEIGHBOR", "side": "left", "posture": "seated", "expression": "awkward", "hands": ""},
+                    {"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "composed", "hands": ""},
+                ],
+                "props": [],
+                "action": "David responds steadily across the table",
+                "figure_overlay": None,
+            },
+        ]
+        sl = compile_shotlist(shots, bible, policy, cues=cues)
+        # Verify crop variants were routed
+        self.assertIn("BG_KITCHEN_CU_RIGHT", sl["images"][1]["refs"])
+        self.assertIn("BG_KITCHEN_MED_CENTER", sl["images"][3]["refs"])
+        # Verify exterior physical-sense guard and transparent overlay
+        self.assertIn("never in the asphalt road", sl["images"][2]["prompt"].lower())
+        self.assertIn("$18,700", sl["images"][0]["prompt"])
+        self.assertIn("transparent background", sl["images"][0]["prompt"].lower())
+        # Verify EVERY image fits inside 2,420 chars combined
+        for im in sl["images"]:
+            total = len(sl["style"]) + 1 + len(im["prompt"])
+            self.assertLessEqual(total, FLOW_MAX_CHARS)
+        # Verify gates pass cleanly (with non-strict opening for 6-cue test)
+        faults = check_shotlist(sl, cues, policy, bible=bible, strict_opening=False)
+        self.assertEqual(faults, [])
+
+    def test_gates_catch_era_mixing_wardrobe_conflict_and_road_standing(self):
+        policy = from_eff({}, raw_style="Flat style.")
+        bible = _sample_bible()
+        cues = _make_cues(1, dur_s=4.0)
+        bad_sl = {
+            "style": "Flat style.",
+            "refs": {"CH_HERO": None, "CH_HERO_YOUNG": None},
+            "shots": [{"cues": "1", "asset": "S01_01_SCN_ZI.png", "scene": "S01", "motion": "ZI"}],
+            "images": [{
+                "file": "S01_01_SCN_ZI.png",
+                "refs": ["CH_HERO", "CH_HERO_YOUNG"],
+                "prompt": "Centered shot on the right side. David (CH_HERO) wearing a chunky sweater stands in the middle of the road beside Young David (CH_HERO_YOUNG).",
+            }],
+        }
+        faults = check_shotlist(bad_sl, cues, policy, bible=bible, strict_opening=False)
+        joined = " | ".join(faults).lower()
+        self.assertIn("contradictory", joined)
+        self.assertIn("past/young", joined)
+        self.assertIn("sweater", joined)
+        self.assertIn("road", joined)
+
+    def test_exterior_ref_prompt_has_no_beige_void_and_derived_edits_base(self):
+        bible = _sample_bible()
+        ext_p = kind_ref_prompt("BG", "BG_HOUSE", bible["locations"]["BG_HOUSE"])
+        self.assertIn("FULL-BLEED EXTERIOR", ext_p)
+        self.assertIn("NO blank, beige", ext_p)
+        der_p = kind_ref_prompt("BG", "BG_HOUSE_EXPANDED", bible["locations"]["BG_HOUSE_EXPANDED"])
+        self.assertIn("Edit of reference (BG_HOUSE)", der_p)
+
+
+class TestRefsPipelineAndAudit(unittest.TestCase):
+    def test_ffmpeg_crop_and_duplicate_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            refs_dir = Path(tmp) / "refs"
+            refs_dir.mkdir()
+            base = refs_dir / "BG_KITCHEN.png"
+            dup = refs_dir / "CH_DUP.png"
+            # Generate a 640x360 testsrc image via ffmpeg (no Pillow needed)
+            r = subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+                 "-i", "testsrc=duration=1:size=640x360:rate=1",
+                 "-frames:v", "1", str(base)],
+                capture_output=True,
+            )
+            self.assertEqual(r.returncode, 0)
+            dup.write_bytes(base.read_bytes())
+
+            dupes = find_duplicate_refs(refs_dir)
+            self.assertEqual(len(dupes), 1)
+            self.assertEqual(dupes[0]["kind"], "exact")
+
+            sl = {"images": [{"file": "S01_01_CU_ZI.png", "refs": ["BG_KITCHEN_CU_RIGHT"]}]}
+            crops = generate_location_crops(refs_dir, sl, bible=_sample_bible())
+            self.assertEqual(crops["created"], ["BG_KITCHEN_CU_RIGHT"])
+            self.assertTrue((refs_dir / "BG_KITCHEN_CU_RIGHT.png").is_file())
+
+    def test_visual_audit_requeue_moves_flagged_png(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            img_dir = pdir / "images"
+            img_dir.mkdir()
+            bad = img_dir / "S01_01_SCN_ZI.png"
+            good = img_dir / "S01_02_SCN_ZO.png"
+            bad.write_bytes(b"bad")
+            good.write_bytes(b"good")
+            res = queue_regeneration(pdir, ["S01_01_SCN_ZI.png"])
+            self.assertEqual(res["moved"], ["S01_01_SCN_ZI.png"])
+            self.assertFalse(bad.exists())
+            self.assertTrue(good.exists())
+
+
+class TestRunnerEndToEnd(unittest.TestCase):
+    def test_run_director_with_fake_transport(self):
+        bible = _sample_bible()
+        cues = _make_cues(4, dur_s=4.0)
+        policy = from_eff({"brief_motion": "zooms_only"}, raw_style="Flat editorial style.")
+
+        def fake_ask(step: str, prompt: str) -> str:
+            if step.startswith("bible"):
+                return "```json\n" + json.dumps(bible) + "\n```"
+            return "```json\n" + json.dumps({
+                "shots": [
+                    {
+                        "cues": "1-2", "scene": 1, "type": "SCN", "motion": "ZI",
+                        "camera_setup": "TWO_SHOT_MEDIUM", "location": "BG_KITCHEN", "zone": "center",
+                        "blocking": [
+                            {"id": "CH_NEIGHBOR", "side": "left", "posture": "seated", "expression": "calm", "hands": ""},
+                            {"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "focused", "hands": ""},
+                        ],
+                        "props": ["OBJ_ENVELOPE"],
+                        "action": "Gary hands the blank envelope to David",
+                        "figure_overlay": "$850",
+                    },
+                    {
+                        "cues": "3-4", "scene": 1, "type": "CU", "motion": "ZO",
+                        "camera_setup": "CU_REACTION", "location": "BG_KITCHEN", "zone": "right",
+                        "blocking": [
+                            {"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "thoughtful", "hands": ""},
+                        ],
+                        "props": [],
+                        "action": "David considers the blank envelope carefully",
+                        "figure_overlay": None,
+                    },
+                ]
+            }) + "\n```"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run_director(tmp, cues, policy, fake_ask)
+            self.assertEqual(res.scorecard["shots"], 2)
+            self.assertTrue(res.scorecard["budget_ok"])
+            self.assertTrue((Path(tmp) / "production_bible.json").is_file())
+            self.assertTrue((Path(tmp) / "director_breakdown.json").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

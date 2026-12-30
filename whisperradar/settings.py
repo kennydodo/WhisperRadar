@@ -693,13 +693,23 @@ SPEC.append({
             "shotlist stay visible and unchanged.",
 })
 
+SPEC.append({
+    "key": "show_legacy_stage5", "type": "bool", "default": False,
+    "label": "Show legacy Stage 5 planners",
+    "help": "Off (default): Stage 5 shows only the unified Flow Director "
+            "workflow. On: also shows the legacy Storyboard, Plan v2, Lean "
+            "pacing planner, Elements/Beats, and old Shotlist-with-judge boxes. "
+            "Nothing is deleted either way.",
+})
+
 SPEC_BY_KEY = {entry["key"]: entry for entry in SPEC}
 
 # The settings page renders these groups in order; a key missing from every
 # group lands in "Other", so adding a SPEC entry can never hide it.
 GROUPS: list[tuple[str, list[str]]] = [
-    ("Simple mode", ["simple_mode", "lean_script", "show_storyboard",
-                     "show_plan2", "show_lean_shots", "show_shotlist"]),
+    ("Simple mode", ["simple_mode", "lean_script", "show_legacy_stage5",
+                     "show_storyboard", "show_plan2", "show_lean_shots",
+                     "show_shotlist"]),
     ("LLM", ["llm_default", "producer_llm_provider", "llm_fallback_provider",
              "ai33_api_key", "ai33_base_url"]),
     ("Auto Run", [

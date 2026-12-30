@@ -1095,6 +1095,117 @@
         {% endif %}
       </details>
       {% endif %}
+      {# ==== UNIFIED FLOW DIRECTOR (Stage 5 default) ==== #}
+      <div id="flow-director-panel" style="border:1px solid var(--border); background:var(--panel2); border-radius:8px; padding:14px 16px; margin:12px 0">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px">
+          <b style="font-size:15px">Flow Director</b>
+          <span class="badge on" style="font-size:11px">Google Flow &middot; unified</span>
+          {% if director_bible_exists %}<span style="font-size:11px; color:var(--green); border:1px solid var(--green); border-radius:10px; padding:1px 8px">production_bible.json ready</span>{% endif %}
+          {% if not show_legacy_stage5 %}<span class="muted" style="font-size:11px">&middot; Legacy Stage 5 planners hidden (<a href="/settings">Settings</a>)</span>{% endif %}
+        </div>
+        {% if director_policy %}
+        <div class="muted" style="font-size:12px; line-height:1.6; margin-bottom:10px; padding:8px 10px; border:1px solid var(--border); border-radius:6px; background:var(--panel)">
+          <b>Active channel policy:</b>
+          Frame <b>{{ director_policy.frame }}</b> &middot;
+          Model <b>{{ director_policy.flow_model }}</b> &middot;
+          Style <b>{{ director_policy.style_chars }}</b> chars (&rarr; <b>{{ director_policy.prompt_budget }}</b> chars/prompt free of {{ director_policy.flow_limit }}) &middot;
+          Holds <b>{% if director_policy.min_hold %}{{ '%g' % director_policy.min_hold }}-{% else %}&le;{% endif %}{{ '%g' % director_policy.max_hold }}s</b> (real SRT) &middot;
+          Opening 60s target <b>{{ director_policy.opening_min_shots }}+</b> shots &middot;
+          Motion <b>{{ director_policy.allowed_motions|join('/') }}</b> &middot;
+          Types <b>{{ director_policy.allowed_types|join('/') }}</b> &middot;
+          Figures <b>{{ director_policy.figure_mode }}</b> &middot;
+          Density <b>{{ director_policy.visual_density }}</b>
+          {% if director_policy.animate_enabled %} &middot; Veo opening <b>{{ director_policy.animate_seconds }}s</b>{% endif %}
+        </div>
+        {% endif %}
+        <form id="director-form" method="post" action="/studio/{{ prod['id'] }}/director/run" style="display:flex; flex-direction:column; gap:10px"
+              onsubmit="return wrConfirmSubmit(this, 'Run Flow Director? Pass 1 locks distinct silhouettes, wardrobes, and 180-deg set geography. Pass 2 breaks down real SRT cues. Pass 3 compiles budget-locked Google Flow prompts. Pass 4 runs all 18 gates.')">
+          <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap">
+            <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; margin:0">
+              <span class="muted">Transport</span>
+              <select name="transport" id="dir-transport" style="min-width:210px">
+                <option value="webchat" selected>Web chat (z.ai / DeepSeek / Claude / ChatGPT)</option>
+                <option value="api">API provider</option>
+              </select>
+            </label>
+            <label id="dir-webchat-wrap" style="display:flex; flex-direction:column; gap:4px; font-size:12px; margin:0">
+              <span class="muted">Chat site</span>
+              <select name="writer" id="dir-writer" style="min-width:190px">
+                <option value="zai">z.ai</option>
+                <option value="deepseek_writer">DeepSeek</option>
+                <option value="chatgpt">ChatGPT</option>
+              </select>
+            </label>
+            {% if providers %}
+            <label id="dir-api-wrap" style="display:none; flex-direction:column; gap:4px; font-size:12px; margin:0">
+              <span class="muted">API model</span>
+              {{ provider_select('shots') }}
+            </label>
+            {% endif %}
+          </div>
+          <div id="dir-webchat-opts" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:12px"></div>
+          <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap; padding-top:4px">
+            <button type="submit" class="green" {{ 'disabled' if job.running or not srt else '' }}>{{ 'Working...' if job.running else 'Plan with Flow Director' }}</button>
+            <label style="font-size:12px; margin:0; cursor:pointer" title="Stops after Pass 1 (production_bible.json) so you can review characters, wardrobes, and set layouts before shot breakdown."><input type="checkbox" name="pause_after_bible" value="1"> Pause after Bible for review</label>
+          </div>
+        </form>
+        <script>
+          (function () {
+            var form = document.getElementById('director-form');
+            var sel = document.getElementById('dir-transport');
+            var wcWrap = document.getElementById('dir-webchat-wrap');
+            var apiWrap = document.getElementById('dir-api-wrap');
+            var wcOpts = document.getElementById('dir-webchat-opts');
+            function moveExtra() {
+              if (!wcOpts) return;
+              // Keep any site-specific controls injected by _webchat_extra.html neatly on Row 2
+              form.querySelectorAll('.wc-extra, [data-wc-extra]').forEach(function (el) {
+                if (el.parentNode !== wcOpts) wcOpts.appendChild(el);
+              });
+            }
+            function sync() {
+              var isApi = sel && sel.value === 'api';
+              if (wcWrap) wcWrap.style.display = isApi ? 'none' : 'flex';
+              if (wcOpts) wcOpts.style.display = isApi ? 'none' : 'flex';
+              if (apiWrap) {
+                apiWrap.style.display = isApi ? 'flex' : 'none';
+                apiWrap.querySelectorAll('select').forEach(function (s) { s.disabled = !isApi; });
+              }
+              if (wcWrap) {
+                wcWrap.querySelectorAll('select').forEach(function (s) { s.disabled = isApi; });
+              }
+              // Hide any sibling webchat model/thinking row injected next to Chat site
+              form.querySelectorAll('span.wc-opts, .wc-model-row').forEach(function (el) {
+                el.style.display = isApi ? 'none' : '';
+              });
+            }
+            if (sel) {
+              sel.addEventListener('change', sync);
+              setTimeout(function () { moveExtra(); sync(); }, 50);
+              sync();
+            }
+          })();
+        </script>
+        {% if director_scorecard %}
+        <div style="margin-top:10px; padding:8px 10px; border:1px solid var(--border); border-radius:6px; background:var(--panel); font-size:12px">
+          <b>Pre-flight scorecard:</b>
+          <b>{{ director_scorecard.shots }}</b> shots &middot;
+          <b>{{ director_scorecard.images }}</b> images &middot;
+          Style+prompt max <b style="color:{{ 'var(--green)' if director_scorecard.budget_ok else 'var(--red)' }}">{{ director_scorecard.max_total_chars }}/{{ director_scorecard.flow_limit }}</b> chars &middot;
+          Max hold <b>{{ director_scorecard.max_hold_s }}s</b> &middot;
+          ZI/ZO <b>{{ director_scorecard.zi_count }}/{{ director_scorecard.zo_count }}</b> &middot;
+          Opening 60s <b>{{ director_scorecard.opening_shots }}</b> shots &middot;
+          Refs <b>{{ director_scorecard.refs_count }}</b> &middot;
+          <b style="color:{{ 'var(--green)' if director_scorecard.fault_count == 0 else 'var(--red)' }}">{{ director_scorecard.fault_count }} fault(s)</b>
+          {% if director_scorecard.faults %}
+          <ul style="margin:6px 0 0 18px; color:var(--red)">
+            {% for f in director_scorecard.faults[:8] %}<li>{{ f }}</li>{% endfor %}
+          </ul>
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
+      {% if show_legacy_stage5 %}
       {% if show_storyboard %}
       <details class="substep" data-key="storyboard" {{ 'open' if simple_mode else '' }} style="border:1px solid var(--border); background:var(--panel2); border-radius:8px; padding:12px 14px; margin:12px 0">
         <summary style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px; cursor:pointer">
@@ -1305,6 +1416,7 @@
       </div>
         </div>
       </details>
+      {% endif %}
       {% endif %}
       {% endif %}
       <form method="post" action="/studio/{{ prod['id'] }}/shotlist/save">
@@ -1526,6 +1638,25 @@
       <template id="thumbtpl">{{ thumb('__NAME__') }}</template>
       {% if not images %}
       <div class="muted" id="noimages" style="margin-bottom:8px">No images yet. Render the shotlist through Renderly or upload your own (plan the shots at the shotlist stage first).</div>
+      {% endif %}
+      {% if images and visual_audit_checks %}
+      <details class="substep" data-key="visualaudit" style="border:1px solid var(--border); background:var(--panel2); border-radius:8px; padding:12px 14px; margin:12px 0">
+        <summary style="cursor:pointer"><b>Post-Generation Visual Audit Checklist</b> <span class="muted" style="font-size:12px">&middot; flag bad renders to regenerate only those cards</span></summary>
+        <div class="muted" style="font-size:12px; margin:6px 0 8px">
+          Check rendered images against: {% for k, lbl in visual_audit_checks %}<b>{{ lbl }}</b>{% if not loop.last %} &middot; {% endif %}{% endfor %}.
+        </div>
+        <form method="post" action="/studio/{{ prod['id'] }}/director/audit/requeue"
+              onsubmit="return wrConfirmSubmit(this, 'Move ticked images into images_rejected/ so Render images regenerates only them?')">
+          <div style="display:flex; flex-wrap:wrap; gap:6px; max-height:200px; overflow-y:auto; margin-bottom:8px">
+            {% for name in images %}
+            <label style="font-size:12px; border:1px solid var(--border); border-radius:4px; padding:2px 6px; white-space:nowrap">
+              <input type="checkbox" name="flag_file" value="{{ name }}"> {{ name }}
+            </label>
+            {% endfor %}
+          </div>
+          <button type="submit" class="secondary" {{ 'disabled' if job.running else '' }}>Queue flagged shots for regeneration</button>
+        </form>
+      </details>
       {% endif %}
       </div>
       <aside id="imgpanel" hidden>

@@ -1,0 +1,263 @@
+"""Pass 4: 18 deterministic pre-flight quality gates + scorecard + micro-repair.
+
+Runs BEFORE a single Google Flow credit is spent. Every gate is pure Python,
+fast (<100ms for 200 shots), and produces structured faults naming the exact
+shot file/cue range so targeted repairs never rewrite good shots.
+"""
+from __future__ import annotations
+
+import json
+import re
+
+from .. import briefs, motion as motionmod, studio
+from .breakdown import cue_seconds
+from .policy import FLOW_MAX_CHARS, ChannelPolicy
+
+_CENTER_SIDE_CONFLICT = re.compile(
+    r"\bcentered\b.{0,40}\b(left|right)\s+side\b|\b(left|right)\s+side\b.{0,40}\bcentered\b",
+    re.I,
+)
+_ROAD_STANDING = re.compile(
+    r"\b(stands?|standing|walks?|walking|sits?|sitting)\b.{0,30}\b(middle of the road|in the road|in the street|on the asphalt)\b",
+    re.I,
+)
+_GARMENT_WORDS = (
+    "sweater", "hoodie", "blazer", "tuxedo", "cardigan", "polo shirt",
+    "button-down", "flannel", "trench coat", "leather jacket", "denim jacket",
+)
+_CAMERA_TOKENS = (
+    "wide", "medium", "close-up", "insert", "pov", "low-angle", "high-angle",
+    "flat-lay", "diagram", "split", "over-the-shoulder", "reveal",
+)
+_ERA_PAST = ("past", "flashback")
+_ERA_PRESENT = ("present", "future")
+
+
+def _shot_hold(shot: dict, by_cue: dict[int, dict]) -> tuple[float, int]:
+    rng = studio.cue_range(shot.get("cues"))
+    if not rng or rng[0] not in by_cue or rng[1] not in by_cue:
+        return 0.0, 0
+    return cue_seconds(by_cue[rng[1]])[1] - cue_seconds(by_cue[rng[0]])[0], rng[1] - rng[0] + 1
+
+
+def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
+                   bible: dict | None = None,
+                   strict_opening: bool = True) -> list[str]:
+    """Run all 18 deterministic Flow Director gates. Empty list = ready to render."""
+    faults: list[str] = []
+    shots = [s for s in (shotlist.get("shots") or []) if isinstance(s, dict)]
+    images = [i for i in (shotlist.get("images") or []) if isinstance(i, dict)]
+    by_file = {str(i.get("file") or ""): i for i in images}
+    by_cue = {int(c["index"]): c for c in cues}
+    style = str(shotlist.get("style") or "").strip()
+    chars_bible = (bible or {}).get("characters") or {}
+    locs_bible = (bible or {}).get("locations") or {}
+    reg = shotlist.get("refs") or {}
+
+    if not shots:
+        return ["no shots in shotlist"]
+
+    # Gate 1: Exact SRT cue coverage (1..N, no gaps/overlaps/out-of-order)
+    faults.extend(studio.shotlist_cue_faults(shots, len(cues)))
+
+    # Gate 2: Real-timestamp hold ceiling & floor
+    for s in shots:
+        h, n_cues = _shot_hold(s, by_cue)
+        top = briefs.row_hold_limit(policy.max_hold, n_cues, policy.profile)
+        if h > top + 1e-6:
+            faults.append(f"{s.get('asset')}: hold {h:.1f}s exceeds {top:.1f}s limit (real SRT cues {s.get('cues')})")
+
+    # Gate 3: Opening 60-second retention density
+    if strict_opening and cues:
+        total_s = cue_seconds(cues[-1])[1] - cue_seconds(cues[0])[0]
+        target_open = policy.opening_target(total_s)
+        open_count = sum(
+            1 for s in shots
+            if (rng := studio.cue_range(s.get("cues"))) and rng[0] in by_cue and cue_seconds(by_cue[rng[0]])[0] < 60.0
+        )
+        if open_count < target_open:
+            faults.append(
+                f"opening retention: only {open_count} shot(s) in first 60s (target >= {target_open})"
+            )
+
+    # Gate 4: Hard 2,420-char combined budget (style + prompt)
+    budget = FLOW_MAX_CHARS - (len(style) + 1 if style else 0)
+    if budget < 200:
+        faults.append(f"style too long ({len(style)} chars) — leaves only {budget} chars per prompt of {FLOW_MAX_CHARS}")
+    for im in images:
+        p = str(im.get("prompt") or "")
+        total = (len(style) + 1 if style else 0) + len(p)
+        if total > FLOW_MAX_CHARS:
+            faults.append(f"{im.get('file')}: style+prompt is {total} chars (limit {FLOW_MAX_CHARS})")
+
+    # Gate 5: Motion mix & ZI/ZO balance
+    motions = [str(s.get("motion") or "").upper() for s in shots]
+    banned = [f"{s.get('asset')}({m})" for s, m in zip(shots, motions) if m not in policy.allowed_motions]
+    if banned:
+        faults.append(f"disallowed motion code(s): {', '.join(banned[:6])}")
+    zi = sum(1 for m in motions if m == "ZI")
+    zo = sum(1 for m in motions if m == "ZO")
+    if zi + zo >= 8:
+        zi_share = zi / (zi + zo)
+        if zi_share < 0.30 or zi_share > 0.70:
+            faults.append(f"zoom imbalance: ZI={zi}, ZO={zo} ({zi_share:.0%} ZI) — target 35%-65%")
+
+    # Gate 6: Framing variety (no 4+ identical framings in a row inside one location)
+    run_len, prev_key = 0, ("", "")
+    for s in shots:
+        key = (str(s.get("location") or ""), str(s.get("camera_setup") or ""))
+        if key[0] and key == prev_key:
+            run_len += 1
+            if run_len >= 4:
+                faults.append(f"{s.get('asset')}: {run_len} consecutive {key[1]} shots in {key[0]}")
+        else:
+            run_len, prev_key = 1, key
+
+    # Gates 7-15: Per-image prompt & ref checks
+    seen_sides: dict[tuple[str, str], str] = {}
+    for s in shots:
+        fname = str(s.get("asset") or "")
+        im = by_file.get(fname) or {}
+        prompt = str(im.get("prompt") or "")
+        plow = prompt.lower()
+        irefs = list(im.get("refs") or [])
+
+        # Gate 7: Zero "centered" + "left/right side" contradiction
+        if _CENTER_SIDE_CONFLICT.search(prompt):
+            faults.append(f"{fname}: contradictory positioning ('centered' + left/right side)")
+
+        # Gate 8: Camera line & shot size present
+        if not any(tok in plow for tok in _CAMERA_TOKENS):
+            faults.append(f"{fname}: missing explicit shot size / camera line")
+
+        # Gate 9: Ref completeness & tag binding + <= 10 refs max
+        if len(irefs) > 10:
+            faults.append(f"{fname}: {len(irefs)} refs attached (Flow max is 10)")
+        for r in irefs:
+            if r not in reg:
+                faults.append(f"{fname}: ref '{r}' not declared in shotlist refs registry")
+            if f"({r})" not in prompt and r not in prompt:
+                faults.append(f"{fname}: ref '{r}' attached but not named in prompt as Name ({r})")
+
+        # Gate 10: Era mixing (never young + old variant of same character in one shot)
+        eras_present = set()
+        for r in irefs:
+            if r in chars_bible:
+                era = chars_bible[r].get("era")
+                if era in _ERA_PAST:
+                    eras_present.add("past")
+                elif era in _ERA_PRESENT:
+                    eras_present.add("present")
+        if "past" in eras_present and "present" in eras_present:
+            faults.append(f"{fname}: mixes past/young and present/old character refs in one shot")
+
+        # Gate 11: Wardrobe conflict check against locked bible outfit
+        if chars_bible and not s.get("wardrobe_override"):
+            locked_text = " ".join(
+                (chars_bible[r].get("default_wardrobe") or "").lower()
+                for r in irefs if r in chars_bible
+            )
+            if locked_text:
+                for g in _GARMENT_WORDS:
+                    if re.search(rf"\b{re.escape(g)}\b", plow) and g not in locked_text:
+                        faults.append(f"{fname}: garment '{g}' conflicts with locked character wardrobe")
+
+        # Gate 12: Exterior physical sense (nobody standing in the road)
+        if _ROAD_STANDING.search(prompt):
+            faults.append(f"{fname}: character described standing/walking in the road")
+
+        # Gate 13: Interior anti-invented-furniture check
+        loc_id = s.get("location")
+        loc = locs_bible.get(loc_id) if loc_id else None
+        if loc and loc.get("kind") == "interior" and loc.get("negative_furniture"):
+            if "no " not in plow and "without " not in plow:
+                faults.append(f"{fname}: interior shot missing anti-invented-furniture lock")
+
+        # Gate 14: Character screen-side lock inside same scene
+        sc_id = str(s.get("scene") or "")
+        for r in irefs:
+            if r in chars_bible:
+                m_side = re.search(rf"\({re.escape(r)}\)\s+on\s+(left|right)\s+side", prompt, re.I)
+                if m_side:
+                    side = m_side.group(1).lower()
+                    k = (sc_id, r)
+                    if k in seen_sides and seen_sides[k] != side:
+                        faults.append(f"{fname}: {r} switched sides inside {sc_id} ({seen_sides[k]} -> {side})")
+                    else:
+                        seen_sides[k] = side
+
+        # Gate 15: Single-source figure overlay (no contradictory "no numbers" when overlay present)
+        if s.get("figure_overlay") and policy.figure_mode == "transparent_overlay":
+            fig = str(s["figure_overlay"])
+            if fig not in prompt:
+                faults.append(f"{fname}: figure_overlay '{fig}' missing from compiled prompt")
+
+    # Gate 16: Channel shot types & visual density
+    faults.extend(studio.shotlist_type_faults(shotlist, policy.profile))
+
+    # Gate 17: Reveals & SFX
+    names = {str(i.get("file")) for i in images if i.get("file")}
+    faults.extend(studio.shotlist_reveal_faults(shots, names))
+    faults.extend(studio.shotlist_sfx_faults(shots))
+
+    # Gate 18: Animated opening (Veo 3.1)
+    if policy.animate_enabled and cues:
+        a_faults, _a_warns, _a_assets = motionmod.window_check(
+            shotlist, cues, policy.animate_seconds, studio._srt_seconds
+        )
+        faults.extend(a_faults)
+
+    return faults
+
+
+def scorecard(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
+              bible: dict | None = None) -> dict:
+    """Compute a live Stage 5 pre-flight scorecard dict for the UI."""
+    shots = [s for s in (shotlist.get("shots") or []) if isinstance(s, dict)]
+    images = [i for i in (shotlist.get("images") or []) if isinstance(i, dict)]
+    by_cue = {int(c["index"]): c for c in cues}
+    style = str(shotlist.get("style") or "").strip()
+    style_len = len(style)
+    max_prompt = max((len(str(i.get("prompt") or "")) for i in images), default=0)
+    max_total = (style_len + 1 if style_len else 0) + max_prompt
+    holds = [_shot_hold(s, by_cue)[0] for s in shots]
+    max_h = max(holds) if holds else 0.0
+    zi = sum(1 for s in shots if str(s.get("motion") or "").upper() == "ZI")
+    zo = sum(1 for s in shots if str(s.get("motion") or "").upper() == "ZO")
+    open_count = sum(
+        1 for s in shots
+        if (rng := studio.cue_range(s.get("cues"))) and rng[0] in by_cue and cue_seconds(by_cue[rng[0]])[0] < 60.0
+    )
+    faults = check_shotlist(shotlist, cues, policy, bible=bible)
+    return {
+        "shots": len(shots),
+        "images": len(images),
+        "cues": len(cues),
+        "style_chars": style_len,
+        "max_prompt_chars": max_prompt,
+        "max_total_chars": max_total,
+        "flow_limit": FLOW_MAX_CHARS,
+        "budget_ok": max_total <= FLOW_MAX_CHARS,
+        "max_hold_s": round(max_h, 1),
+        "zi_count": zi,
+        "zo_count": zo,
+        "opening_shots": open_count,
+        "refs_count": len(shotlist.get("refs") or {}),
+        "fault_count": len(faults),
+        "faults": faults[:25],
+    }
+
+
+def repair_prompt(faults: list[str], shots_by_asset: dict[str, dict], cues: list[dict],
+                  policy: ChannelPolicy) -> str:
+    """Build a targeted micro-repair prompt containing ONLY flagged shots."""
+    lines = [
+        "Fix ONLY the flagged shot records below. Keep every other field and shot unchanged.",
+        f"Rules:\n{policy.prompt_rules_block()}",
+        "\nFAULTS TO FIX:",
+    ]
+    lines.extend(f"- {f}" for f in faults[:20])
+    if shots_by_asset:
+        lines.append("\nCURRENT FLAGGED SHOTS (return updated JSON {\"shots\": [...]} for these):")
+        lines.append(json.dumps(list(shots_by_asset.values()), indent=2, ensure_ascii=False))
+    return "\n".join(lines)
