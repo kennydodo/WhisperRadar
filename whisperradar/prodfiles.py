@@ -27,7 +27,7 @@ from pathlib import Path
 GROUPS = {
     "flow": ("flowbatch.json", "flow_prepare.json", "flowbatch_refs.json",
              "flowbatch_recover.json", "refs_generated.json", "refs_project.json",
-             "refs_titles.json"),
+             "refs_titles.json", "flow_assets.json"),
     "motion": ("motion_job.json", "motion_report.json"),
     "packaging": ("packaging_plan.json", "packaging.json", "publish_kit.json", "title.txt",
                   "titles.txt", "description.txt", "keywords.txt", "first_comment.txt", "thumbnails"),

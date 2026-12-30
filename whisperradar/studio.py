@@ -6,6 +6,7 @@ or by hand (paste text / upload files) - the human stays in charge.
 
 import contextvars
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -2417,7 +2418,8 @@ ORIGINALS_DIR = image_versions.ORIGINALS_DIR
 
 def flow_asset_of(repo: Path, pid: int, image: Path) -> dict:
     """{"url", "title"} FlowBatch recorded for this picture, from its run state
-    (the newest entry of the render and edit jobs that saved this file)."""
+    (the newest entry of the render and edit jobs that saved this file), else
+    from what was remembered in the production folder."""
     best: dict = {}
     for job_name in (f"wr-{pid}", f"wr-{pid}-edit"):
         try:
@@ -2433,7 +2435,43 @@ def flow_asset_of(repo: Path, pid: int, image: Path) -> dict:
             if stamp >= best.get("stamp", ""):
                 best = {"stamp": stamp, "url": entry.get("assetUrl"),
                         "title": entry.get("assetTitle")}
-    return best
+    if best.get("url") or best.get("title"):
+        return best
+    return _read_flow_assets(image.parent.parent).get(image.name) or {}
+
+
+FLOW_ASSETS_FILE = "flow_assets.json"
+
+
+def _read_flow_assets(pdir: Path) -> dict:
+    try:
+        data = json.loads(prodfiles.path(pdir, FLOW_ASSETS_FILE)
+                          .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def remember_flow_assets(pdir: Path, repo: Path, pid: int) -> None:
+    """Keep the Flow link of every rendered picture in the production folder.
+    FlowBatch's run state only holds the items of its latest run, so without
+    this the next run drops the links of the pictures already made."""
+    try:
+        state = json.loads((repo / "state" / f"wr-{pid}.json")
+                           .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    known = _read_flow_assets(pdir)
+    before = dict(known)
+    for entry in (state.get("items") or {}).values():
+        if not (entry.get("assetUrl") or entry.get("assetTitle")):
+            continue
+        for f in entry.get("files") or []:
+            known[Path(str(f)).name] = {"url": entry.get("assetUrl"),
+                                        "title": entry.get("assetTitle")}
+    if known != before:
+        prodfiles.wpath(pdir, FLOW_ASSETS_FILE).write_text(
+            json.dumps(known, indent=2), encoding="utf-8")
 
 
 def edit_ref_choices(pdir: Path, name: str) -> list[dict]:
@@ -2481,6 +2519,7 @@ def run_flowbatch_edit(cfg, pid_dir: Path, pid: int, name: str,
     shot = next((i for i in data.get("images", [])
                  if isinstance(i, dict) and i.get("file") == name), {})
     repo = flowbatch_dir(cfg)
+    remember_flow_assets(pid_dir, repo, pid)
     asset = image_versions.current_asset(pid_dir, name) or flow_asset_of(repo, pid, image)
     image_versions.keep_current(pid_dir, name, asset)
     versions_dir = image_versions.folder(pid_dir, name)
@@ -2497,11 +2536,27 @@ def run_flowbatch_edit(cfg, pid_dir: Path, pid: int, name: str,
             "sourceImagePath": str(original if original.is_file() else image),
             "refs": [r["name"] for r in chosen],
             "editRefPaths": [str(r["path"]) for r in chosen]}
+    job_refs = {r["name"]: str(r["path"]) for r in chosen}
+    if not (asset.get("url") or asset.get("title")):
+        # Flow cannot be asked for this picture: upload it and change that copy
+        _safe_log(log, f"FlowBatch: no Flow link for {name}; uploading it")
+        source = Path(item["sourceImagePath"])
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()[:10]
+        notes = [f"Reference {n} is {r['name']}: use it for how that looks."
+                 for n, r in enumerate(chosen, start=2)]
+        item = {"file": version,
+                "prompt": " ".join(
+                    ["Edit reference 1, the existing picture. Keep its composition,",
+                     "setting, camera angle and visual style unless the change asks",
+                     "otherwise."] + notes + [f"Change: {instruction}"]),
+                "refs": [{"name": "EDIT_SOURCE", "path": str(source),
+                          "uploadName": f"{Path(name).stem}_edit_source_{digest}"}]
+                        + [r["name"] for r in chosen]}
     job = {"name": f"wr-{pid}-edit",
            "outputsDir": str(versions_dir),
            "originalsDir": str(pid_dir / ORIGINALS_DIR),
            "projectUrl": url, "refMode": "reuse",
-           "refs": {r["name"]: str(r["path"]) for r in chosen},
+           "refs": job_refs,
            "defaults": {"mode": "image", "agent": False, "aspectRatio": aspect,
                         "outputs": 1, "refMode": "reuse",
                         "model": flow_images_model(cfg, pid)},
@@ -2961,7 +3016,9 @@ def run_flowbatch_recover(cfg, pid_dir: Path, pid: int,
                    f"project from {source}, upscale tier {tier} - nothing "
                    f"will be generated")
     _safe_log(log, "$ " + " ".join(cmd))
+    remember_flow_assets(pid_dir, repo, pid)   # recover rewrites the state too
     code, tail = _flowbatch_stream(cmd, repo, log, cancel)
+    remember_flow_assets(pid_dir, repo, pid)
     if code != 0:
         text = " ".join(tail).lower()
         if "unknown command" in text:
@@ -3043,6 +3100,7 @@ def _run_imagegen_flowbatch_once(cfg, pid_dir: Path, pid: int,
         raise RuntimeError("Set studio.flowbatch_repo in config.yaml to "
                            "your FlowBatch checkout (and run npm install)")
     repo = flowbatch_dir(cfg)
+    remember_flow_assets(pid_dir, repo, pid)   # before this run rewrites the state
     earlier = adopt_left_behind(pid_dir, repo, pid, log)
     if earlier and not shotlist_missing_images(pid_dir):
         return len(earlier)
@@ -3088,8 +3146,11 @@ def _run_imagegen_flowbatch_once(cfg, pid_dir: Path, pid: int,
         _safe_log(log, f"FlowBatch: {len(names)} image(s), "
                        f"upscale tier {tier}")
         _safe_log(log, "$ " + " ".join(cmd))
-    proc_code, tail = _flowbatch_generate(cfg, pid, cmd, job_path, repo, log,
-                                          cancel)
+    try:
+        proc_code, tail = _flowbatch_generate(cfg, pid, cmd, job_path, repo,
+                                              log, cancel)
+    finally:                                   # a stopped run made pictures too
+        remember_flow_assets(pid_dir, repo, pid)
     if proc_code != 0:
         text = " ".join(tail).lower()
         if THROTTLE_PATTERN.search(text):
