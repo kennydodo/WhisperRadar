@@ -32,7 +32,8 @@ _STATUS_ALIASES = {"flashback": "remembered", "memory": "remembered",
                    "past": "remembered", "future": "planned",
                    "real": "actual", "metaphor": "imagined"}
 EDITABLE = ("starts_with", "scene", "type", "motion", "who", "where", "objects", "status", "action",
-            "framing", "continuity", "positions", "counts", "layout", "screens", "doubt")
+            "framing", "continuity", "positions", "counts", "states", "layout", "versions",
+            "screens", "doubt")
 # short free text; absent when empty; approved. `positions` ("Vernon left, Joe right") and
 # `counts` ("2 bins") are what must stay the same from row to row: the app compares them
 # between neighbouring rows and with the written prompt (context_faults).
@@ -42,7 +43,13 @@ EDITABLE = ("starts_with", "scene", "type", "motion", "who", "where", "objects",
 # back wall, two chairs on the near side; straight counter, staff behind it"). A table that
 # is part of the room's reference IS that table; a close shot shows more of it, never a
 # second one.
-TEXT_OPTIONAL = ("framing", "continuity", "positions", "counts", "layout")
+# `versions` ("Joe: CH_JOE_TEEN; Hazel: CH_HAZEL_OLD") names, per person, WHICH reference
+# (age or period version) this row shows; see person_refs. Only needed where the maps' version
+# metadata cannot settle it. It is part of the approved row, so changing it unapproves the row.
+# `states` is the temporary state or placement of listed objects in THIS row ("Joe's phone:
+# face down; legal pad: open"): one value per object. It is not part of what the object IS
+# (its owner and design are in its name and reference), so no state needs a reference image.
+TEXT_OPTIONAL = ("framing", "continuity", "positions", "counts", "states", "layout", "versions")
 # names of people who are only SHOWN INSIDE a screen or a photo (a picture on a phone), not in
 # the room. They need their own reference like anyone in the image, so they are cast and
 # attached like `who`, and the prompt must name them.
@@ -244,6 +251,29 @@ def row_hash(row: dict) -> str:
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
 
 
+# What a row's approval covers, field by field. `compiled_fields` keeps a short hash of each at
+# the time the prompt was written, so a later edit can be named, and so refreshing a row's
+# fingerprint can tell a changed RECORD (its prompt may now be wrong) from a changed note.
+RECORD_FIELDS = ("who", "where", "status", "action", "objects") + TEXT_OPTIONAL + LIST_OPTIONAL
+NOTE_ONLY_FIELDS = ("framing", "continuity")      # composition notes: the prompt keeps its facts
+
+
+def field_hashes(row: dict) -> dict:
+    """{field: short hash} of every approved field the row has a value for."""
+    out = {}
+    for k in RECORD_FIELDS:
+        v = row.get(k)
+        if v:
+            out[k] = hashlib.sha1(json.dumps(v, ensure_ascii=False).encode("utf-8")).hexdigest()[:8]
+    return out
+
+
+def changed_fields(row: dict, before: dict) -> list[str]:
+    """The approved fields whose value is not the one the prompt was written for."""
+    now = field_hashes(row)
+    return [k for k in RECORD_FIELDS if now.get(k) != (before or {}).get(k)]
+
+
 def note_for(row: dict) -> str:
     """The judge-only note a shot carries: who, where, status."""
     bits = [", ".join(row.get("who") or []) or "nobody",
@@ -364,6 +394,7 @@ def check_rows(rows, cues, allowed, cap_s, tol, profile=None, allow_reveal=False
                             f"something new (a reaction, a result, a different person in "
                             f"focus).")
     faults.extend(layout_faults(rows, [f"row {i}" for i in range(1, len(rows) + 1)]))
+    faults.extend(state_row_faults(rows, [f"row {i}" for i in range(1, len(rows) + 1)]))
     return starts, ranges, faults, warnings
 
 
@@ -442,6 +473,12 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         '- "counts" (optional, one short phrase): how many of a thing are visible when the '
         'number matters ("2 bins"). Keep it the same in every row of the same place unless the '
         'narration changes it.\n'
+        '- "states" (optional, one short phrase per object, separated by ";"): the temporary '
+        'state or placement of a listed object in THIS row when it matters ("Joe\'s phone: '
+        'face down; legal pad: open"). A phone, laptop or tablet has one orientation: screen '
+        'toward the viewer (face up) or turned away (face down). The state is not part of the '
+        'object (its owner and design are in its name and reference), so it never needs a '
+        'reference of its own. Only objects listed in "objects".\n'
         '- "layout" (optional, at most 240 characters): the furniture of the place, for any '
         'place that has a table, desk or counter the action uses: how many (one table), where '
         'it stands against the walls, where the chairs are, which side is staff and which is '
@@ -510,7 +547,7 @@ def prompt(script: str, elements_md: str, style: str, bible: str, allowed: list[
         '{"rows": [{"starts_with": "...", "scene": 1, "type": "SCN", "motion": "ZI", '
         '"who": ["Name"], "where": "place", "objects": [], "status": "actual", "action": "...", '
         '"framing": "optional", "continuity": "optional", "positions": "optional", '
-        '"counts": "optional", "layout": "optional", "screens": ["optional"]}]}\n'
+        '"counts": "optional", "states": "optional", "layout": "optional", "screens": ["optional"]}]}\n'
         "If you reach your output limit, stop after the last COMPLETE row. When I reply "
         '"continue", output ONLY the remaining rows in a new ```json block, no repetition, '
         "finishing the object.")
@@ -986,8 +1023,332 @@ def carry_over_faults(rows, labels) -> list[str]:
     return out
 
 
+# ---- object states and device orientation -------------------------------------------------
+# A device is shown with its screen toward the viewer or turned away; the prompt says it ONE way.
+# These are phrase checks on the final prompt: they find an orientation that contradicts the
+# row's `states`, or a device given two orientations.
+_TOWARD_PATTERNS = (
+    r"\bface[- ]?up\b",
+    r"\bscreen\s+(?:\w+\s+)?(?:facing|toward|towards|to)\s+(?:the\s+)?(?:viewer|camera|lens)\b",
+    r"\b(?:visible|lit|glowing)\s+screen\b|\bscreen\s+(?:is\s+)?(?:visible|lit|glowing)\b")
+_AWAY_PATTERNS = (
+    r"\bface[- ]?down\b",
+    r"\bscreen\s+(?:\w+\s+){0,2}away\b",
+    r"\bback\s+of\s+(?:the|his|her|their|a|an|its)\s+(?:\w+\s+)?(?:phone|smartphone|laptop|tablet|computer|device)\b",
+    r"\bback\s+(?:\w+\s+)?(?:toward|towards|to|facing)\s+(?:the\s+)?(?:viewer|camera|lens)\b",
+    r"\b(?:hidden\s+screen|screen\s+(?:is\s+)?(?:hidden|not\s+visible))\b")
+_DEVICE_NOUNS = ("phone", "smartphone", "laptop", "tablet", "computer", "calculator")
+
+
+def _orientation_spans(low: str) -> list[tuple[str, str, int]]:
+    """[(kind, text, start)] of the orientation phrases in `low` that are not denied."""
+    out = []
+    for kind, pats in (("toward", _TOWARD_PATTERNS), ("away", _AWAY_PATTERNS)):
+        for pat in pats:
+            for m in re.finditer(pat, low):
+                if not _negated(low, m.start()):
+                    out.append((kind, m.group(0), m.start()))
+    return out
+
+
+def orientations(low: str) -> dict:
+    """{"toward"|"away": the matching text} for the orientation phrases in `low` that are not
+    denied ("not face down")."""
+    out: dict = {}
+    for kind, text, _at in _orientation_spans(low):
+        out.setdefault(kind, text)
+    return out
+
+
+def parse_states(text) -> list[tuple[str, str]]:
+    """[(object, state)] from a row's `states` ("Joe's phone: face down; legal pad: open")."""
+    out = []
+    for part in re.split(r"[;\n]", str(text or "")):
+        key, sep, val = part.partition(":")
+        if sep and key.strip() and val.strip():
+            out.append((key.strip(), val.strip()))
+    return out
+
+
+def _state_object(key: str, objects) -> str:
+    """The row's listed object a state is about ("phone" or "Joe's phone" for "Joe's phone")."""
+    k = " ".join(str(key).lower().split())
+    for o in objects or []:
+        ol = " ".join(str(o).lower().split())
+        if ol == k or ol in k or k in ol:
+            return o
+    return ""
+
+
+def state_row_faults(rows, labels) -> list[str]:
+    """`states` may only describe objects the row lists, one state per object."""
+    out = []
+    for n, r in enumerate(rows):
+        seen: dict = {}
+        for key, val in parse_states(r.get("states")):
+            obj = _state_object(key, r.get("objects"))
+            if not obj:
+                out.append(f"{labels[n]}: states describes \"{key}\", which is not one of the "
+                           f"row's objects ({', '.join(r.get('objects') or []) or 'none'}).")
+                continue
+            if obj in seen and seen[obj] != val:
+                out.append(f"{labels[n]}: states gives \"{obj}\" two states (\"{seen[obj]}\" and "
+                           f"\"{val}\"); one object has one state in a row.")
+            seen.setdefault(obj, val)
+    return out
+
+
+def _device_orientations(low: str, noun: str) -> dict:
+    """The orientations the prompt gives the device `noun`. Each phrase belongs to the nearest
+    device word in its sentence (the one before it when equally near), so "a phone face down
+    beside a laptop whose screen is visible" gives the phone one and the laptop the other."""
+    found: dict = {}
+    for sent in re.split(r"(?<=[.!?])\s+|\n", low):
+        hits = [(m.start(), d) for d in _DEVICE_NOUNS
+                for m in re.finditer(r"\b" + d + r"s?\b", sent)]
+        if not any(d == noun for _at, d in hits):
+            continue
+        for kind, text, at in _orientation_spans(sent):
+            nearest = min(hits, key=lambda h: (abs(h[0] - at), h[0] > at))
+            if nearest[1] == noun:
+                found.setdefault(kind, text)
+    return found
+
+
+# ---- the finished prompt against the approved record --------------------------------------
+# Checks on the text the generator receives (the channel style, then the prompt) and on the
+# references attached, against the approved row: who and which version, the place, whose object
+# it is and what state it is in, and the prompt not contradicting itself. They are phrase
+# checks, so each fault names the phrase and the row's own words. Sitting sides (`positions`)
+# are checked elsewhere and not here.
+
+_AGE_RE = re.compile(r"\b(\d{1,3})[- ]year[- ]old\b|\baged?\s+(\d{1,3})\b")
+_STATE_PAIRS = (("open", ("open", "opened")), ("closed", ("closed", "shut")),
+                ("empty", ("empty",)), ("full", ("full", "overflowing")),
+                ("lit", ("lit", "glowing", "switched on")), ("unlit", ("unlit", "dark", "switched off")),
+                ("upright", ("upright", "standing up")),
+                ("tipped", ("tipped over", "overturned", "knocked over", "fallen")),
+                ("folded", ("folded",)), ("unfolded", ("unfolded", "spread out")))
+_OPPOSITE = {"open": "closed", "closed": "open", "empty": "full", "full": "empty",
+             "lit": "unlit", "unlit": "lit", "upright": "tipped", "tipped": "upright",
+             "folded": "unfolded", "unfolded": "folded"}
+
+
+def _state_sides(text: str, noun: str) -> dict:
+    """{side: phrase} of the state words that stand next to `noun` in `text` (within two words,
+    either order, not denied)."""
+    out: dict = {}
+    n = r"\b" + re.escape(noun) + r"(?:s|es)?\b"
+    for side, words in _STATE_PAIRS:
+        for w in words:
+            for pat in (r"\b" + re.escape(w) + r"\s+(?:[a-z'-]+\s+){0,2}" + n,
+                        n + r"\s+(?:(?:is|are|was|lies|lay|stands|sits|stays|remains|left)\s+)?(?:[a-z'-]+\s+){0,1}"
+                        + re.escape(w) + r"\b"):
+                for m in re.finditer(pat, text):
+                    if not _negated(text, m.start()):
+                        out.setdefault(side, m.group(0))
+    return out
+
+
+def _owner_of(obj: str) -> str:
+    m = re.match(r"(?i)^(\w+)['\u2019]s\s+", str(obj).strip())
+    return m.group(1) if m else ""
+
+
+def record_faults(rows, names, prompts_by_n: dict, characters: dict | None = None,
+                  ref_versions: dict | None = None, locations: dict | None = None,
+                  style: str = "") -> list[str]:
+    """The finished prompt against the approved row (see the block comment above): the age a
+    prompt gives a person against the age of the version the row attaches, another place the
+    prompt shows instead of the row's, another person's name on an owned object, and an
+    object shown in two opposite states or in one other than the row's `states`."""
+    faults = []
+    for n, (r, nm) in enumerate(zip(rows, names), 1):
+        prompt = str((prompts_by_n.get(n) or {}).get("prompt", ""))
+        if not prompt.strip():
+            continue
+        low = prompt.lower()
+        said = " ".join(str(r.get(k) or "") for k in ("action", "where", "continuity")).lower()
+        # person and version: a number the prompt gives next to a person against the age of the
+        # version this row attaches (explicit `age` metadata only, never guessed from names)
+        for w in people(r):
+            refs, problem = person_refs(r, w, (characters or {}).get(w) or [], ref_versions)
+            ages = {x: (ref_versions or {}).get(x, {}).get("age") for x in refs}
+            ages = {x: a for x, a in ages.items() if a}
+            if problem or len(ages) != 1:
+                continue
+            ref, age = next(iter(ages.items()))
+            tag = "|".join([re.escape(w.lower())] + [re.escape(x.lower()) for x in
+                                                      (characters or {}).get(w) or []])
+            for sent in re.split(r"(?<=[.!?])\s+|\n", low):
+                own = [m.start() for m in re.finditer(r"\b(?:" + tag + r")\b", sent)]
+                if not own:
+                    continue
+                others = [m.start() for x in people(r) if x != w
+                          for m in re.finditer(r"\b" + re.escape(x.lower()) + r"\b", sent)]
+                for m in _AGE_RE.finditer(sent):
+                    got = m.group(1) or m.group(2)
+                    mine = [a for a in own if a < m.start()]
+                    if not mine or got == str(age):
+                        continue
+                    if any(mine[-1] < o < m.start() for o in others):
+                        continue                      # the nearest name before it is someone else's
+                    faults.append(f"{nm}: the prompt gives {w} the age {got} (\"{m.group(0)}\"), "
+                                  f"but the version this row attaches ({ref}) is age {age}.")
+        # place: another known place of the production shown instead of this row's
+        own_where = str(r.get("where") or "").lower()
+        for other in sorted(locations or {}):
+            ol = str(other).lower()
+            if not ol or ol == own_where or not (locations or {}).get(other):
+                continue
+            ow = set(re.findall(r"[a-z]{4,}", ol)) - set(_GENERIC_PLACE_WORDS)
+            if not ow or ow & set(re.findall(r"[a-z]{4,}", own_where)) or \
+                    any(re.search(r"\b" + re.escape(w) + r"\b", said) for w in ow):
+                continue
+            hit = next((w for w in sorted(ow) if re.search(
+                r"\b" + re.escape(w) + r"(?:s|es)?\b", low)), "")
+            if hit:
+                faults.append(f"{nm}: the row is set in \"{r.get('where')}\", but the prompt "
+                              f"shows \"{hit}\" ({other}), another place of this production. "
+                              "Keep this row's place only.")
+        # ownership: an owned object named with a different owner
+        objs = list(r.get("objects") or [])
+        for o in objs:
+            owner = _owner_of(o)
+            head = _object_head(o)
+            if not owner or not head or sum(1 for x in objs if _object_head(x) == head) > 1:
+                continue
+            for m in re.finditer(r"\b([a-z]+)['\u2019]s\s+(?:[a-z-]+\s+){0,2}" + re.escape(head)
+                                 + r"(?:s|es)?\b", low):
+                who = m.group(1)
+                known = {str(c).split()[0].lower() for c in (characters or {})} | \
+                    {x.split()[0].lower() for x in people(r)}
+                if who != owner.lower() and who in known:
+                    faults.append(f"{nm}: the prompt gives the {head} to {who.title()} "
+                                  f"(\"{m.group(0)}\"), but the row's object is \"{o}\".")
+        # state: an object shown two ways, or not the way the row's `states` say
+        declared = {}
+        for key, val in parse_states(r.get("states")):
+            obj = _state_object(key, objs)
+            if obj:
+                declared[obj] = val.lower()
+        for o in objs:
+            head = _object_head(o)
+            if not head or head in _DEVICE_NOUNS or sum(1 for x in objs if _object_head(x) == head) > 1:
+                continue
+            sides = _state_sides(low, head)
+            if len(sides) > 1 and any(_OPPOSITE.get(a) == b for a in sides for b in sides):
+                a, b = next((a, b) for a in sides for b in sides if _OPPOSITE.get(a) == b)
+                faults.append(f"{nm}: the prompt shows the {head} both \"{sides[a]}\" and "
+                              f"\"{sides[b]}\". An object has one state in a row"
+                              + (f"; the row says: {declared[o]}." if o in declared else "."))
+                continue
+            want = declared.get(o)
+            if want:
+                for side in sides:
+                    mine = _state_sides(f"{want} {head}", head)
+                    if mine and side not in mine and any(_OPPOSITE.get(side) == k for k in mine):
+                        faults.append(f"{nm}: the row's states say {o}: {declared[o]}, but the "
+                                      f"prompt shows \"{sides[side]}\". Use the row's.")
+    return faults
+
+
+def add_declared_states(prompt: str, row: dict) -> str:
+    """The prompt with the row's declared device orientation written in, from the record, when
+    the prompt says nothing about that device's orientation ("Joe's phone lies face down."). A
+    prompt that already gives the device an orientation, right or wrong, is left alone: a
+    contradiction is reported by state_faults, never patched over. Two devices of one kind in
+    a row are left to their own wording."""
+    out = str(prompt or "")
+    if not out.strip():
+        return out
+    objs = list(row.get("objects") or [])
+    for key, val in parse_states(row.get("states")):
+        obj = _state_object(key, objs)
+        noun = _object_head(obj) if obj else ""
+        if noun not in _DEVICE_NOUNS or sum(1 for o in objs if _object_head(o) == noun) > 1:
+            continue
+        if len(orientations(val.lower())) != 1 or _device_orientations(out.lower(), noun):
+            continue
+        sentence = f"{obj[:1].upper()}{obj[1:]} {val.strip().rstrip('.')}."
+        out = out.rstrip() + ("" if out.rstrip().endswith((".", "!", "?")) else ".") + " " + sentence
+    return out
+
+
+def state_faults(rows, names, prompts_by_n: dict, style: str = "") -> list[str]:
+    """The prompt against the row's device states: a device has one orientation, the one the
+    row's `states` give, and the prompt says it. Two devices of one kind in a row are left to
+    their own states. `style` is the channel style the generator receives in front of the
+    prompt: a device orientation it gives must agree with the prompt too."""
+    faults = []
+    for n, (r, nm) in enumerate(zip(rows, names), 1):
+        prompt_low = str((prompts_by_n.get(n) or {}).get("prompt", "")).lower()
+        if not prompt_low:
+            continue
+        low = (str(style or "").lower() + "\n" + prompt_low) if str(style or "").strip() \
+            else prompt_low
+        objs = list(r.get("objects") or [])
+        states = parse_states(r.get("states"))
+        for noun in _DEVICE_NOUNS:
+            devs = [o for o in objs if _object_head(o) == noun]
+            if len(devs) > 1:
+                continue
+            shown = _device_orientations(low, noun)
+            declared = ""
+            if devs:
+                for key, val in states:
+                    if _state_object(key, devs) and len(orientations(val.lower())) == 1:
+                        declared = next(iter(orientations(val.lower())))
+                        said = val
+            if len(shown) > 1:
+                faults.append(f"{nm}: the prompt gives the {noun} two orientations "
+                              f"(\"{shown['toward']}\" and \"{shown['away']}\"). A device has one: "
+                              f"say it once{f', as the row says: {said}' if declared else ''}.")
+            elif declared and shown and declared not in shown:
+                faults.append(f"{nm}: the row's states say {devs[0]}: {said}, but the prompt "
+                              f"says \"{next(iter(shown.values()))}\". Use the row's.")
+            elif declared and not shown:
+                faults.append(f"{nm}: the row's states say {devs[0]}: {said}; the prompt must "
+                              f"say so in words next to the {noun}.")
+    return faults
+
+
+# words that may stand before an object name without making it a different object
+_PROP_FILLER = frozenset((
+    "a", "an", "the", "his", "her", "their", "its", "my", "your", "our", "of", "and", "with",
+    "some", "one", "two", "three", "four", "five", "six", "pair", "both", "each", "every",
+    "another", "other", "same", "old", "new", "small", "large", "big", "little", "spare",
+    "extra", "single", "worn", "rusty", "shiny", "heavy", "open", "closed", "broken",
+    "empty", "full"))
+
+
+def prop_shown(name: str, ref: str, low: str) -> str:
+    """How the lower-cased prompt `low` shows the prop `name` (whose reference is `ref`):
+    "named" (its whole multi-word name, or a bare name whose word before it belongs to the
+    reference), "bare" (a one-word name with nothing before it that changes its meaning), or
+    "" (not shown). A one-word name behind another noun is a different thing: "calculator
+    keys" and "keyboard keys" are not the door keys, "door keys" is when the reference is
+    the door keys."""
+    n = str(name or "").strip().lower()
+    if not n:
+        return ""
+    own = set(re.findall(r"[a-z]+", n)) | set(re.findall(r"[a-z]+", str(ref).lower()))
+    one_word = len(re.findall(r"[a-z]+", n)) == 1
+    found = ""
+    for m in re.finditer(r"\b" + re.escape(n) + r"(?:s|es)?\b", low):
+        if not one_word:
+            return "named"
+        mod = re.search(r"([a-z']+)\s+$", low[:m.start()])
+        word = mod.group(1) if mod else ""
+        if not word or word in _PROP_FILLER:
+            found = found or "bare"
+        elif word in own:
+            return "named"
+    return found
+
+
 def context_faults(rows, names, prompts_by_n: dict, characters: dict | None = None,
-                   objects: dict | None = None, row_refs=None) -> list[str]:
+                   objects: dict | None = None, row_refs=None, style: str = "") -> list[str]:
     """What the approved rows declare against what the prompts say, and against each other:
     a prop the row does not list but the prompt shows (it has a reference), a listed prop the
     prompt never shows, a side or a count that differs from `positions` / `counts`, and
@@ -1006,10 +1367,13 @@ def context_faults(rows, names, prompts_by_n: dict, characters: dict | None = No
                 continue
             if any(o.lower() in d for d in dlow):          # "phone" inside the listed "Joe's phone"
                 continue
-            if re.search(r"\b" + re.escape(o.lower()) + r"(?:s|es)?\b", low):
+            how = prop_shown(o, ref, low)
+            if how:
+                hint = (f" A bare \"{o}\" can mean something else: if it is another thing, "
+                        f"write it with its own word (\"calculator {o}\").") if how == "bare" else ""
                 faults.append(f"{nm}: the prompt shows \"{o}\" ({ref}), which the approved row "
                               f"does not list in objects. Add it to the row (and its reference), "
-                              f"or take it out of the prompt.")
+                              f"or take it out of the prompt.{hint}")
         faults.extend(furniture_layout_faults(r, nm, low))
         # a listed prop the prompt never shows
         for o in declared:
@@ -1061,6 +1425,7 @@ def context_faults(rows, names, prompts_by_n: dict, characters: dict | None = No
             elif not seen and num > 1:
                 faults.append(f"{nm}: the approved row has {num} {noun}s; the prompt never "
                               f"shows them.")
+    faults.extend(state_faults(rows, names, prompts_by_n, style))
     faults.extend(carry_over_faults(rows, names))
     return faults
 
@@ -1100,19 +1465,31 @@ def shotlist_context_faults(sb: dict, data: dict) -> list[str]:
     if not pairs:
         return faults
     chars, locs, objs = sb.get("characters"), sb.get("locations"), sb.get("objects")
+    rv = sb.get("ref_versions")
     mrows = [r for r, _ in pairs]
     names = [r["asset"] for r in mrows]
     by_n = {n: {"prompt": str(i.get("prompt") or "")} for n, (_, i) in enumerate(pairs, 1)}
     refs = [list(i.get("refs") or []) for _, i in pairs]
     faults += consistency_faults(mrows, names, by_n, chars, refs)
-    faults += context_faults(mrows, names, by_n, chars, objs, refs)
+    style = str(data.get("style") or "")
+    faults += context_faults(mrows, names, by_n, chars, objs, refs, style)
+    faults += version_faults(mrows, names, chars, rv)
+    faults += record_faults(mrows, names, by_n, chars, rv, locs, style)
     for r, i in pairs:
-        want = expected_refs(r, chars, locs, objs)
+        want = expected_refs(r, chars, locs, objs, rv)
         have = list(i.get("refs") or [])
         missing = [x for x in want if x not in have]
         if missing:
             faults.append(f"{r['asset']}: the approved maps attach {', '.join(missing)} to this "
                           f"row and the shotlist image does not carry it.")
+        # a place or person the row does not have (a kitchen reference on a pharmacy row).
+        # Only OBJ_ may be extra: the prompt writer adds those on its own (final_refs).
+        extra = [x for x in have if x not in want and str(x).startswith(("BG_", "CH_"))]
+        if extra:
+            faults.append(f"{r['asset']}: the shotlist image carries {', '.join(extra)}, which the "
+                          f"approved maps do not attach to this row (place: "
+                          f"{(r.get('where') or 'none').strip()}; people: "
+                          f"{', '.join(people(r)) or 'none'}). Remove it, or correct the row.")
     return faults
 
 
@@ -1189,6 +1566,8 @@ def refresh_reviewed(sb: dict, data: dict) -> dict:
     compiled = dict(sb.get("compiled") or {})
     recorded = dict(sb.get("compiled_refs") or {})
     chars, locs, objs = sb.get("characters"), sb.get("locations"), sb.get("objects")
+    rv = sb.get("ref_versions")
+    snap = dict(sb.get("compiled_fields") or {})
     faults = shotlist_context_faults(dict(sb, approved=True), data)
     by_asset: dict = {}
     for f in faults:
@@ -1199,24 +1578,37 @@ def refresh_reviewed(sb: dict, data: dict) -> dict:
         a = r.get("asset")
         if a not in stale:
             continue
+        changed = ([k for k in changed_fields(r, snap[a]) if k not in NOTE_ONLY_FIELDS]
+                   if a in snap else [])
         if a not in imgs:
             held[a] = [f"{a}: the shotlist has no image for this row."]
+        elif changed:
+            # the record changed after the prompt was written: the saved prompt cannot be
+            # accepted as written for the new record just because it passes the phrase checks
+            held[a] = [f"{a}: the row's {', '.join(changed)} changed after its prompt was "
+                       "written, so the prompt is not accepted as it stands. Write the prompt "
+                       "again for this row (the prompt stage)."]
         elif by_asset.get(a):
             held[a] = by_asset[a]
         else:
             refresh.append(a)
             compiled[a] = row_hash(r)
+            if a in snap:
+                snap[a] = field_hashes(r)
             if a in recorded or sb.get("compiled_refs") is not None:
-                recorded[a] = expected_refs(r, chars, locs, objs)
-    return {"refresh": refresh, "held": held, "compiled": compiled, "compiled_refs": recorded}
+                recorded[a] = expected_refs(r, chars, locs, objs, rv)
+    return {"refresh": refresh, "held": held, "compiled": compiled, "compiled_refs": recorded,
+            "compiled_fields": snap}
 
 
-def write_fingerprints(pdir, compiled: dict, compiled_refs: dict) -> bool:
+def write_fingerprints(pdir, compiled: dict, compiled_refs: dict, compiled_fields=None) -> bool:
     """Store refreshed fingerprints and nothing else (rows, maps and prompts stay as they
     are). False when the storyboard file cannot be read."""
     def apply(d):
         d["compiled"] = dict(compiled)
         d["compiled_refs"] = dict(compiled_refs)
+        if compiled_fields:
+            d["compiled_fields"] = dict(compiled_fields)
     return _rw(pdir, apply)
 
 
@@ -1268,6 +1660,21 @@ PROMPT_REVIEW_CRITERIA = (
     "spatial relationship is not needed to understand it; fix: a medium close-up or "
     "close-up that names the face, the action and the prop. Do not flag a wide shot the row's "
     "`framing` asks for or one the narration needs (an arrival, a distance, who stands where).\n"
+    "11. PERSON VERSION: when PERSON VERSIONS is given below, the version a row shows is the "
+    "one its `versions` names, else the one whose `when` fits its `status` (remembered = past, "
+    "actual = present). The age, build and clothes the prompt gives a person, and the reference "
+    "attached, must be that version's. Say which person, which version the row needs and what "
+    "the prompt shows instead.\n"
+    "12. OBJECT STATE AND DEVICE ORIENTATION: every entry of the row's `states` is shown once, "
+    "as written, on that object; a phone, laptop or tablet has ONE orientation (screen toward "
+    "the viewer, or turned away); an object has one state (open or closed, not both); an "
+    "owned object (\"Marisol's phone\") keeps its owner. A state is placement: it never "
+    "needs its own reference.\n"
+    "13. ONE INSTRUCTION: the prompt is sent right after the CHANNEL VISUAL STYLE, as one text. "
+    "Flag a prompt that contradicts itself or that style (two places, two ages for one person, "
+    "an object in two states, a wide shot and a close-up of the same subject). Do not flag "
+    "`positions` or sides here. For every fault name the row, the exact words and the row "
+    "field they disagree with.\n"
     "Do not fault style, length or phrasing. Reply with ONE ```json block: {\"pass\": true|false, "
     "\"faults\": [{\"n\": ROW_NUMBER, \"problem\": \"what is wrong\", \"fix\": \"the "
     "corrected detail\"}]}. \"faults\" is empty when every row is right; \"pass\" is true only "
@@ -1305,7 +1712,7 @@ def ref_definitions_block(ref_defs, wanted=None) -> str:
 
 def prompt_review_prompt(rows, ranges, cues, names, by_n, row_refs=None,
                          channel_context: str = "", style: str = "", bible: str = "",
-                         ref_defs=None) -> str:
+                         ref_defs=None, ref_versions=None) -> str:
     """The independent review of finished prompts: the approved rows next to what was
     written, so the reviewer can see who does what to whom. The writer's own checks are
     not shown to it. The reviewer gets the same context as the writer (every approved note,
@@ -1330,6 +1737,11 @@ def prompt_review_prompt(rows, ranges, cues, names, by_n, row_refs=None,
     if (bible or "").strip():
         ctx += "\n\nCHARACTER / REFERENCE BIBLE:\n" + bible.strip()
     ctx += ref_definitions_block(ref_defs, used if row_refs else None)
+    if ref_versions:
+        ctx += ("\n\nPERSON VERSIONS (reference: when it is shown, age):\n"
+                + "\n".join(f"- {k}: {v.get('when')}" + (f", age {v['age']}" if v.get("age") else "")
+                            for k, v in sorted(ref_versions.items())
+                            if not row_refs or k in used))
     return PROMPT_REVIEW_CRITERIA + ctx + "\n\nROWS:\n" + "\n".join(lines) + "\n"
 
 
@@ -1395,6 +1807,10 @@ def prompts_prompt(rows: list[dict], ranges, cues, style: str, bible: str,
         "each person's and prop's side in words next to its name, exactly as given; when it has `counts` "
         "(how many of a thing), writes that number in front of the thing. Never a different "
         "side or number, and the same wording as the row before when it is the same place.\n"
+        "- When the row has `states` (an object's temporary state, for example \"Joe's phone: face "
+        "down\"), writes each state once, in words next to that object, exactly as given. A "
+        "phone, laptop or tablet has ONE orientation in the prompt: never describe it two ways "
+        "(face up and the back toward the viewer). A state is placement, not a new object.\n"
         "- When the row has `layout`, writes ONE short sentence in the prompt that states that "
         "room: the number of tables, desks or counters and where they stand, where the chairs "
         "are, which side is staff and which customers. Describe the arrangement you want; do "
@@ -1498,6 +1914,25 @@ CLOSE_UP_OPENING = re.compile(r"\s*(?:an?\s+)?(?:(?:extreme|tight|medium)\s+)?cl
 MEDIUM_CLOSE_OPENING = re.compile(r"\s*(?:an?\s+)?medium\s+close[- ]?up\b")
 
 
+# words of a place name that say WHERE IN a place, not WHICH place: "pharmacy counter" and
+# "kitchen counter" share "counter", so "counter" alone never shows either one
+_GENERIC_PLACE_WORDS = frozenset((
+    "counter", "table", "desk", "room", "area", "side", "corner", "front", "back", "floor",
+    "wall", "inside", "outside", "near", "behind", "above", "below", "next", "with", "from",
+    "that", "this", "into", "onto", "over", "area", "space", "zone", "part"))
+
+
+def place_shown(where, low: str) -> bool:
+    """True when the lower-cased prompt `low` shows the row's place. Whole words only
+    ("counter" is not "countersunk"), and the words that name WHICH place count before the
+    generic ones; a place made only of generic words falls back to all of its words."""
+    words = re.findall(r"[a-z]{4,}", str(where or "").lower())
+    if not words:
+        return True
+    key = [w for w in words if w not in _GENERIC_PLACE_WORDS] or words
+    return any(re.search(r"\b" + re.escape(w) + r"(?:s|es)?\b", low) for w in key)
+
+
 def consistency_faults(rows, names, prompts_by_n: dict[int, dict],
                        characters: dict | None = None, row_refs=None) -> list[str]:
     """Faults naming the asset: the prompt must keep the approved casting and place."""
@@ -1519,8 +1954,7 @@ def consistency_faults(rows, names, prompts_by_n: dict[int, dict],
         if miss:
             faults.append(f"{nm}: the approved storyboard has {', '.join(miss)} in this image; "
                           f"the prompt must name them.")
-        place = [w for w in re.findall(r"[a-z]{4,}", (r.get("where") or "").lower())]
-        if place and not any(w in low for w in place):
+        if not place_shown(r.get("where"), low):
             faults.append(f"{nm}: the approved place ({r['where']}) is not shown in the prompt.")
         typ = str(r.get("type") or "").upper()
         opens_close = bool(CLOSE_UP_OPENING.match(low))
@@ -1550,6 +1984,22 @@ def consistency_faults(rows, names, prompts_by_n: dict[int, dict],
                 faults.append(f"{nm}: \"continues\" {c} itself continues another row; point at the "
                               f"first row of the run.")
     return faults
+
+
+def accept_corrections(fixed: dict, targeted, meta: dict | None = None,
+                       known_defs: dict | None = None) -> tuple[dict, list[int], dict]:
+    """What a correction reply may change. A correction names the rows it was asked about:
+    an entry for any other row is dropped (its prompt, refs and flags stay as they were), and
+    a reference definition the reply restates is not allowed to replace the one already in
+    use. Returns (accepted entries, the row numbers dropped, accepted metadata)."""
+    want = {int(n) for n in targeted}
+    accepted = {n: v for n, v in (fixed or {}).items() if n in want}
+    dropped = sorted(n for n in (fixed or {}) if n not in want)
+    out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in (meta or {}).items()}
+    if isinstance(out.get("refPrompts"), dict):
+        have = known_defs or {}
+        out["refPrompts"] = {k: v for k, v in out["refPrompts"].items() if k not in have}
+    return accepted, dropped, out
 
 
 def name_refs(prompt: str, row: dict, refs, characters: dict | None = None,
@@ -1800,12 +2250,126 @@ def apply_maps(form: dict):
     return chars, locs
 
 
-def expected_refs(row: dict, characters: dict, locations: dict, objects: dict | None = None) -> list[str]:
+VERSION_WHEN = ("past", "present", "any")
+# the story time a row's status puts its people in; other statuses (planned, hypothetical,
+# imagined) say nothing about which age is shown
+_WHEN_OF_STATUS = {"remembered": "past", "actual": "present"}
+
+
+def clean_ref_versions(raw) -> dict:
+    """{ref: {"when": "past"|"present"|"any", "age": "15"}} from the reviewed metadata. Only
+    references that say what version they are belong here."""
+    out: dict = {}
+    if not isinstance(raw, dict):
+        return out
+    for ref, v in raw.items():
+        ref = str(ref).strip()
+        if not ref or not isinstance(v, dict):
+            continue
+        when = str(v.get("when") or "any").strip().lower()
+        if when not in VERSION_WHEN:
+            when = "any"
+        entry = {"when": when}
+        age = re.sub(r"\s+", " ", str(v.get("age") or "")).strip()
+        if age:
+            entry["age"] = age
+        out[ref] = entry
+    return out
+
+
+def parse_versions(text) -> dict:
+    """{"joe": "CH_JOE_TEEN"} from a row's `versions` ("Joe: CH_JOE_TEEN; Hazel: CH_HAZEL_OLD")."""
+    out: dict = {}
+    for part in re.split(r"[;\n]", str(text or "")):
+        m = re.match(r"\s*([^:=]+?)\s*[:=]\s*((?:CH|OBJ)_[A-Za-z0-9_]+)\s*\.?\s*$", part, re.I)
+        if m:
+            out[m.group(1).strip().lower()] = m.group(2).upper()
+    return out
+
+
+def format_ref_versions(refs, ref_versions) -> str:
+    """The metadata of these references as the Review page shows it: "CH_JOE_TEEN: past, 15"."""
+    parts = []
+    for ref in refs or []:
+        m = (ref_versions or {}).get(ref)
+        if m:
+            parts.append(f"{ref}: {m['when']}" + (f", {m['age']}" if m.get("age") else ""))
+    return "; ".join(parts)
+
+
+def parse_ref_versions(text) -> dict:
+    """{ref: {"when", "age"}} from "CH_JOE_TEEN: past, 15; CH_JOE_ADULT: present, 40". The
+    time is past, present or any; the age is free text and optional."""
+    raw: dict = {}
+    for part in re.split(r"[;\n]", str(text or "")):
+        m = re.match(r"\s*((?:CH|OBJ)_[A-Za-z0-9_]+)\s*[:=]\s*([A-Za-z]+)\s*(?:[,\s]\s*(.+?))?\s*$", part)
+        if m:
+            raw[m.group(1).upper()] = {"when": m.group(2), "age": m.group(3) or ""}
+    return clean_ref_versions(raw)
+
+
+def apply_ref_versions(form: dict):
+    """The version metadata from the Review page form, or None when the form carries no
+    version cell (nothing is changed then)."""
+    keys = [k for k in form if re.fullmatch(r"ver_\d+", k)]
+    if not keys:
+        return None
+    out: dict = {}
+    for k in sorted(keys, key=lambda x: int(x.split("_")[1])):
+        out.update(parse_ref_versions(form[k]))
+    return out
+
+
+def person_refs(row: dict, name: str, refs, ref_versions=None) -> tuple[list[str], str]:
+    """(the references of this person that THIS row attaches, a problem or ""). A reference
+    without version metadata is always attached, as before. Of those WITH metadata (the age or
+    period versions) exactly one is attached: the one the row names in `versions`, else the
+    one whose `when` matches the row's status (remembered = past, actual = present; "any"
+    fits every row). The choice is never guessed from reference names: when no version, or
+    more than one, fits, nothing of the versions is attached and the problem says why."""
+    refs = [x for x in (refs or []) if x]
+    meta = {x: (ref_versions or {})[x] for x in refs if x in (ref_versions or {})}
+    if not meta:
+        return refs, ""
+    fixed = [x for x in refs if x not in meta]
+    when = _WHEN_OF_STATUS.get(str(row.get("status") or "").lower())
+    chosen = parse_versions(row.get("versions")).get(str(name).strip().lower())
+    if chosen:
+        if chosen not in meta:
+            return fixed, (f"the row's versions name {chosen} for {name}, which is not one of "
+                           f"{name}'s versions ({', '.join(meta)})")
+        w = meta[chosen]["when"]
+        if when and w not in ("any", when):
+            return fixed, (f"the row is {row.get('status')} (story time: {when}) but its "
+                           f"versions name {chosen}, a {w} version of {name}")
+        return fixed + [chosen], ""
+    fits = [x for x, m in meta.items() if when is None or m["when"] in ("any", when)]
+    if len(fits) == 1:
+        return fixed + fits, ""
+    if not fits:
+        return fixed, f"no version of {name} is marked {when}; name one in the row's versions"
+    return fixed, (f"{len(fits)} versions of {name} fit this row ({', '.join(fits)}); name "
+                   f"the one shown in the row's versions")
+
+
+def version_faults(rows, names, characters, ref_versions=None) -> list[str]:
+    """Rows whose person has age or period versions that cannot be resolved to one."""
+    out = []
+    for n, r in enumerate(rows):
+        for w in people(r):
+            _refs, problem = person_refs(r, w, (characters or {}).get(w) or [], ref_versions)
+            if problem:
+                out.append(f"{names[n]}: {problem}.")
+    return out
+
+
+def expected_refs(row: dict, characters: dict, locations: dict, objects: dict | None = None,
+                  ref_versions: dict | None = None) -> list[str]:
     """The reference names the row's image must carry: its people, its place, then its
     recurring objects."""
     out: list[str] = []
     for w in people(row):
-        for ref in (characters or {}).get(w) or []:
+        for ref in person_refs(row, w, (characters or {}).get(w) or [], ref_versions)[0]:
             if ref and ref not in out:
                 out.append(ref)
     bg = ((locations or {}).get((row.get("where") or "").strip()) or "").strip()
@@ -1975,7 +2539,7 @@ def prompt_faults_by_id(faults) -> tuple[dict, list]:
 
 def save(pdir, rows, ranges, style="", faults=(), warnings=(), approved=False,
          compiled=None, characters=None, locations=None, objects=None,
-         compiled_refs=None) -> dict:
+         compiled_refs=None, ref_versions=None, compiled_fields=None) -> dict:
     """characters / locations: the reviewed reference maps. None keeps what the file
     already has; the maps are filled for any new who/where either way."""
     prev = load(pdir) or {}
@@ -1987,6 +2551,11 @@ def save(pdir, rows, ranges, style="", faults=(), warnings=(), approved=False,
         objects = prev.get("objects")
     if compiled_refs is None:
         compiled_refs = prev.get("compiled_refs")
+    if ref_versions is None:
+        ref_versions = prev.get("ref_versions")
+    if compiled_fields is None:
+        compiled_fields = prev.get("compiled_fields")
+    ref_versions = clean_ref_versions(ref_versions)
     lib = library_refs(pdir)
     characters = sync_characters(rows, characters, library=lib)
     locations = sync_locations(rows, locations, library=lib)
@@ -2004,6 +2573,10 @@ def save(pdir, rows, ranges, style="", faults=(), warnings=(), approved=False,
             "prompt_faults": list(prev.get("prompt_faults") or []),
             "prompt_flags": list(prev.get("prompt_flags") or []),
             "flags_ok": list(prev.get("flags_ok") or [])}
+    if ref_versions:                  # only productions that use versions carry the key
+        data["ref_versions"] = ref_versions
+    if compiled_fields:               # per-field fingerprints of the rows' prompts
+        data["compiled_fields"] = dict(compiled_fields)
     path(pdir).write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n",
                           encoding="utf-8")
     return data
@@ -2059,6 +2632,7 @@ def out_of_date(sb: dict) -> list[str]:
     compiled = sb.get("compiled") or {}
     recorded = sb.get("compiled_refs") or {}
     chars, locs, objs = sb.get("characters"), sb.get("locations"), sb.get("objects")
+    rv = sb.get("ref_versions")
     out = []
     for r in sb.get("rows", []):
         a = r.get("asset")
@@ -2066,7 +2640,7 @@ def out_of_date(sb: dict) -> list[str]:
             continue
         if compiled[a] != row_hash(r):
             out.append(a)
-        elif a in recorded and list(recorded[a]) != expected_refs(r, chars, locs, objs):
+        elif a in recorded and list(recorded[a]) != expected_refs(r, chars, locs, objs, rv):
             out.append(a)
     return out
 

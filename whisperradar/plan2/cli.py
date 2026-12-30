@@ -225,7 +225,7 @@ def cmd_export(a) -> int:
     bd = json.loads(bp.read_text(encoding="utf-8"))
     try:
         shotlist, notes = X.export(bd, sents, cues, reg, style=_read(Path(a.production) / "style.md"),
-                                   max_refs=a.max_refs, written=_all_written(out),
+                                   max_refs=a.max_refs, written=_all_written(out, bd),
                                    motion_codes=tuple(getattr(a, "motion_codes", None) or X.DEFAULT_MOTIONS),
                                    branch=getattr(a, "branch", True))
     except ValueError as exc:
@@ -243,9 +243,23 @@ def _written_file(out: Path, n: int) -> Path:
     return out / "written" / f"group_{n:02d}.json"
 
 
-def _all_written(out: Path) -> dict:
+def _all_written(out: Path, bd: dict | None = None) -> dict:
     res: dict = {}
-    for p in sorted((out / "written").glob("group_*.json")) if (out / "written").is_dir() else []:
+    wdir = out / "written"
+    if not wdir.is_dir():
+        return res
+    if bd is not None:
+        shots = [{"id": sh["id"], "scene": sc} for sc in bd.get("scenes", []) for sh in sc.get("shots", [])]
+        for idx, grp in enumerate(W.group_shots(shots), 1):
+            p = _written_file(out, idx)
+            if not p.is_file():
+                continue
+            allowed = {it["id"] for it in grp}
+            for k, v in json.loads(p.read_text(encoding="utf-8")).items():
+                if k in allowed:
+                    res[k] = v
+        return res
+    for p in sorted(wdir.glob("group_*.json")):
         res.update(json.loads(p.read_text(encoding="utf-8")))
     return res
 

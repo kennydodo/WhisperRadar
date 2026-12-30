@@ -114,7 +114,7 @@ def _rev(*rows):
     return json.dumps({"review": list(rows)})
 
 
-GOOD = {"id": "S01_01", "roles_ok": True, "seats_ok": True, "action_ok": True}
+GOOD = {"id": "S01_01", "roles_ok": True, "seats_ok": True, "action_ok": True, "narration_ok": True}
 
 
 def test_a_complete_boolean_review_is_accepted():
@@ -128,6 +128,7 @@ def test_a_complete_boolean_review_is_accepted():
     (_rev({**GOOD, "roles_ok": "false", "note": "x"}), "must be true or false"),
     (_rev({**GOOD, "seats_ok": None}), "must be true or false"),
     (_rev({"id": "S01_01", "roles_ok": True}), "must be true or false"),
+    (_rev({"id": "S01_01", "roles_ok": True, "seats_ok": True, "action_ok": True}), "narration_ok must be true or false"),
     (_rev({**GOOD, "roles_ok": False}), "needs a note"),
     (_rev(GOOD, GOOD), "appears twice"),
 ])
@@ -437,3 +438,20 @@ def test_a_lost_stage_chat_opens_a_new_one_with_the_same_prompt():
 
 def test_stage_names():
     assert [WR.WebAsk.stage_of(n) for n in ("chunk_03", "chunk_03_fix2", "group_02_retry1")] == ["chunk", "chunk", "group"]
+
+
+def test_left_column_on_legal_pad_is_not_misread_as_left_chair():
+    from whisperradar.plan2 import writer as W
+    prompt = (
+        "Refs: faces, clothing from character refs; room ref for walls, windows, lighting and furniture placement "
+        "(reframe closer at the room's own furniture; never duplicate a table or desk behind the subjects); objects "
+        "from own refs. Waist-up medium shot, Colonial Back Deck (BG_COLONIAL_BACK_DECK). Joe (CH_JOE) in left chair "
+        "watches across table; Claire (CH_CLAIRE) in right chair lists repairs down left column of yellow legal pad "
+        "(OBJ_YELLOW_PAD). Lighting: warm evening sunset light. Keep named people, their relative sides, and "
+        "foreground props; add nothing new."
+    )
+    seats = [("left chair", "CH_JOE"), ("right chair", "CH_CLAIRE")]
+    assert W.seat_faults(prompt, seats, ["left chair", "right chair"]) == []
+    # Swapping Joe into the right chair must still fail
+    swapped = prompt.replace("Joe (CH_JOE) in left chair", "Joe (CH_JOE) in right chair")
+    assert W.seat_faults(swapped, seats, ["left chair", "right chair"])

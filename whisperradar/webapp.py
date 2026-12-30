@@ -6177,6 +6177,18 @@ def create_app(cfg) -> Flask:
         return _studio_url(pid, msg="Stopping after the current round - the "
                                     "best result so far will be saved")
 
+    @app.get("/studio/<int:pid>/shotlist/audit")
+    def studio_shotlist_audit(pid):
+        from . import shot_audit
+        pdir = studio.prod_dir(cfg, pid)
+        try:
+            res = shot_audit.audit_production(pdir)
+            return jsonify({"ok": True, **res})
+        except FileNotFoundError:
+            return jsonify({"ok": False, "error": "No saved shotlist.json yet. Save the shotlist first."}), 404
+        except ValueError as e:
+            return jsonify({"ok": False, "error": f"Could not parse shotlist.json: {e}"}), 400
+
     @app.post("/studio/<int:pid>/shotlist/save")
     def studio_shotlist_save(pid):
         pdir = studio.prod_dir(cfg, pid)

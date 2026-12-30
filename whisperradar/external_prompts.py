@@ -880,6 +880,8 @@ def storyboard_judge_prompt(cfg, pid: int,
     maps = {"characters": {k: v for k, v in (sb.get("characters") or {}).items() if v},
             "places": {k: v for k, v in (sb.get("locations") or {}).items() if v},
             "objects": {k: v for k, v in (sb.get("objects") or {}).items() if v}}
+    if sb.get("ref_versions"):      # which reference is the past or the present version of a person
+        maps["versions"] = sb["ref_versions"]
     rows_json = json.dumps({"rows": items, "reference_maps": maps},
                            ensure_ascii=False, indent=1)
     top = briefs.hold_limit(cap, briefs.split_hold_tol(profile))
@@ -892,6 +894,24 @@ def storyboard_judge_prompt(cfg, pid: int,
         f"given: trust it, do not recompute.",
         f"MOTION CODES: only {', '.join(allowed)} are allowed.",
     ]
+    if sb.get("ref_versions"):
+        rules.append(
+            "PERSON VERSIONS: reference_maps.versions says which reference is the past or the "
+            "present version of a person. A remembered row must show the past version and an "
+            "actual row the present one (a row's \"versions\" may name another); report a row "
+            "whose action or time contradicts the version it shows.")
+    if any(isinstance(i, dict) and any(i.get(k) for k in
+                                       ("positions", "counts", "states", "versions", "screens", "layout"))
+           for i in items):
+        rules.append(
+            "PLANNER FIELDS AGAINST THE NARRATION: compare each row's `counts`, `states`, "
+            "`versions`, `screens`, `positions` and `layout` with that row's narration, its "
+            "context_before/context_after and the earlier rows of the same place. A fault is a "
+            "field the narration contradicts: a count that differs, a state the narration "
+            "reverses, a version whose time or age does not fit, a person in `screens` the "
+            "narration puts in the room. A field the narration does not mention is NOT a fault "
+            "when an earlier row of the place carries it; it is unresolved only when two rows "
+            "of one place disagree. Name the row, the field and the narration words.")
     if profile.min_hold:
         rules.append(
             f"MINIMUM HOLD: slow-paced channel, rows are meant to hold {profile.min_hold:g}-"
@@ -950,7 +970,8 @@ def storyboard_judge_prompt(cfg, pid: int,
         "narration or the channel rules rule out, or a continuity that contradicts the row "
         "before it (people swapped sides, an object that moved or changed state for no "
         "reason);\n"
-        "- `positions` (which side each person and prop is on), `counts` (how many of a thing) and "
+        "- `positions` (which side each person and prop is on), `counts` (how many of a thing), "
+        "`states` (an object's state, e.g. a phone face down) and "
         "`screens` (people only shown inside a phone, laptop or photo, not in the room) are "
         "optional notes: a fault is one that contradicts the narration or the row before it "
         "in the same place, a person in `who` who is only in a photo or on a call, a person "

@@ -127,6 +127,59 @@ def test_continuity_picks_a_master_then_followers_with_the_same_people():
     assert X.continuity(flat) == {"S01_02": "S01_01", "S01_04": "S01_03"}
 
 
+def test_solo_tight_shot_does_not_attach_multi_person_master():
+    bd = _bd([_shot(1, "medium", ["CH_A", "CH_B"], {"s1": "CH_A", "s2": "CH_B"}),
+              _shot(2, "tight", ["CH_B"], {"s2": "CH_B"})])
+    sents = [{"id": i, "cue_first": i, "cue_last": i, "start_ms": (i - 1) * 1000, "end_ms": i * 1000} for i in (1, 2)]
+    sl, _ = X.export(bd, sents, _cues(2), REG)
+    first, second = sl["images"]
+    assert first["continues"] is None
+    assert second["continues"] is None
+
+
+def test_reverse_view_requires_camera_description_and_fails_if_dropped():
+    import pytest
+    st_rev = {
+        "layout": "table between two chairs",
+        "slots": [{"id": "s1", "label": "left chair"}, {"id": "s2", "label": "right chair"}],
+        "views": [
+            {"id": "front", "label": "front angle facing table", "left_to_right": ["s1", "s2"]},
+            {"id": "reverse", "label": "reverse angle from opposite side", "left_to_right": ["s2", "s1"]},
+        ],
+    }
+    sh_rev = {**_shot(1, "medium", ["CH_A", "CH_B"], {"s1": "CH_A", "s2": "CH_B"}), "view": "reverse"}
+    req: list = []
+    draft = X.build_prompt(sh_rev, {"place": "BG_ROOM"}, st_rev, REG, ["CH_A", "CH_B", "BG_ROOM"], required=req)
+    assert any(n == "camera" for n, _ in req)
+    assert "reverse angle" in draft.lower()
+    # Dropping the camera sentence from a written prompt must stop export
+    stripped = draft.replace("Camera reverse angle from opposite side.", "").strip()
+    assert X.safeguard_faults(stripped, req)
+    bd = {"sets": {"BG_ROOM": st_rev}, "scenes": [{"id": "S01", "place": "BG_ROOM", "status": "actual", "shots": [sh_rev]}]}
+    sents = [{"id": 1, "cue_first": 1, "cue_last": 1, "start_ms": 0, "end_ms": 1000}]
+    with pytest.raises(ValueError) as exc:
+        X.export(bd, sents, _cues(1), REG, written={"S01_01": stripped})
+    assert "camera" in str(exc.value)
+
+
+def test_tight_reverse_view_requires_camera_description():
+    st_rev = {
+        "layout": "park bench",
+        "slots": [{"id": "s1", "label": "left side of bench"}, {"id": "s2", "label": "right side of bench"}],
+        "views": [
+            {"id": "front", "label": "front facing bench", "left_to_right": ["s1", "s2"]},
+            {"id": "reverse", "label": "over-shoulder reverse angle", "left_to_right": ["s2", "s1"]},
+        ],
+    }
+    sh_tight_rev = {**_shot(1, "tight", ["CH_A", "CH_B"], {"s1": "CH_A", "s2": "CH_B"}), "view": "reverse"}
+    req: list = []
+    draft = X.build_prompt(sh_tight_rev, {"place": "BG_ROOM"}, st_rev, REG, ["CH_A", "CH_B"], required=req)
+    assert any(n == "camera" for n, _ in req)
+    assert "over-shoulder reverse angle" in draft.lower()
+    stripped = draft.replace("Camera over-shoulder reverse angle.", "").strip()
+    assert X.safeguard_faults(stripped, req)
+
+
 def test_export_sets_continues_to_the_master_image_and_can_be_turned_off():
     bd = _bd([_shot(1, "wide", ["CH_A"], {"s1": "CH_A"}), _shot(2, "tight", ["CH_A"], {"s1": "CH_A"})])
     sents = [{"id": i, "cue_first": i, "cue_last": i, "start_ms": (i - 1) * 1000, "end_ms": i * 1000} for i in (1, 2)]

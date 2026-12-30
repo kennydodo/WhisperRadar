@@ -143,7 +143,8 @@ def continuity(flat: list[tuple[dict, dict]], max_refs: int | None = None) -> di
             continue
         view = sh.get("view")
         room = max_refs is None or len(shot_refs(sh, sc.get("place"), 10 ** 6)[0]) <= max_refs - 1
-        if master and who <= master[1] and not sh.get("moved") and view == master[2] and room:
+        solo_tight_from_group = sh.get("framing") == "tight" and len(who) == 1 and master is not None and len(master[1]) > 1
+        if master and who <= master[1] and not sh.get("moved") and view == master[2] and room and not solo_tight_from_group:
             out[sh["id"]] = master[0]
             continue
         master = (sh["id"], who, view) if sh.get("framing") != "tight" else None
@@ -158,7 +159,7 @@ ROLES = {"people": "faces, clothing from character refs",
          "objects": "objects from own refs"}
 PLACE_ROLE_MEDIUM = ("room ref for walls, windows, lighting and furniture placement "
                      "(reframe closer at the room's own furniture; never duplicate a table or desk behind the subjects)")
-SCENE_PIECES = ("layout", "lighting", "background")      # checked by their facts, not word for word
+SCENE_PIECES = ("layout", "lighting", "background", "camera")      # checked by their facts, not word for word
 COVERAGE = 0.7
 NUMBERS = {"one", "two", "three", "four", "five", "six", "seven", "eight", "single", "pair", "both", "double"}
 SPATIAL = {"left", "right", "behind", "front", "center", "centre", "back", "far", "corner", "beside", "between",
@@ -268,7 +269,7 @@ ANCHOR_TIGHT = ("The attached approved scene image is the master for lighting an
                 "come from the character refs. Reframe tightly into a close-up filling the frame, cropping the background.")
 KEEP = "Keep named people, seats, furniture and anyone established in frame; add nothing new."
 KEEP_MEDIUM = "Keep named people, their relative sides, and foreground props; add nothing new."
-KEEP_TIGHT = "Keep only the in-frame subject in exact clothing from character ref and held prop; crop the background tightly and add nothing new."
+KEEP_TIGHT = "Keep only the in-frame subject (using character ref clothing unless narration names a garment) and held prop; crop the background tightly and add nothing new."
 
 
 def build_prompt(sh: dict, scene: dict, st: dict | None, reg: dict, refs: list[str], *,
@@ -333,8 +334,12 @@ def build_prompt(sh: dict, scene: dict, st: dict | None, reg: dict, refs: list[s
     if not anchor and (pos or st):
         keep_text = KEEP_TIGHT if is_tight else (KEEP_MEDIUM if is_medium else KEEP)
         pieces.append(("keep", keep_text, None, True))
-    if not is_tight and view and view.get("label"):
-        pieces.append(("camera", "Camera " + view["label"].rstrip(".") + ".", None, False))
+    if view and view.get("label"):
+        default_ltr = (st.get("views") or [{}])[0].get("left_to_right") if st else None
+        view_flips_order = bool(default_ltr and view.get("left_to_right") and view["left_to_right"] != default_ltr)
+        if not is_tight or (view_flips_order and len(pos) >= 2):
+            cam_full = "Camera " + view["label"].rstrip(".") + "."
+            pieces.append(("camera", cam_full, compact(cam_full) if view_flips_order else None, view_flips_order))
     if not anchor and not is_tight and background:
         full = "Background, wherever it falls in frame: " + _retag(background.rstrip("."), reg, chosen) + "."
         pieces.append(("background", full, compact(full), True))
@@ -345,7 +350,7 @@ def build_prompt(sh: dict, scene: dict, st: dict | None, reg: dict, refs: list[s
         full = "Layout: " + _retag(st["layout"].rstrip("."), reg, chosen) + "."
         pieces.append(("layout", full, compact(full), True))
     required[:] = [(n, f) for n, f, _s, r in pieces if r and n != "positions"]
-    order = ("anchor", "roles", "keep", "layout", "background", "lighting", "positions", "camera")
+    order = ("anchor", "roles", "keep", "layout", "background", "lighting", "camera", "positions")
     def fit(core_text: str):
         """Every piece first in its shortest wording, in priority order, then the pieces are upgraded to
         fuller wording while room is left, so a long layout never pushes the lighting out."""
@@ -447,7 +452,8 @@ def export(breakdown: dict, sentences: list[dict], cues: list[dict], reg: dict, 
         draft = build_prompt(sh, sc, st, reg, refs, budget=budget, first_in_scene=sc["id"] not in scene_seen,
                              anchor=sh["id"] in cont, dropped=lost, required=req, lighting=light,
                              background=sc.get("background", ""))
-        lost = [x for x in lost if x in REQUIRED_PIECES]
+        req_names = {n for n, _ in req} | set(REQUIRED_PIECES)
+        lost = [x for x in lost if x in req_names]
         if sh["id"] in written:
             blocked += [f"{sh['id']}: {f}" for f in safeguard_faults(written[sh["id"]], req)]
         elif lost:

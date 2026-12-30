@@ -190,8 +190,8 @@ def test_missing_facts_are_flagged_not_invented():
 
 
 def test_review_is_separate_and_never_approves():
-    ok = json.dumps({"review": [{"id": "S01_01", "roles_ok": True, "seats_ok": True, "action_ok": True}]})
-    bad = json.dumps({"review": [{"id": "S01_01", "roles_ok": False, "seats_ok": True, "action_ok": True,
+    ok = json.dumps({"review": [{"id": "S01_01", "roles_ok": True, "seats_ok": True, "action_ok": True, "narration_ok": True}]})
+    bad = json.dumps({"review": [{"id": "S01_01", "roles_ok": False, "seats_ok": True, "action_ok": True, "narration_ok": True,
                                   "note": "Leon hands the check, not Joe"}]})
     assert W.parse_review(ok) == {}
     assert "roles not ok: Leon hands the check" in W.parse_review(bad)["S01_01"][0]

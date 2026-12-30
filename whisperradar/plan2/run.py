@@ -34,6 +34,7 @@ class Settings:
     max_rounds: int = 3          # fix rounds per chunk or group before giving up
     branch: bool = True          # later shots of a scene continue an approved master image
     max_wide_share: float | None = None   # None: the default of breakdown.MAX_WIDE_SHARE
+    semantic_review: bool = True          # automatic narration-aware semantic review after each writer group
 
     @classmethod
     def from_profile(cls, profile, *, max_refs: int | None = None, allows=None) -> "Settings":
@@ -175,7 +176,8 @@ class Runner:
         """Drop the saved replies of a unit that could not be fixed, so the next run asks again."""
         d = self.out / "replies_in"
         for p in (list(d.glob(f"{key}.txt")) + list(d.glob(f"{key}_fix*.txt"))
-                  + list(d.glob(f"{key}_retry*.txt"))) if d.is_dir() else []:
+                  + list(d.glob(f"{key}_mechfix*.txt"))
+                  + list(d.glob(f"{key}_retry*.txt")) + list(d.glob(f"{key}_round*.txt"))) if d.is_dir() else []:
             p.unlink()
 
     # -- the loop for one unit (a chunk or a group) --------------------------------
@@ -223,6 +225,272 @@ class Runner:
         except WaitingForReply as w:
             return {"status": "waiting", "name": w.name, "reply_path": str(w.path)}
 
+    @staticmethod
+    def _file_hash(p: Path) -> str:
+        return hashlib.sha1(p.read_bytes()).hexdigest() if p.is_file() else ""
+
+    def _replan_shots(self, plan_faults: dict[str, list[str]], rnd: int) -> bool:
+        """Route narration/plan errors back to the breakdown chunks that own those shots, then re-assemble."""
+        sents = C._sentences(self._ns(), self.out)
+        reg = C._registry(self._ns(), self.out)
+        bd_path = self.out / "breakdown.json"
+        if not bd_path.is_file():
+            return False
+        bd = json.loads(bd_path.read_text(encoding="utf-8"))
+        shot_span = {sh["id"]: (sh["from"], sh["to"], sc["id"])
+                     for sc in bd.get("scenes", []) for sh in sc.get("shots", [])}
+        chunk_list = B.chunks(sents)
+        by_chunk: dict[int, list[tuple[str, list[str]]]] = {}
+        for sid, msgs in plan_faults.items():
+            if sid not in shot_span:
+                continue
+            s_from = shot_span[sid][0]
+            for idx, (a, b) in enumerate(chunk_list, 1):
+                if a <= s_from <= b:
+                    by_chunk.setdefault(idx, []).append((sid, msgs))
+                    break
+        if not by_chunk:
+            return False
+        bd_hash = self._file_hash(bd_path)
+        checkpoints: dict[Path, bytes] = {}
+        tmp_replies: list[Path] = []
+        def _rollback() -> None:
+            for path, raw in checkpoints.items():
+                path.write_bytes(raw)
+            for tp in tmp_replies:
+                if tp.is_file():
+                    tp.unlink()
+        for n, items in sorted(by_chunk.items()):
+            cp = C._chunk_file(self.out, n)
+            if not cp.is_file():
+                _rollback()
+                return False
+            checkpoints[cp] = cp.read_bytes()
+            chunk_data = json.loads(cp.read_text(encoding="utf-8"))
+            scenes = chunk_data.get("scenes", [])
+            all_sets = C._earlier_sets(self.out, n)
+            B.merge_sets(all_sets, chunk_data.get("sets") or {})
+            reg_all = B.add_new_places(reg, all_sets)
+            # Map global shot ids back to chunk-local shot/scene ids by sentence start
+            local_by_from = {sh["from"]: (sh["id"], sc["id"])
+                             for sc in scenes for sh in sc.get("shots", [])}
+            faults = []
+            for sid, msgs in items:
+                s_from = shot_span[sid][0]
+                lsid, lsc = local_by_from.get(s_from, (sid, shot_span[sid][2]))
+                for m in msgs:
+                    faults.append({"level": "error", "where": lsid, "msg": f"{lsid}: {m}",
+                                   "shots": [lsid], "scenes": [lsc]})
+            fp = self.out / "prompts" / f"fix_chunk_{n:02d}.txt"
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(B.build_fix_prompt(scenes, faults, sents, reg_all,
+                                             min_hold=self.s.min_hold, max_hold=self.s.max_hold,
+                                             sets=all_sets, stages=C._stages(self.out)),
+                          encoding="utf-8")
+            sig = hashlib.sha1((bd_hash + "|" + json.dumps(sorted(items))).encode("utf-8")).hexdigest()[:8]
+            rkey = f"replan_chunk_{n:02d}_{sig}_r{rnd}"
+            reply = self._reply(rkey, fp.read_text(encoding="utf-8"))
+            tp = self._tmp(rkey, reply)
+            tmp_replies.append(tp)
+            code, text = self._cmd(C.cmd_fix, chunk=n, reply=str(tp))
+            if code != 0:
+                self.log(f"replan chunk_{n:02d}: failed breakdown fix (rolling back checkpoint):\n{text}")
+                _rollback()
+                return False
+        code, text = self._cmd(C.cmd_assemble)
+        if code != 0:
+            self.log(f"replan assemble failed (rolling back checkpoint):\n{text}")
+            _rollback()
+            return False
+        return True
+
+    def _invalidate_groups_from(self, g: int = 1) -> None:
+        """Invalidate group/review state, stale replies, and written group files from group g onward."""
+        st = self._state()
+        for k in [k for k in list(st) if k.startswith(("group_", "review_group_"))]:
+            num = int(k.rsplit("_", 1)[1])
+            if num >= g:
+                st.pop(k, None)
+                self._forget(k)
+        wdir = self.out / "written"
+        if wdir.is_dir():
+            for wp in sorted(wdir.glob("group_*.json")):
+                try:
+                    num = int(wp.stem.rsplit("_", 1)[1])
+                except ValueError:
+                    continue
+                if num >= g:
+                    wp.unlink()
+        self._forget(f"group_{g:02d}")
+        self._forget(f"review_group_{g:02d}")
+        self._write_state(st)
+
+    def _review_group(self, g: int) -> str:
+        """Automatic narration-aware semantic review of one written group.
+        Requires BOTH mechanical validation and semantic review to pass on the exact same saved prompt hash.
+        Routes narration/plan errors back to the breakdown before rewriting affected prompts."""
+        key = f"review_group_{g:02d}"
+        out, group, budget, _ = C._writer_setup(self._ns(group=g))
+        p = C._written_file(out, g)
+        cur_hash = self._file_hash(p)
+        written = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        if cur_hash and self._state().get(key) == cur_hash and not W.validate(group, written, budget):
+            return "done"
+        if self._state().get(key) and self._state().get(key) != cur_hash:
+            # Prompt file changed after previous approval: invalidate cached review replies
+            self._forget(key)
+        expected = [it["id"] for it in group]
+        for rnd in range(1, self.s.max_rounds + 1):
+            written = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+            mech = W.validate(group, written, budget)
+            if mech:
+                self.log(f"{key}: mechanical check failed before review (round {rnd}); repairing")
+                fp = self.out / "prompts" / f"write_fix_group_{g:02d}.txt"
+                fp.write_text(W.build_fix_prompt(group, written, mech, budget), encoding="utf-8")
+                fix_reply = self._reply(f"{key}_mechfix{rnd}", fp.read_text(encoding="utf-8"))
+                self._cmd(C.cmd_wfix, group=g, reply=str(self._tmp(f"{key}_mechfix{rnd}", fix_reply)))
+                continue
+            self._cmd(C.cmd_wreview, group=g)
+            rp = self.out / "prompts" / f"review_group_{g:02d}.txt"
+            rname = key if rnd == 1 else f"{key}_round{rnd}"
+            reply = self._reply(rname, rp.read_text(encoding="utf-8"))
+            try:
+                found = W.parse_review(reply, expected)
+            except ValueError as exc:
+                self.log(f"{key}: unreadable review ({exc}), retrying")
+                continue
+            self._cmd(C.cmd_wreview, group=g, reply=str(self._tmp(rname, reply)))
+            if not found:
+                # Re-verify mechanical validation on the exact saved revision before approving
+                written = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+                if not W.validate(group, written, budget):
+                    st = self._state()
+                    st[key] = self._file_hash(p)
+                    self._write_state(st)
+                    self.log(f"{key}: clean")
+                    return "done"
+                self.log(f"{key}: review clean but mechanical validation failed; continuing repair")
+                continue
+            plan_faults = {sid: [m for m in msgs if m.startswith("narration not ok:")]
+                           for sid, msgs in found.items()}
+            plan_faults = {sid: msgs for sid, msgs in plan_faults.items() if msgs}
+            if plan_faults:
+                self.log(f"{key}: {len(plan_faults)} shot(s) failed narration check; routing to breakdown replan (round {rnd})")
+                if not self._replan_shots(plan_faults, rnd):
+                    break
+                # Invalidate this and any downstream groups/reviews and remove obsolete written group files
+                self._invalidate_groups_from(g)
+                return "replan"
+            self.log(f"{key}: {len(found)} shot(s) flagged by semantic review (round {rnd})")
+            fp = self.out / "prompts" / f"write_fix_group_{g:02d}.txt"
+            fp.write_text(W.build_fix_prompt(group, written, found, budget), encoding="utf-8")
+            fix_reply = self._reply(f"{key}_fix{rnd}", fp.read_text(encoding="utf-8"))
+            code, text = self._cmd(C.cmd_wfix, group=g, reply=str(self._tmp(f"{key}_fix{rnd}", fix_reply)))
+            if code != 0:
+                self.log(f"{key}: fix round {rnd} failed mechanical checks:\n{text}")
+        self.log(f"{key}: semantic review still objects after {self.s.max_rounds} rounds")
+        self._forget(key)
+        return "stuck"
+
+    def _assemble_with_repair(self) -> tuple[int, str]:
+        """Run assemble; if cross-chunk validation errors occur, route them back to their owning chunks."""
+        code, text = self._cmd(C.cmd_assemble)
+        if code == 0:
+            return 0, text
+        sents = C._sentences(self._ns(), self.out)
+        reg = C._registry(self._ns(), self.out)
+        chunk_list = B.chunks(sents)
+        for rnd in range(1, self.s.max_rounds + 1):
+            all_scenes, all_sets = [], {}
+            for n in range(1, len(chunk_list) + 1):
+                cp = C._chunk_file(self.out, n)
+                if not cp.is_file():
+                    return code, text
+                d = json.loads(cp.read_text(encoding="utf-8"))
+                all_scenes.extend(d.get("scenes", []))
+                B.merge_sets(all_sets, d.get("sets") or {})
+            numbered = B.number(all_scenes)
+            reg_all = B.add_new_places(reg, all_sets)
+            faults = B.validate(numbered, sents, reg_all, min_hold=self.s.min_hold, max_hold=self.s.max_hold,
+                                sets=all_sets, max_refs=self.s.max_refs, stages=C._stages(self.out),
+                                max_wide_share=self.s.max_wide_share)
+            errors = [f for f in faults if f["level"] == "error"]
+            if not errors:
+                return code, text
+            shot_span = {sh["id"]: (sh["from"], sh["to"], sc["id"])
+                         for sc in numbered for sh in sc.get("shots", [])}
+            scene_first = {sc["id"]: sc["shots"][0]["from"] for sc in numbered if sc.get("shots")}
+            by_chunk: dict[int, list[tuple[list[str], str]]] = {}
+            for err in errors:
+                sids = err.get("shots") or []
+                s_from = shot_span[sids[0]][0] if sids and sids[0] in shot_span else (
+                    scene_first.get((err.get("scenes") or [""])[0]))
+                if s_from is None:
+                    continue
+                for idx, (a, b) in enumerate(chunk_list, 1):
+                    if a <= s_from <= b:
+                        by_chunk.setdefault(idx, []).append((sids, err["msg"]))
+                        break
+            if not by_chunk:
+                return code, text
+            checkpoints: dict[Path, bytes] = {}
+            tmp_replies: list[Path] = []
+            def _rollback() -> None:
+                for path, raw in checkpoints.items():
+                    path.write_bytes(raw)
+                for tp in tmp_replies:
+                    if tp.is_file():
+                        tp.unlink()
+            repaired_all = True
+            for n, items in sorted(by_chunk.items()):
+                cp = C._chunk_file(self.out, n)
+                checkpoints[cp] = cp.read_bytes()
+                chunk_data = json.loads(cp.read_text(encoding="utf-8"))
+                scenes = chunk_data.get("scenes", [])
+                c_sets = C._earlier_sets(self.out, n)
+                B.merge_sets(c_sets, chunk_data.get("sets") or {})
+                c_reg = B.add_new_places(reg, c_sets)
+                local_by_from = {sh["from"]: (sh["id"], sc["id"])
+                                 for sc in scenes for sh in sc.get("shots", [])}
+                c_faults = []
+                for sids, msg in items:
+                    lsids, lscs = [], []
+                    for sid in sids:
+                        if sid in shot_span and shot_span[sid][0] in local_by_from:
+                            lsid, lsc = local_by_from[shot_span[sid][0]]
+                            lsids.append(lsid)
+                            if lsc not in lscs:
+                                lscs.append(lsc)
+                    if not lsids and scenes and scenes[0].get("shots"):
+                        lsids = [scenes[0]["shots"][0]["id"]]
+                        lscs = [scenes[0]["id"]]
+                    c_faults.append({"level": "error", "where": lsids[0], "msg": msg, "shots": lsids, "scenes": lscs})
+                fp = self.out / "prompts" / f"fix_chunk_{n:02d}.txt"
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text(B.build_fix_prompt(scenes, c_faults, sents, c_reg,
+                                                 min_hold=self.s.min_hold, max_hold=self.s.max_hold,
+                                                 sets=c_sets, stages=C._stages(self.out)),
+                              encoding="utf-8")
+                sig = hashlib.sha1((self._file_hash(cp) + "|" + json.dumps(items)).encode("utf-8")).hexdigest()[:8]
+                rkey = f"assemble_fix_chunk_{n:02d}_{sig}_r{rnd}"
+                reply = self._reply(rkey, fp.read_text(encoding="utf-8"))
+                tp = self._tmp(rkey, reply)
+                tmp_replies.append(tp)
+                fcode, ftext = self._cmd(C.cmd_fix, chunk=n, reply=str(tp))
+                if fcode != 0:
+                    self.log(f"assemble fix chunk_{n:02d}: failed (rolling back):\n{ftext}")
+                    _rollback()
+                    repaired_all = False
+                    break
+            if not repaired_all:
+                continue
+            code, text = self._cmd(C.cmd_assemble)
+            if code == 0:
+                self._invalidate_groups_from(1)
+                return 0, text
+            _rollback()
+        return code, text
+
     def _run(self) -> dict:
         self._check_inputs()
         sents = C._sentences(self._ns(), self.out)
@@ -236,11 +504,13 @@ class Runner:
                 lambda n: self.out / "prompts" / f"fix_chunk_{n:02d}.txt")
             if res != "done":
                 return {"status": "stuck", "at": key}
-        code, text = self._cmd(C.cmd_assemble)
+        code, text = self._assemble_with_repair()
         if code:
             return {"status": "stuck", "at": "assemble", "detail": text}
         out, group, budget, total = C._writer_setup(self._ns(group=1))
-        for g in range(1, total + 1):
+        g = 1
+        replan_counts: dict[int, int] = {}
+        while g <= total:
             key = f"group_{g:02d}"
             res = self._unit(
                 key, "write_group", g,
@@ -251,6 +521,17 @@ class Runner:
                 lambda g=g: self._cmd(C.cmd_wfallback, group=g))
             if res != "done":
                 return {"status": "stuck", "at": key}
+            if self.s.semantic_review:
+                rres = self._review_group(g)
+                if rres == "replan":
+                    replan_counts[g] = replan_counts.get(g, 0) + 1
+                    if replan_counts[g] > self.s.max_rounds:
+                        return {"status": "stuck", "at": f"review_{key}"}
+                    _, _, _, total = C._writer_setup(self._ns(group=1))
+                    continue
+                if rres != "done":
+                    return {"status": "stuck", "at": f"review_{key}"}
+            g += 1
         code, text = self._cmd(C.cmd_export)
         return {"status": "done" if code == 0 else "stuck", "at": "export", "shotlist": str(self.out / "shotlist.json"),
                 "notes": text.strip().splitlines()[-3:]}

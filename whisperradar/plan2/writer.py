@@ -18,15 +18,18 @@ POLICY = """CHANNEL POLICY (applies to every prompt):
 1. READABLE TEXT: the picture has no readable words at all: no signs, labels, captions, logos, book or
    screen text, no speech bubbles. A sign, banner, label, document or notebook is drawn blank
    or turned away. Never write quoted words or "reading ..." / "labeled ..." / "says ..." in a prompt.
-2. FIGURES: a figure (amount, percentage, rate, date) from the narration may be shown in only one way:
-   on the screen of a phone, laptop, tablet or calculator that the viewer can see, with the figure
+2. FIGURES: let the narration carry routine amounts, percentages, rates, and dates—do not invent a
+   phone screen or blank paper just to show a number. Show a figure only when the narration
+   explicitly places a phone, laptop, tablet, or calculator screen in the scene, with the figure
    exactly as the narration says it. Never on paper, a check, a receipt, a document, a sign or any
    other prop (those are drawn blank). If no device fits the moment, leave the figure out of the
    prompt and show the action without it. Never invent a figure the narration does not say.
 3. CONTENT: nothing an image generator refuses. Dark or painful moments are shown by implication
    (faces, posture, a closed door), never graphic.
 4. ACTION: one believable everyday moment, no metaphor made literal, no filler gesture. Every person
-   and object does what the row says, and the people keep their positions."""
+   and object does what the row says, and the people keep their positions. When the narration
+   specifies a garment (e.g. a denim jacket, flannel, or work uniform), include it while keeping
+   the person's face and build from the character ref."""
 
 SCHEMA = """{"prompts": [{"id": "S01_01", "prompt": "..."}]}"""
 
@@ -228,8 +231,9 @@ def build_prompt(group: list[dict], budget: int, *, previous: str = "") -> str:
         "- Copy these sentences of the draft word for word (they are checked): the opening sentence about the "
         "references or the attached approved master image and the closing keep clause. The `Layout:`, "
         "`Lighting:` and `Background` sentences may be written shorter, but every fact in them must stay.\n"
-        f"- LENGTH: aim for {max(budget - 40, 100)} characters or fewer. The references already carry faces and "
-        "clothing, so never describe either; spend the words on action, positions and the facts above. "
+        f"- LENGTH: aim for {max(budget - 40, 100)} characters or fewer. The references carry faces and default "
+        "clothing, so never describe faces or default outfits (only mention a garment when the narration explicitly "
+        "names one, such as a jacket, flannel, or uniform); spend the words on action, positions and the facts above. "
         "The prompt is rejected if it is over the limit.\n"
         "- The approved facts under each shot are the truth: say each person in their own seat or spot (one "
         "phrase per person: `Name (ID) in the driver seat`), keep who does what to whom exactly as the action "
@@ -238,7 +242,7 @@ def build_prompt(group: list[dict], budget: int, *, previous: str = "") -> str:
         "- Keep each person on the side of the frame the draft gives, and keep the draft's position words (the "
         "seat or spot names) so every prompt, close-ups too, says where each person is.\n"
         "- FRAMING DISCIPLINE (Nano Banana): on tight (close-up) shots, crop tightly around the subject's "
-        "face/hands/object filling the frame, keep exact clothing from the character ref, and NEVER add "
+        "face/hands/object filling the frame, keep character ref clothing unless the narration specifies a garment, and NEVER add "
         "full-room layout or wide establishing angles. On medium shots, frame from the waist up so characters "
         "fill most of the frame height, seat or place them at the room's own single table/furniture matching "
         "its orientation in the room ref (never duplicate a table or desk behind them), and vary the camera "
@@ -270,6 +274,7 @@ _NOT_A_SEAT = X._NOT_A_SEAT
 seat_label = X.seat_label
 _SEAT_TAIL = re.compile(r"(?:\s+(?:seat|seats|chair|chairs|bench|benches|stool|stools|booth|sofa|couch))+", re.I)
 _SURFACE_NOUNS = {"desk", "table", "counter", "bar", "window", "door", "wall", "bookshelf", "shelf"}
+_DIRECTION_MODS = {"left", "right", "front", "back", "rear", "near", "far", "center", "middle", "other", "opposite"}
 _SEAT_NOUNS = {"seat", "seats", "chair", "chairs", "bench", "benches", "stool", "stools", "booth", "sofa", "couch"}
 _PERSON_NAME = re.compile(r"[A-Za-z']+ \((?:CH_[A-Z0-9_]+)\)")
 _PERSON_TAG = re.compile(r"\((CH_[A-Z0-9_]+|[A-Z]{2,4}_[A-Z0-9_]+)\)")
@@ -297,8 +302,15 @@ def _mentions(sentence: str, words: dict[str, set[str]]) -> list[tuple[int, int,
                 continue
             # A surface noun ("desk", "table", "counter") only names a seat like "desk chair"
             # when followed by a seat noun ("desk chair", not "beside the desk" / "toward the desk").
-            if tok in _SURFACE_NOUNS and (set(re.findall(r"[a-z]+", lab.lower())) & _SEAT_NOUNS) and end == m.end():
+            lab_toks = set(re.findall(r"[a-z]+", lab.lower()))
+            if tok in _SURFACE_NOUNS and (lab_toks & _SEAT_NOUNS) and end == m.end():
                 continue
+            # A directional modifier ("left", "right", "front") only names a seat like "left chair" or
+            # "left side of the park bench" when a seat noun follows nearby (not "left column", "left hand", "left of frame").
+            if tok in _DIRECTION_MODS and (lab_toks & _SEAT_NOUNS):
+                ahead_toks = re.findall(r"[a-z]+", low[m.end(): m.end() + 30])
+                if not (set(ahead_toks) & _SEAT_NOUNS):
+                    continue
             score[lab] = len(w & near) / len(w)
         if not score:
             continue
@@ -351,6 +363,8 @@ def seat_faults(text: str, seats: list[tuple[str, str]], others: list[str] | Non
     owner_of = dict(seats)
     tied: dict[str, set] = {label: set() for label in words}
     for sentence in re.split(r"[.;!?\n]", text):
+        if sentence.lstrip().lower().startswith("left to right:"):
+            continue
         people = [(m.start(), m.end(), m.group(1)) for m in _PERSON_TAG.finditer(sentence)
                   if not m.group(1).startswith(("BG_", "OBJ_"))]
         masked = _PERSON_NAME.sub(lambda m: " " * len(m.group(0)), sentence)       # a person's own name is not a seat word
@@ -427,6 +441,16 @@ def trim_to_budget(it: dict, text: str, budget: int) -> str | None:
         out = [p if re.sub(r"\s+", " ", p).strip().lower().rstrip(".") in protected
                else re.sub(r"  +", " ", re.sub(r"\b(?:his|her|their|its)\s+", "", p, flags=re.I)) for p in out]
         new = " ".join(out)
+    if len(new) > budget:                         # still over: safe filler adverbs and framing modifiers
+        def _trim_extra(p: str) -> str:
+            p = re.sub(r"\b(?:quietly|slowly|softly|gently|carefully|knowingly|steadily|slightly|lightly|calmly|briefly|simply)\s+", "", p, flags=re.I)
+            p = re.sub(r"\bWaist-up medium shot\b", "Medium shot", p)
+            p = re.sub(r"\bwaist-up medium shot\b", "medium shot", p)
+            p = re.sub(r"\bChest-up tight\b", "Tight", p)
+            p = re.sub(r"\bchest-up tight\b", "tight", p)
+            return re.sub(r"  +", " ", p).strip()
+        out = [p if re.sub(r"\s+", " ", p).strip().lower().rstrip(".") in protected else _trim_extra(p) for p in out]
+        new = " ".join(out)
     return new if len(new) <= budget and not check_prompt(it, new, budget) else None
 
 
@@ -465,27 +489,34 @@ def build_fix_prompt(group: list[dict], written: dict[str, str], faults: dict[st
             "seat (one phrase per person), the lighting and the established background people; never add what they do "
             "not give. Copy the draft's reference-role (or master image) sentence and keep clause word for word; the layout, "
             "lighting and background sentences may be shorter but keep every fact. If the prompt is too long, "
-            f"cut to {max(budget - 40, 100)} characters or fewer: no faces or clothing (the references carry them), "
-            "shorter action wording.\n"
+            f"cut to {max(budget - 40, 100)} characters or fewer: no faces or default clothing (only keep a garment if "
+            "the narration explicitly names it), shorter action wording.\n"
             "Reply with ONE json code block and nothing else: " + SCHEMA + "\n\nSHOTS TO FIX\n" + "\n\n".join(rows))
 
 
-REVIEW_SCHEMA = """{"review": [{"id": "S01_01", "roles_ok": true, "seats_ok": true, "action_ok": true, "note": "one line, only if something is wrong"}]}"""
+REVIEW_SCHEMA = """{"review": [{"id": "S01_01", "roles_ok": true, "seats_ok": true, "action_ok": true, "narration_ok": true, "note": "one line, only if something is wrong"}]}"""
 
 
 def build_review_prompt(group: list[dict], written: dict[str, str]) -> str:
-    """A SEPARATE semantic review of written prompts against the approved facts: who does what to whom, who
-    sits where, whether anything was added. It is a model's reading, not a rule check and not a manual review;
-    it never approves an image."""
+    """A SEPARATE semantic review of written prompts against BOTH the narration and the approved facts:
+    who does what to whom, who sits where, whether the place/job/prop ownership/physical presence fits
+    the narration. It is a model's reading, not a manual review; it never approves an image."""
     rows = []
     for it in group:
         rows.append(f"{it['id']}\n  narration: {it['narration']}\n{context_block(it)}\n"
                     f"  prompt to review: {written.get(it['id'], '(none)')}")
-    return ("Review the image prompts below against the approved facts of each shot. For every shot answer:\n"
+    return ("Review the image prompts below against BOTH the narration and the approved facts of each shot. "
+            "For every shot answer:\n"
             "- roles_ok: the person who acts in the action is the one who acts in the prompt, and the one who "
             "receives is the one who receives (nobody reversed).\n"
             "- seats_ok: every person sits or stands where the facts put them.\n"
-            "- action_ok: nothing was added, dropped or changed (people, props, lighting, background people).\n"
+            "- action_ok: nothing was added, dropped or changed (people, props, lighting, background people). "
+            "Channel policy REQUIRES drawing signs, pads, documents, clipboards, envelopes, and checks blank or turned away "
+            "(and omitting readable words like 'For Sale'/'Sold' or figures on paper), so adding 'blank'/'turned away' or "
+            "omitting printed text/figures on paper is NEVER a fault.\n"
+            "- narration_ok: the place, job, prop ownership, clothing, and physical presence actually fit the "
+            "narration (no wrong workplace, no remote phone caller standing in the same room, no remembered "
+            "person physically in the car, no spoken-of person invented into the room, no wrong prop owner).\n"
             "Answer false only when you can point at the words; put them in note. Reply with ONE json code block: "
             + REVIEW_SCHEMA + "\n\nSHOTS\n" + "\n\n".join(rows))
 
@@ -508,10 +539,11 @@ def parse_review(text: str, expected: list[str] | None = None) -> dict[str, list
         if sid in seen:
             problems.append(f"{sid} appears twice")
         seen[sid] = r
-        for k in ("roles_ok", "seats_ok", "action_ok"):
+        checks = ("roles_ok", "seats_ok", "action_ok", "narration_ok")
+        for k in checks:
             if not isinstance(r.get(k), bool):
                 problems.append(f"{sid}: {k} must be true or false (got {r.get(k)!r})")
-        if any(r.get(k) is False for k in ("roles_ok", "seats_ok", "action_ok")) and not str(r.get("note") or "").strip():
+        if any(r.get(k) is False for k in checks) and not str(r.get("note") or "").strip():
             problems.append(f"{sid}: a false verdict needs a note that points at the words")
     if expected is not None:
         missing = [i for i in expected if i not in seen]
@@ -524,7 +556,8 @@ def parse_review(text: str, expected: list[str] | None = None) -> dict[str, list
         raise ValueError("invalid review, not used: " + "; ".join(problems[:12]))
     out: dict[str, list[str]] = {}
     for sid, r in seen.items():
-        bad = [k for k in ("roles_ok", "seats_ok", "action_ok") if r.get(k) is False]
+        checks = ("roles_ok", "seats_ok", "action_ok", "narration_ok")
+        bad = [k for k in checks if r.get(k) is False]
         if bad:
             out[sid] = [f"{k[:-3]} not ok: {r['note']}" for k in bad]
     return out

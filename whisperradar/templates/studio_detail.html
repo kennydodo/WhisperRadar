@@ -1301,8 +1301,47 @@
           {% if shotlist_text %}
           <a class="btn secondary" style="font-size:12px" href="/studio/{{ prod['id'] }}/storyboard" target="_blank" title="Read-only table: narration, who, action, prompt length, image">Storyboard</a>
           <a class="btn secondary" style="font-size:12px" href="/studio/{{ prod['id'] }}/storyboard?export=1" title="Download the storyboard as one HTML file">Export storyboard</a>
+          <button type="button" class="secondary" style="font-size:12px" onclick="wrAuditShotlist(this)" title="Check every prompt in shotlist.json for CH/OBJ/BG and position mismatches">Check CH / OBJ / BG mismatches</button>
           {% endif %}
         </div>
+        <div id="shot-audit-out" style="display:none; margin-top:10px"></div>
+        <script>
+          async function wrAuditShotlist(btn) {
+            var out = document.getElementById('shot-audit-out');
+            if (!out) return;
+            var orig = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = 'Checking...';
+            out.style.display = 'block';
+            out.innerHTML = '<span class="muted" style="font-size:12px">Auditing shotlist.json...</span>';
+            try {
+              var r = await fetch('/studio/{{ prod["id"] }}/shotlist/audit', {cache: 'no-store'});
+              var d = await r.json();
+              if (!d.ok) {
+                out.innerHTML = '<div class="banner err">' + (d.error || 'Audit failed') + '</div>';
+              } else if (!d.findings || !d.findings.length) {
+                out.innerHTML = '<div class="banner ok">No CH / OBJ / BG or position mismatches found across ' + d.total_images + ' prompts.</div>';
+              } else {
+                var rows = d.findings.map(function (f) {
+                  return '<li style="padding:4px 0; border-bottom:1px solid var(--border); font-size:12px">'
+                    + '<span class="badge stage" style="margin-right:6px">' + f.kind + '</span>'
+                    + '<b>' + f.file + '</b> <span class="muted">(cues ' + f.cues + ')</span>: '
+                    + String(f.message).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+                    + '</li>';
+                }).join('');
+                out.innerHTML = '<div class="artifact" style="max-height:320px; overflow-y:auto">'
+                  + '<div style="font-weight:600; color:var(--amber); margin-bottom:6px">'
+                  + d.flagged_count + ' prompt(s) flagged (' + d.findings.length + ' issue(s)) across ' + d.total_images + ' images</div>'
+                  + '<ul style="list-style:none; margin:0; padding:0">' + rows + '</ul></div>';
+              }
+            } catch (e) {
+              out.innerHTML = '<div class="banner err">Audit request failed: ' + e + '</div>';
+            } finally {
+              btn.disabled = false;
+              btn.textContent = orig;
+            }
+          }
+        </script>
       </form>
       {% if not simple_mode %}
       <h2>Visual style (how the images look)</h2>
