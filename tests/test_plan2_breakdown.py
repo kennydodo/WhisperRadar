@@ -653,3 +653,214 @@ def test_moved_person_becomes_new_owner_of_slot_for_later_shots():
     ]}])
     faults = B.validate(sc, sents(), reg, sets=SETS)
     assert not [f for f in faults if f["level"] == "error"]
+
+
+def test_narration_mentioned_character_or_object_missing_from_shot_warns():
+    reg = B.add_new_places(REG, {
+        "CH_GREG": _person(new_ref="a man in a navy pullover"),
+        "OBJ_THERMOS": {"layout": "", "slots": [], "views": [], "new_ref": "a dented steel thermos"},
+    })
+    s = sents(4)
+    s[0]["text"] = "Not Greg, who lives in a big house with his thermos."
+    sc = B.number([{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 4, "framing": "medium", "action": "Joe stands alone in the dining room",
+         "purpose": "show Joe standing in the dining room", "who": ["CH_A"],
+         "positions": {"head": "CH_A"}, "moved": [], "objects": []},
+    ]}])
+    faults = B.validate(sc, s, reg, sets=SETS)
+    msgs = " | ".join(f["msg"] for f in faults if f["level"] == "warning")
+    assert "CH_GREG" in msgs and "OBJ_THERMOS" in msgs
+
+
+def test_remote_phone_call_colocation_is_blocking_error_and_bystander_is_allowed():
+    reg = B.add_new_places(REG, {
+        "CH_BOSS": _person(new_ref="a man in a button-down shirt"),
+        "CH_CLAIRE": _person(new_ref="a woman in a denim jacket"),
+    })
+    s = sents(4)
+    s[0]["text"] = "Your director sounds stunned on the phone."
+    bad_sc = B.number([{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 4, "framing": "medium",
+         "action": "Boss speaks on his phone while Joe listens on his phone",
+         "purpose": "show the phone call reaction", "who": ["CH_A", "CH_BOSS"],
+         "positions": {"head": "CH_A", "door": "CH_BOSS"}, "moved": [], "objects": []},
+    ]}])
+    bad_faults = B.validate(bad_sc, s, reg, sets=SETS)
+    assert any(f["level"] == "error" and "phone call" in f["msg"] for f in bad_faults)
+
+    # Valid scene: Joe speaks on his phone while Claire listens beside him (not remote co-location)
+    good_sc = B.number([{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 4, "framing": "medium",
+         "action": "Joe speaks on his phone while Claire listens beside him",
+         "purpose": "show Joe taking the call beside Claire", "who": ["CH_A", "CH_CLAIRE"],
+         "positions": {"head": "CH_A", "door": "CH_CLAIRE"}, "moved": [], "objects": []},
+    ]}])
+    good_faults = B.validate(good_sc, s, reg, sets=SETS)
+    assert not any("phone call" in f["msg"] for f in good_faults)
+
+
+def test_merely_discussed_character_in_dialogue_is_accepted_without_warning():
+    reg = B.add_new_places(REG, {
+        "CH_GREG": _person(new_ref="a man in a navy pullover"),
+        "CH_DIANE": _person(new_ref="a woman in a cream sweater"),
+    })
+    s = sents(4)
+    s[0]["text"] = "If you guys need a few grand, he said, Diane and I can float it."
+    sc = B.number([{"place": "BG_ROOM", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 4, "framing": "medium",
+         "action": "Greg speaks quietly to Joe near the doorway",
+         "purpose": "show Greg offering Joe money privately", "who": ["CH_A", "CH_GREG"],
+         "positions": {"head": "CH_A", "door": "CH_GREG"}, "moved": [], "objects": []},
+    ]}])
+    faults = B.validate(sc, s, reg, sets=SETS)
+    assert not any("CH_DIANE" in f["msg"] for f in faults)
+
+
+def test_field_action_with_all_bleacher_slots_is_blocking_error_and_field_slot_passes():
+    reg = B.add_new_places(REG, {"CH_KID": _person(new_ref="a boy in a soccer jersey")})
+    sets = {**SETS, "BG_BLEACHERS": {
+        "layout": "metal bleachers beside a grass field",
+        "slots": [
+            {"id": "b1", "label": "bleacher bench"},
+            {"id": "b2", "label": "bleacher aisle"},
+            {"id": "field", "label": "grass soccer field"},
+        ],
+        "views": [{"id": "side", "label": "side view", "left_to_right": ["b1", "b2", "field"]}],
+    }}
+    reg = B.add_new_places(reg, {"BG_BLEACHERS": {**sets["BG_BLEACHERS"], "new_ref": "empty bleachers"}})
+    s = sents(4)
+    s[0]["text"] = "You sit on the bleachers watching your nephew on the soccer field."
+    bad_sc = B.number([{"place": "BG_BLEACHERS", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 4, "framing": "medium",
+         "action": "Joe sits on the bleachers watching his nephew run on the grass soccer field",
+         "purpose": "show Joe watching his nephew play", "who": ["CH_A", "CH_KID"],
+         "positions": {"b1": "CH_A", "b2": "CH_KID"}, "moved": [], "objects": []},
+    ]}])
+    bad_faults = B.validate(bad_sc, s, reg, sets=sets)
+    assert any(f["level"] == "error" and "seat/bleacher slot" in f["msg"] for f in bad_faults)
+
+    good_sc = B.number([{"place": "BG_BLEACHERS", "summary": "s", "status": "actual", "shots": [
+        {"from": 1, "to": 4, "framing": "medium",
+         "action": "Joe sits on the bleachers watching his nephew run on the grass soccer field",
+         "purpose": "show Joe watching his nephew play", "who": ["CH_A", "CH_KID"],
+         "positions": {"b1": "CH_A", "field": "CH_KID"}, "moved": [], "objects": []},
+    ]}])
+    good_faults = B.validate(good_sc, s, reg, sets=sets)
+    assert not [f for f in good_faults if f["level"] == "error"]
+
+
+def test_apply_fix_can_split_a_scene_into_separate_locations():
+    sets = {**SETS, "BG_OFFICE": {
+        "layout": "an office desk", "slots": [{"id": "desk", "label": "office desk"}],
+        "views": [{"id": "front", "label": "front", "left_to_right": ["desk"]}],
+    }}
+    sc = B.number([{"place": "BG_ROOM", "summary": "both jobs", "status": "actual", "shots": [
+        {"from": 1, "to": 2, "framing": "medium", "action": "Joe at clinic", "purpose": "show Joe working",
+         "who": ["CH_A"], "positions": {"head": "CH_A"}, "moved": [], "objects": []},
+        {"from": 3, "to": 4, "framing": "medium", "action": "Claire at clinic", "purpose": "show Claire working",
+         "who": ["CH_A"], "positions": {"door": "CH_A"}, "moved": [], "objects": []},
+    ]}])
+    fix_reply = json.dumps({"fixes": [{"replaces_scene": "S01", "scenes": [
+        {"place": "BG_OFFICE", "summary": "Joe's job", "status": "actual", "shots": [
+            {"from": 1, "to": 2, "framing": "medium", "action": "Joe works at office desk", "purpose": "show Joe at work",
+             "who": ["CH_A"], "positions": {"desk": "CH_A"}, "moved": [], "objects": []},
+        ]},
+        {"place": "BG_ROOM", "summary": "Claire's clinic", "status": "actual", "shots": [
+            {"from": 3, "to": 4, "framing": "medium", "action": "Claire works at clinic", "purpose": "show Claire at work",
+             "who": ["CH_A"], "positions": {"door": "CH_A"}, "moved": [], "objects": []},
+        ]},
+    ]}]})
+    fixed, probs = B.apply_fix(sc, fix_reply, sets=sets)
+    assert not probs
+    assert [(s["id"], s["place"], [sh["id"] for sh in s["shots"]]) for s in fixed] == [
+        ("S01", "BG_OFFICE", ["S01_01"]),
+        ("S02", "BG_ROOM", ["S02_01"]),
+    ]
+    # Bad split with a sentence gap must be rejected without modifying the plan
+    bad_reply = json.dumps({"fixes": [{"replaces_scene": "S01", "scenes": [
+        {"place": "BG_OFFICE", "summary": "Joe", "status": "actual", "shots": [
+            {"from": 1, "to": 1, "framing": "medium", "action": "a", "purpose": "show a", "who": ["CH_A"], "positions": {"desk": "CH_A"}},
+        ]},
+        {"place": "BG_ROOM", "summary": "Claire", "status": "actual", "shots": [
+            {"from": 3, "to": 4, "framing": "medium", "action": "b", "purpose": "show b", "who": ["CH_A"], "positions": {"door": "CH_A"}},
+        ]},
+    ]}]})
+    unchanged, probs2 = B.apply_fix(sc, bad_reply, sets=sets)
+    assert probs2 and len(unchanged) == 1
+
+
+def test_splitting_scene_followed_by_editing_another_scene_in_same_batch():
+    sets = {**SETS, "BG_OFFICE": {
+        "layout": "an office desk", "slots": [{"id": "desk", "label": "office desk"}],
+        "views": [{"id": "front", "label": "front", "left_to_right": ["desk"]}],
+    }}
+    sc = B.number([
+        {"place": "BG_ROOM", "summary": "both", "status": "actual", "shots": [
+            {"from": 1, "to": 1, "framing": "medium", "action": "a", "purpose": "show a",
+             "who": ["CH_A"], "positions": {"head": "CH_A"}, "moved": [], "objects": []},
+            {"from": 2, "to": 2, "framing": "medium", "action": "b", "purpose": "show b",
+             "who": ["CH_A"], "positions": {"door": "CH_A"}, "moved": [], "objects": []},
+        ]},
+        {"place": "BG_ROOM", "summary": "later", "status": "actual", "shots": [
+            {"from": 3, "to": 4, "framing": "medium", "action": "c", "purpose": "show c",
+             "who": ["CH_A"], "positions": {"head": "CH_A"}, "moved": [], "objects": []},
+        ]},
+    ])
+    fix_reply = json.dumps({"fixes": [
+        {"replaces_scene": "S01", "scenes": [
+            {"place": "BG_OFFICE", "summary": "first", "status": "actual", "shots": [
+                {"from": 1, "to": 1, "framing": "medium", "action": "a", "purpose": "show a",
+                 "who": ["CH_A"], "positions": {"desk": "CH_A"}, "moved": [], "objects": []},
+            ]},
+            {"place": "BG_ROOM", "summary": "second", "status": "actual", "shots": [
+                {"from": 2, "to": 2, "framing": "medium", "action": "b", "purpose": "show b",
+                 "who": ["CH_A"], "positions": {"door": "CH_A"}, "moved": [], "objects": []},
+            ]},
+        ]},
+        {"scene": "S02", "summary": "updated later scene", "lighting": "warm evening light"},
+    ]})
+    fixed, probs = B.apply_fix(sc, fix_reply, sets=sets)
+    assert not probs
+    assert [s["id"] for s in fixed] == ["S01", "S02", "S03"]
+    assert fixed[2]["summary"] == "updated later scene"
+    assert fixed[2]["lighting"] == "warm evening light"
+
+
+def test_seated_conversation_in_same_place_over_limit_is_advisory_warning():
+    # 8 consecutive seated shots in the same room with 2 people at a table -> warning, not error
+    sets_conv = {**SETS, "BG_DECK": {
+        "layout": "patio table with two chairs and railing",
+        "slots": [
+            {"id": "c1", "label": "left patio chair"},
+            {"id": "c2", "label": "right patio chair"},
+            {"id": "rail", "label": "standing by deck railing"},
+        ],
+        "views": [{"id": "front", "label": "front", "left_to_right": ["c1", "c2", "rail"]}],
+    }}
+    shots = [
+        {"from": i, "to": i, "framing": "medium", "action": f"couple talks at table {i}",
+         "purpose": "show conversation at table", "who": ["CH_A", "CH_B"],
+         "positions": {"c1": "CH_A", "c2": "CH_B"}, "moved": [], "objects": []}
+        for i in range(1, 9)
+    ]
+    sc_same = B.number([{"place": "BG_DECK", "summary": "table talk", "status": "actual", "shots": shots}])
+    faults_same = B.seating_faults(sc_same, sets_conv)
+    assert any(f["level"] == "warning" and "8 shots in a row" in f["msg"] for f in faults_same)
+    assert not any(f["level"] == "error" for f in faults_same)
+
+    # 8 consecutive seated shots across two different places -> blocking error
+    sets2 = {**sets_conv, "BG_OFFICE": {
+        "layout": "office desk and door",
+        "slots": [{"id": "desk", "label": "office chair"}, {"id": "door", "label": "standing by door"}],
+        "views": [{"id": "front", "label": "front", "left_to_right": ["desk", "door"]}],
+    }}
+    sc_two = B.number([
+        {"place": "BG_DECK", "summary": "part 1", "status": "actual", "shots": [
+            {**sh, "who": ["CH_A"], "positions": {"c1": "CH_A"}} for sh in shots[:4]
+        ]},
+        {"place": "BG_OFFICE", "summary": "part 2", "status": "actual", "shots": [
+            {**sh, "who": ["CH_A"], "positions": {"desk": "CH_A"}} for sh in shots[4:]
+        ]},
+    ])
+    faults_two = B.seating_faults(sc_two, sets2)
+    assert any(f["level"] == "error" and "8 shots in a row" in f["msg"] for f in faults_two)

@@ -25,6 +25,9 @@ def fake(name, prompt):
     if name == "chunk_01":
         return json.dumps({"sets": SET, "scenes": [{"place": "BG_ROOM", "summary": "s", "shots": [shot(1, 4)]}]})
     import re
+    if name.startswith("review_group_"):
+        ids = re.findall(r"^(S\d+_\d+)\n  narration:", prompt, re.M)
+        return json.dumps({"review": [{"id": i, "roles_ok": True, "seats_ok": True, "action_ok": True, "narration_ok": True, "note": ""} for i in ids]})
     rows = re.findall(r"^(S\d+_\d+) \[(?:.*\n)*?  draft: (.*)$", prompt, re.M)
     return json.dumps({"prompts": [{"id": i, "prompt": d} for i, d in rows]})
 

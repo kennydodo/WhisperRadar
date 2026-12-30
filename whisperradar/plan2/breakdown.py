@@ -107,14 +107,15 @@ SCHEMA = """{
 
 FRAMING_GUIDE = """CAMERA FRAMING (every shot has one):
 - wide: the whole place is visible and people are small. Use it only when the surroundings carry something the narration needs: who sits where, how a room or street is laid out, or someone moving through the space. Keep it rare: about one shot in five at most. When a person is in a wide shot, keep them in the foreground or midground rather than a tiny speck in the far distance. NEVER open a scene with two consecutive empty (who: []) wide shots — bring the hero, action, or key prop into frame immediately.
-- medium: people from about the waist up filling most of the frame height, with their gestures and the objects between them. This is the normal choice for one to three people talking or doing something together. Vary camera angles across consecutive shots in the same place (front, side two-shot, over-the-shoulder, opposite side) using distinct views in "sets" instead of repeating one wide angle.
-- tight: one face (chest-up), a pair of hands, or one object/document/screen fills the frame with a tightly cropped background. Use it for a turning point, a strong line, a reaction, or a detail the narration points at. Show ONE subject; at most two people.
+- medium: people from about the waist up filling most of the frame height, with their gestures and the objects between them. This is the normal choice for one to three people talking or doing something together — keep conversations visually connected with two-person or group compositions. Vary camera angles across consecutive shots in the same place (front, side two-shot, over-the-shoulder, opposite side) using distinct views in "sets" instead of repeating one wide angle.
+- tight: one face (chest-up), a pair of hands, or one meaningful detail fills the frame with a tightly cropped background. Use close-ups for real story beats and emotional details (a hand on a shoulder, tightening a jacket, keys sliding across a table, a strong reaction) rather than repetitive phone screens or blank paper. Show ONE subject; at most two people. Use pure tight inserts (`who: []`, `framing: "tight"`) only when the narration focuses on a key physical detail, tool, or device screen without needing a face.
 Mix them, leaning on medium and tight. A new place does not need a wide opening shot; open it with whatever the narration shows. Do not use the same framing more than five times in a row."""
 
 PLACEMENT_GUIDE = """PLACES, SLOTS AND POSITIONS:
 - A slot is a named seat or fixed spot in a place (a seat, a stool, a doorway). Define the slots of each place ONCE in "sets", the first time the place appears. Places listed under ALREADY DEFINED keep their slots; do not define them again.
-- A view is a camera angle on the place. "left_to_right" lists the slots in the order they appear from that angle. Never write "left" or "right" in an action; the code works that out from the view.
-- In every shot, "positions" says which slot each person in "who" is in. People stay in their slot from shot to shot of a scene. If someone changes slot, put them in "moved" in the first shot where they are in the new slot.
+- A view is a camera angle on the place. "left_to_right" lists the slots in the order they appear from that angle. Never write "left" or "right" in an action; the code works that out from the view. For places with furniture or multiple seats/spots, define 2 to 3 distinct views (e.g., front, side, over_shoulder, reverse) so consecutive medium shots in the same room switch camera angles instead of repeating one static angle.
+- In every shot, "positions" says which slot each person in "who" is in. People stay in their slot from shot to shot of a scene. If someone changes slot, put them in "moved" in the first shot where they are in the new slot. Never force a person into a seat or bleacher slot that contradicts the action (e.g. if someone is playing on a grass field or standing in a yard, give the set a matching field/yard slot instead of putting them on a bench).
+- SEPARATE SCENES FOR SEPARATE PLACES: never cram a different workplace, a flashback/memory, or the other end of a phone call into the current scene's "place" and "slots". Start a NEW scene with its own "place" whenever the narration shifts to a different workplace, a memory cutaway, or a remote caller on the other end of a phone line.
 - A place with no seats or fixed spots (open ground, an abstract scene) gets "slots": [] and no positions.
 - A place with seats also gets standing slots (a counter, a doorway, a window, a spot by a door or a wall), so people can stand there.
 
@@ -130,9 +131,9 @@ PURPOSE_GUIDE = """PURPOSE, LIGHT AND WHO IS PRESENT:
 - Never turn an abstract idea into a decorative object (padlocks, piles of cash, stacks of paperwork).
 - NO INVENTED FIGURES: a set's layout, lighting and new_ref, and a shot's action and props, may contain a figure (an amount, percentage, rate, date or size such as "1,100-square-foot") only when the narration of that shot says it. These texts are copied into the picture prompts, which must never show an invented figure. Describe sizes and amounts in words ("a small cottage", "a modest house"), and put a figure the narration does say only where it is said."""
 
-NEW_CHARACTERS_GUIDE = """NEW PEOPLE: every person who is in a picture needs an id in "who". When the narration puts a person in a scene (they appear, speak to someone, do something, or are looked at) and that person is not in the CHARACTERS list, define a NEW person in "characters" and use the id in "who" and in "positions" like any other. Give it a CH_ id in capital letters, digits and underscores only: CH_<NAME> from the name the narration uses (CH_CLAIRE, CH_UNCLE_RAY), or from the role when the narration gives no name (CH_CASHIER). Never make a new person who is another version of someone in the list (older, younger, other clothes): use the version ids of that person. Give the new person a "new_ref": one or two plain sentences for the reference picture, with the sex, an age range in words, the build, the hair, the face and the everyday clothing that the narration says or suggests, and nothing else (no place, no props, no action, no readable text, no figures that the narration does not say). Define each person ONCE: a person that an earlier part or this part already defined is in the CHARACTERS list and is not defined again. A person who is only mentioned, or only heard on the phone, or who is not in the picture does not need an id."""
+NEW_CHARACTERS_GUIDE = """NEW PEOPLE: every person pictured needs an id in "who". Whenever the narration of a shot places a person in the action, on a phone call, or in a dedicated memory/comparison cutaway (like "Not Greg..." or "Your mother Evelyn slipped..."), SHOW THAT PERSON on screen — and if they are NOT in the current room, start a separate scene with their own "place" (and status "remembered" or "imagined" when appropriate); never put a remote caller or remembered person inside the current room, car, or parking lot. If a person is merely spoken of in someone else's private dialogue (like "Diane and I can float it. Nobody has to know"), do NOT invent them standing in the room. When a pictured person is not in the CHARACTERS list, define a NEW person in "characters" and use the id in "who" and in "positions" like any other. Give it a CH_ id in capital letters, digits and underscores only: CH_<NAME> from the name the narration uses (CH_CLAIRE, CH_UNCLE_RAY), or from the role when the narration gives no name (CH_CASHIER). Never make a new person who is another version of someone in the list (older, younger, other clothes): use the version ids of that person. Give the new person a "new_ref": one or two plain sentences for the reference picture, with the sex, an age range in words, the build, the hair, the face and the everyday clothing that the narration says or suggests, and nothing else (no place, no props, no action, no readable text, no figures that the narration does not say). Define each person ONCE: a person that an earlier part or this part already defined is in the CHARACTERS list and is not defined again."""
 
-NEW_OBJECTS_GUIDE = """NEW OBJECTS: when the narration introduces a recurring or story-critical object (a thermos, a legal pad, a specific car, a tool bag) that is not in the OBJECTS list, define it ONCE in "objects" and use its OBJ_ id in "objects" and "props" like any other. Give it an OBJ_ id in capital letters, digits and underscores only: OBJ_<NAME> (OBJ_STEEL_THERMOS, OBJ_YELLOW_PAD). Give it a "new_ref": one plain sentence describing ONLY the isolated object (shape, material, color, worn condition; for vehicles, show a clean front three-quarter or side profile; no people, no hands, no background, no readable text, no invented figures; at most 400 characters). Reuse an object an earlier part already defined."""
+NEW_OBJECTS_GUIDE = """NEW OBJECTS: when the narration names a concrete object (a thermos, a legal pad, a phone, a credit card, a check, a specific car or truck, a tool bag), SHOW THAT OBJECT on screen in that shot (in "objects" and "action", often in the character's hands or as a tight insert). Let the narration carry routine financial figures — do NOT invent a smartphone, laptop, or blank-paper close-up just to display a dollar amount or percentage unless the narration explicitly puts a device screen in the scene. If a concrete object is recurring or story-critical and not in the OBJECTS list, define it ONCE in "objects" and use its OBJ_ id in "objects" and "props" like any other. Give it an OBJ_ id in capital letters, digits and underscores only: OBJ_<NAME> (OBJ_STEEL_THERMOS, OBJ_YELLOW_PAD). Give it a "new_ref": one plain sentence describing ONLY the isolated object (shape, material, color, worn condition; for vehicles, show a clean front three-quarter or side profile; no people, no hands, no background, no readable text, no invented figures; at most 400 characters). Reuse an object an earlier part already defined."""
 
 PLACEMENT_GUIDE = PLACEMENT_GUIDE + "\n\n" + NEW_PLACES_GUIDE + "\n\n" + NEW_CHARACTERS_GUIDE + "\n\n" + NEW_OBJECTS_GUIDE + "\n\n" + PURPOSE_GUIDE
 
@@ -142,12 +143,12 @@ SELF_CHECK = """BEFORE YOU REPLY, CHECK EACH OF THESE AND FIX ANYTHING THAT FAIL
 3. No shot is longer than the MAX HOLD or shorter than the MIN HOLD, unless it is a single sentence that cannot be split or joined.
 4. Every id in "who", "objects" and "place" is copied exactly from the lists given above in this message. Do not invent ids.
 5. A shot shows ONE visible action. If the narration changes who is doing what, where it happens or what is on screen, start a new shot.
-6. Sentences that carry the same idea in the same place are ONE shot, not one shot per sentence.
+6. Sentences that carry the same idea in the same place and keep the same visual subject (same people and key prop/cutaway) are ONE shot, not one shot per sentence. Split whenever the visual subject, mentioned person, key object/insert, or memory cutaway changes.
 7. Every shot has a framing (wide, medium or tight). Wide is rare: use it only when the surroundings or seating matter to the narration.
 8. Every place used has a set (here or already defined). In every shot each person in "who" has a slot in "positions", no slot holds two people, and nobody changes slot without being listed in "moved".
 9. Every shot has a purpose that is a visible decision, not a mood. Every id in "props" is also in "objects". Every version id in "who" follows the VERSION TIMELINE when one is given.
 10. No set layout, lighting or new_ref, and no action or props, contains a figure (an amount, percentage, date or size) that the narration of that shot does not say.
-11. Every person the narration puts in a picture has an id in "who": from the CHARACTERS list, or defined as a NEW person in "characters". Nobody is shown only through the words of an action.
+11. Every person the narration puts in a picture has an id in "who": from the CHARACTERS list, or defined as a NEW person in "characters". Show physically present characters, remote callers (in their own scene/place), and cutaway memories (in their own scene/place) — do not cram a remote caller, second workplace, or memory into the current room, and do not invent someone who is only spoken of in private dialogue. Let narration carry routine financial figures instead of inventing phone screens. Nobody is shown only through the words of an action.
 12. The reply is the JSON object only."""
 
 
@@ -835,6 +836,46 @@ def validate(scenes: list[dict], sentences: list[dict], reg: dict | None = None,
                 faults.append(_fault("warning", sid, f"{sid}: action is {len(sh['action'])} characters; "
                                                      f"keep it to ONE visible action", [sid], [sc["id"]]))
             if reg is not None:
+                nar_text = " ".join(by_id[k].get("text", "") for k in range(a, b + 1))
+                who_fams = {refs.get(r, {}).get("family", r) for r in sh.get("who", [])}
+                obj_fams = {refs.get(r, {}).get("family", r) for r in sh.get("objects", [])}
+                act_low = (sh.get("action") or "").lower()
+                # Confirmed remote-caller co-location (blocking error):
+                # Trigger ONLY when two separate phones are active in the same place (e.g. both people
+                # holding/speaking on phones), never when one person takes a call while a companion listens nearby.
+                if len(sh.get("who", [])) >= 2 and sc.get("place") and re.search(
+                        r"\b(?:on the phone|calls?|call him|call her|phone rings|hang up)\b", nar_text, re.I):
+                    phone_mentions = len(re.findall(r"\b(?:phone|cellphone|smartphone|receiver|handset)s?\b", act_low))
+                    both_on_phone = bool(re.search(r"\b(?:both|each)\b.{0,25}\b(?:phone|cellphone|smartphone)s?\b", act_low))
+                    if phone_mentions >= 2 or both_on_phone:
+                        faults.append(_fault("error", sid, f"{sid}: narration describes a remote phone call but {len(sh['who'])} people share one place ({sc.get('place')}); "
+                                                           f"split remote callers into separate scenes/places", [sid], [sc["id"]]))
+                st_cur = (sets or {}).get(sc.get("place")) if sc.get("place") else None
+                if st_cur and sh.get("positions") and re.search(r"\b(?:soccer field|grass field|on the field|in the field)\b", act_low):
+                    slot_labels = {x["id"]: str(x.get("label") or x["id"]) for x in st_cur.get("slots", []) if isinstance(x, dict)}
+                    if len(sh["positions"]) >= 2 and all(re.search(r"\b(?:bleacher|bench|chair|seat|stool)\b", slot_labels.get(k, k), re.I) for k in sh["positions"]):
+                        faults.append(_fault("error", sid, f"{sid}: action describes someone on the field, but every person in 'positions' is assigned a seat/bleacher slot; "
+                                                           f"add a matching field spot instead of putting them on a bench", [sid], [sc["id"]]))
+                for fam in reg.get("families", {}):
+                    info = refs.get(fam, {})
+                    kind = info.get("kind")
+                    if kind == "CH":
+                        cname = character_name(fam)
+                        if len(cname) >= 3 and re.search(rf"\b{re.escape(cname)}\b", nar_text, re.I) and fam not in who_fams:
+                            # Do not demand a character who is merely spoken of in someone else's dialogue
+                            # (e.g. "Diane and I can float it, he said") or cited as a possessive reference ("Uncle Ray's recommendation").
+                            merely_discussed = bool(
+                                re.search(r"\b(?:he|she|you|i)\s+(?:said|says|say|asked|asks|told|tells|whispered|whispers)\b", nar_text, re.I)
+                                or re.search(rf"\b{re.escape(cname)}(?:'s|\s+and\s+i)\b", nar_text, re.I)
+                            )
+                            if not merely_discussed:
+                                faults.append(_fault("warning", sid, f"{sid}: narration mentions {cname.title()} ({fam}) who is not in 'who'; "
+                                                                     f"show the mentioned character on screen", [sid], [sc["id"]]))
+                    elif kind == "OBJ":
+                        oname = object_name(fam)
+                        if len(oname) >= 3 and re.search(rf"\b{re.escape(oname)}\b", nar_text, re.I) and fam not in obj_fams and oname not in act_low:
+                            faults.append(_fault("warning", sid, f"{sid}: narration mentions {oname} ({fam}) which is not in 'objects' or 'action'; "
+                                                                 f"show the mentioned object on screen", [sid], [sc["id"]]))
                 fams: dict[str, set] = {}
                 for ref in sh.get("who", []):
                     if ref in refs:
@@ -1025,8 +1066,11 @@ def seating_faults(scenes: list[dict], sets: dict | None) -> list[dict]:
         if len(run) > MAX_SEATED_RUN:
             tail = run[MAX_SEATED_RUN:]
             ids = [x[1]["id"] for x in tail]
+            same_place = len({x[0].get("place") for x in run}) == 1 and bool(run[0][0].get("place"))
+            seated_conversation = same_place and any(len(x[1].get("positions") or {}) >= 2 for x in run)
+            lvl = "warning" if seated_conversation else "error"
             faults.append(_fault(
-                "error", ids[0],
+                lvl, ids[0],
                 f"{ids[0]} to {ids[-1]}: {len(run)} shots in a row where most people are seated (the limit is "
                 f"{MAX_SEATED_RUN}). Change the shots {', '.join(ids)}: show the action standing, walking or "
                 f"working (use a standing slot of the place and list the person in 'moved'), or in another place "
@@ -1048,6 +1092,7 @@ FIX_SCHEMA = """{
     {"replaces": ["S03_02", "S03_03"],
      "shots": [ {"from": 14, "to": 16, "framing": "medium", "action": "...", "purpose": "...", "who": [], "positions": {}, "moved": [], "objects": [], "props": {}} ]},
     {"scene": "S03", "place": "BG_... or null", "summary": "...", "status": "actual", "lighting": "...", "background": "..."},
+    {"replaces_scene": "S03", "scenes": [ {"place": "BG_...", "summary": "...", "status": "actual", "lighting": "...", "shots": [...]} ]},
     {"sets": {"BG_...": {"layout": "...", "slots": [{"id": "chair_1", "label": "first chair at the table"}],
                          "views": [{"id": "wide", "label": "from the doorway", "left_to_right": ["chair_1"]}],
                          "new_ref": "only for a NEW place"}}},
@@ -1142,6 +1187,7 @@ def apply_fix(scenes: list[dict], reply_text: str, sets: dict | None = None,
         return scenes, ["the reply has no fixes[]"]
     new = json.loads(json.dumps(scenes))
     new_sets: dict = {}
+    scene_split = False
     for fx in fixes:
         if not isinstance(fx, dict):
             problems.append("a fix is not an object")
@@ -1155,6 +1201,40 @@ def apply_fix(scenes: list[dict], reply_text: str, sets: dict | None = None,
                                                 "objects": fx.get("objects")}))
                 except ValueError as exc:
                     problems.append(str(exc))
+            continue
+        if "replaces_scene" in fx:
+            sid = str(fx.get("replaces_scene") or "").strip()
+            si = next((idx for idx, s in enumerate(new) if s.get("id") == sid), None)
+            if si is None:
+                problems.append(f"unknown scene {sid}")
+                continue
+            old_shots = new[si].get("shots") or []
+            if not old_shots:
+                problems.append(f"{sid}: scene has no shots to replace")
+                continue
+            try:
+                repl_scenes = parse_reply(json.dumps({"scenes": fx.get("scenes")}))
+            except ValueError as exc:
+                problems.append(f"{sid}: {exc}")
+                continue
+            if not repl_scenes or not all(sc.get("shots") for sc in repl_scenes):
+                problems.append(f"{sid}: replacement scenes must each have shots")
+                continue
+            flat_repl = [sh for sc in repl_scenes for sh in sc["shots"]]
+            if (flat_repl[0]["from"], flat_repl[-1]["to"]) != (old_shots[0]["from"], old_shots[-1]["to"]):
+                problems.append(f"{sid}: replacement scenes must cover sentences {old_shots[0]['from']}-{old_shots[-1]['to']}")
+                continue
+            for a, b in zip(flat_repl, flat_repl[1:]):
+                if b["from"] != a["to"] + 1:
+                    problems.append(f"{sid}: replacement scenes have a sentence gap or overlap between {a['to']} and {b['from']}")
+                    break
+            else:
+                for idx_r, rsc in enumerate(repl_scenes, 1):
+                    rsc["id"] = f"_{sid}_part{idx_r}"
+                for sh in flat_repl:
+                    sh["_fixed"] = True
+                new[si:si + 1] = repl_scenes
+                scene_split = True
             continue
         if "replaces" in fx:
             ids = fx.get("replaces")
@@ -1170,6 +1250,40 @@ def apply_fix(scenes: list[dict], reply_text: str, sets: dict | None = None,
                 continue
             si, h0 = loc[0]
             old = new[si]["shots"][h0:h0 + len(loc)]
+            if "scenes" in fx:
+                try:
+                    repl_scenes = parse_reply(json.dumps({"scenes": fx.get("scenes")}))
+                except ValueError as exc:
+                    problems.append(f"{ids}: {exc}")
+                    continue
+                if not repl_scenes or not all(sc.get("shots") for sc in repl_scenes):
+                    problems.append(f"{ids}: replacement scenes must each have shots")
+                    continue
+                flat_repl = [sh for sc in repl_scenes for sh in sc["shots"]]
+                if (flat_repl[0]["from"], flat_repl[-1]["to"]) != (old[0]["from"], old[-1]["to"]):
+                    problems.append(f"{ids}: replacement scenes must cover sentences {old[0]['from']}-{old[-1]['to']}")
+                    continue
+                for a, b in zip(flat_repl, flat_repl[1:]):
+                    if b["from"] != a["to"] + 1:
+                        problems.append(f"{ids}: replacement scenes have a sentence gap or overlap between {a['to']} and {b['from']}")
+                        break
+                else:
+                    for idx_r, rsc in enumerate(repl_scenes, 1):
+                        rsc["id"] = f"_{new[si].get('id', 'sc')}_part{idx_r}"
+                    for sh in flat_repl:
+                        sh["_fixed"] = True
+                    orig_sc = new[si]
+                    before = orig_sc["shots"][:h0]
+                    after = orig_sc["shots"][h0 + len(loc):]
+                    pieces = []
+                    if before:
+                        pieces.append({**orig_sc, "shots": before})
+                    pieces.extend(repl_scenes)
+                    if after:
+                        pieces.append({**orig_sc, "shots": after})
+                    new[si:si + 1] = pieces
+                    scene_split = True
+                continue
             try:
                 repl = parse_reply(json.dumps({"scenes": [{"shots": fx.get("shots")}]}))[0]["shots"]
             except ValueError as exc:
@@ -1185,7 +1299,7 @@ def apply_fix(scenes: list[dict], reply_text: str, sets: dict | None = None,
             for sh in repl:
                 sh["_fixed"] = True
         elif "scene" in fx:
-            sc = next((s for s in new if s["id"] == fx["scene"]), None)
+            sc = next((s for s in new if s.get("id") == fx["scene"]), None)
             if sc is None:
                 problems.append(f"unknown scene {fx['scene']}")
                 continue
@@ -1195,7 +1309,7 @@ def apply_fix(scenes: list[dict], reply_text: str, sets: dict | None = None,
                 if k in fx:
                     sc[k] = str(fx[k]).strip()
         else:
-            problems.append("a fix needs 'replaces', 'scene' or 'sets'")
+            problems.append("a fix needs 'replaces', 'replaces_scene', 'scene' or 'sets'")
     if problems:
         return scenes, problems
     if sets is not None:
@@ -1217,9 +1331,12 @@ def apply_fix(scenes: list[dict], reply_text: str, sets: dict | None = None,
                         last.pop(who)          # only the first shot after the fix needs the note
         for sh in shots:
             sh.pop("_fixed", None)
-    for sc in new:                        # renumber shot ids inside scenes
-        for j, sh in enumerate(sc["shots"], 1):
-            sh["id"] = f"{sc['id']}_{j:02d}"
+    if scene_split:
+        new = number(new)
+    else:
+        for sc in new:                        # renumber shot ids inside scenes
+            for j, sh in enumerate(sc["shots"], 1):
+                sh["id"] = f"{sc['id']}_{j:02d}"
     return new, []
 
 

@@ -521,7 +521,20 @@ def ref_and_position_faults(beats: list[dict], plan_meta: dict | None = None) ->
                 f"beat {idx}: attached ref(s) {', '.join(unnamed)} must be named in `prompt` as `Name (REF_ID)`."
             )
         for stem, c_refs in char_stems.items():
-            if re.search(rf"\b{re.escape(stem)}\b", pr, re.I):
+            esc = re.escape(stem)
+            pr_clean = re.sub(
+                rf"\b(?:without|no|not|absent|missing|never|after|before|excluding|except|from)\s+(?:[a-z]+\s+){{0,3}}{esc}\b",
+                "", pr, flags=re.I,
+            )
+            pr_clean = re.sub(
+                rf"\b{esc}(?:'s|’s)?\s+(?:is|are|was|were)\s+(?:not\s+present|absent|missing|away|gone)\b",
+                "", pr_clean, flags=re.I,
+            )
+            pr_clean = re.sub(
+                rf"\b{esc}(?:'s|’s)\s+(?:reply|message|text|email|call|voice|note)\b",
+                "", pr_clean, flags=re.I,
+            )
+            if re.search(rf"\b{esc}\b", pr_clean, re.I):
                 if not any(r in irefs for r in c_refs):
                     faults.append(
                         f"beat {idx}: prompt mentions '{stem}' without attaching their ref ({'/'.join(c_refs)})."

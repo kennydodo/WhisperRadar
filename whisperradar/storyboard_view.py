@@ -377,7 +377,9 @@ def render_edit_html(sb: dict, title: str, pid: int, cues: dict[int, str],
             f"<input class='c' name='continuity_{n}' placeholder='continuity from the row before (optional)' value='{_e(r.get('continuity'))}'>"
             f"<input class='c' name='positions_{n}' placeholder='positions of people and props, e.g. Vernon left, Joe right, bin right (optional)' value='{_e(r.get('positions'))}'>"
             f"<input class='c' name='counts_{n}' placeholder='counts, e.g. 2 bins (optional)' value='{_e(r.get('counts'))}'>"
+            f"<input class='c' name='states_{n}' placeholder='state of listed objects in this row, one each, e.g. Joe&#39;s phone: face down; legal pad: open (optional)' value='{_e(r.get('states'))}'>"
             f"<input class='c' name='layout_{n}' placeholder='furniture layout of the place, same in every row of it, e.g. one table against the back wall, two chairs near side; straight counter, staff behind (optional)' value='{_e(r.get('layout'))}'>"
+            f"<input class='c' name='versions_{n}' placeholder='which version of a person this row shows, e.g. Joe: CH_JOE_TEEN (only when the Who table below cannot settle it) (optional)' value='{_e(r.get('versions'))}'>"
             f"<input class='c' name='screens_{n}' placeholder='people only shown on a screen or photo (optional)' value='{_e(', '.join(r.get('screens') or []))}'>"
             f"<input class='c' name='doubt_{n}' placeholder='meaning doubt (clear when resolved)' value='{_e(r.get('doubt'))}'>"
             f"{flags}</td>"
@@ -404,13 +406,20 @@ def render_edit_html(sb: dict, title: str, pid: int, cues: dict[int, str],
     out.append("<h2>Characters and their references</h2><div class='sum'>Each shot gets exactly the "
                "references of the people in its Who column. List one or more reference names "
                "separated by commas (CH_NAME, CH_NAME_OLDER). Family members and age versions get "
-               "their own names. Leave empty for a person who needs no reference.</div>"
-               "<table><thead><tr><th>Who</th><th>Shots</th><th>Reference(s)</th></tr></thead><tbody>")
+               "their own names. Leave empty for a person who needs no reference. When a person has "
+               "age or period versions, say what each is in the last column "
+               "(CH_JOE_TEEN: past, 15; CH_JOE_ADULT: present, 40): a remembered shot then shows "
+               "the past version and an actual shot the present one, and a shot that cannot be "
+               "settled that way is a fault until its Versions cell names one.</div>"
+               "<table><thead><tr><th>Who</th><th>Shots</th><th>Reference(s)</th>"
+               "<th>Version of each (optional)</th></tr></thead><tbody>")
     for i, (w, refs) in enumerate(chars.items(), 1):
         out.append(f"<tr><td>{_e(w)}<input type='hidden' name='char_name_{i}' value='{_e(w)}'></td>"
                    f"<td>{who_n.get(w, 0)}</td>"
                    f"<td><input class='c' style='width:360px' name='char_refs_{i}' "
-                   f"value='{_e(', '.join(refs))}'></td></tr>")
+                   f"value='{_e(', '.join(refs))}'></td>"
+                   f"<td><input class='c' style='width:360px' name='ver_{i}' "
+                   f"value='{_e(sbmod.format_ref_versions(refs, sb.get('ref_versions')))}'></td></tr>")
     out.append("</tbody></table>")
     out.append("<h2>Places and their background references</h2><div class='sum'>A place with a "
                "BG_ name is generated once, as the empty location, and attached to every shot set "
