@@ -216,9 +216,16 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
         # Gate 15b: Narrated action must survive budget trimming (never silently deleted)
         act = str(s.get("action") or "").strip().rstrip(".")
         if act:
-            act_words = [w for w in re.findall(r"[a-z]{4,}", act.lower()) if w not in {"with", "from", "into", "that", "this", "while", "over", "beside", "across", "toward"}]
-            if act_words and not any(w in plow for w in act_words):
-                faults.append(f"{fname}: narrated action missing from compiled prompt (budget trim likely dropped it)")
+            stop = {"with", "from", "into", "that", "this", "while", "over", "beside", "across", "toward"}
+            char_names = {
+                w for r in irefs if r in chars_bible
+                for w in re.findall(r"[a-z]{4,}", str(chars_bible[r].get("name") or "").lower())
+            }
+            act_words = [w for w in re.findall(r"[a-z]{4,}", act.lower()) if w not in stop and w not in char_names]
+            if act_words:
+                hits = sum(1 for w in act_words if w in plow)
+                if hits < max(1, (len(act_words) + 1) // 2):
+                    faults.append(f"{fname}: narrated action missing from compiled prompt (budget trim likely dropped it)")
 
     # Gate 16: Channel shot types & visual density
     faults.extend(studio.shotlist_type_faults(shotlist, policy.profile))
