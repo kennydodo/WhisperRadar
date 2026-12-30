@@ -199,7 +199,8 @@ def breakdown_prompt(chunk: list[dict], bible: dict, policy: ChannelPolicy, *,
         "- `land`: for PL/PR/PU/PD only, integer 0-100 where the subject sits (PL/PU: 0-45; PR/PD: 55-100).\n"
         "- `wardrobe_override`: null unless the narration explicitly puts the character in a different "
         "outfit for this scene (e.g. heavy winter coat outdoors).\n\n"
-        "OUTPUT: Reply with ONE JSON object inside a ```json block:\n"
+        "OUTPUT: Reply with ONE valid raw JSON object inside a ```text block (NOT ```json, "
+        "do NOT use an interactive JSON tree/viewer, no collapsed objects, no commentary):\n"
         f"{SHOT_SCHEMA}\n\n"
         f"SRT CUES ({first_cue}-{last_cue}):\n"
         f"{format_cue_block(chunk)}\n"
@@ -208,7 +209,7 @@ def breakdown_prompt(chunk: list[dict], bible: dict, policy: ChannelPolicy, *,
 
 def _extract_shots_json(text: str) -> list[dict] | None:
     cleaned = text or ""
-    cleaned = re.sub(r"```(?:json)?", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"```(?:json|text)?", "", cleaned, flags=re.I)
     cleaned = re.sub(r"(?m)^\s*(?:json|copy code|copy|download)\s*$", "", cleaned, flags=re.I)
     cleaned = cleaned.replace("\u201c", '"').replace("\u201d", '"')
     best: tuple[int, list[dict]] | None = None

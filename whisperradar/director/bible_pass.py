@@ -93,7 +93,7 @@ def save_bible(pdir: str | Path, bible: dict) -> Path:
 
 def _clean_llm_json(text: str) -> str:
     cleaned = text or ""
-    cleaned = re.sub(r"```(?:json)?", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"```(?:json|text)?", "", cleaned, flags=re.I)
     cleaned = re.sub(r"(?m)^\s*(?:json|copy code|copy|download)\s*$", "", cleaned, flags=re.I)
     cleaned = cleaned.replace("\u201c", '"').replace("\u201d", '"')
     return cleaned
@@ -189,7 +189,8 @@ def bible_prompt(narration: str, policy: ChannelPolicy, *, existing_bible: str =
         "must be described as completely blank with no readable text or numbers.\n"
         "6. Naming: invented IDs match `^(CH|BG|OBJ)_[A-Z0-9]+(_[A-Z0-9]+)*$`. "
         "Supplied refs keep their exact names.\n\n"
-        "OUTPUT: Reply with ONE JSON object inside a ```json block matching this exact shape:\n"
+        "OUTPUT: Reply with ONE valid raw JSON object inside a ```text block (NOT ```json, "
+        "do NOT use an interactive JSON tree/viewer, no collapsed objects, no commentary):\n"
         f"{BIBLE_SCHEMA}\n\n"
         "FULL NARRATION:\n"
         f"{narration.strip()}\n"
