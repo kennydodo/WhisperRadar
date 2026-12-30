@@ -96,7 +96,7 @@ Raw JSON. No fences, no commentary. Exactly this shape:
 
 ```
 {
-  "style": "<MASTER PROMPT: all constant instructions — art style, palette, rendering quality, line treatment, tone, text policy, character continuity, recurring objects. Individual prompts must not repeat any of this. HARD LIMIT 1800 CHARACTERS (~265–275 words) — the batch app's master box cannot hold more. If the channel style runs longer, compress adjectives and examples; never cut the character-identity sentences.>",
+  "style": "<MASTER PROMPT: all constant instructions — art style, palette, rendering quality, line treatment, tone, text policy, character continuity, recurring objects. Individual prompts must not repeat any of this. TARGET 950-1150 CHARACTERS — Google Flow puts style + ONE prompt in the SAME box (combined hard limit 2,420 characters).>",
   "refs": {
     "david_face": "D:/Refs/david_face.png",
     "conference_room": "D:/Refs/conference_room.png",
@@ -122,7 +122,7 @@ Raw JSON. No fences, no commentary. Exactly this shape:
 - `asset`: exact filename (new or reused). `scene`: the main beat id (S01...). `shot_id`, `framing`, `start_ms`: do not include — the assembler derives or owns them.
 {{MOTION_FIELD_RULE}}
 - `transition`: omit for cuts (default). Allowed values: CROSSFADE, DIP, DIP_WHITE, and the slides SLIDE_LEFT, SLIDE_RIGHT, SLIDE_UP, SLIDE_DOWN (the next image pushes the current one out in that direction). Use sparingly — only at main-beat boundaries, where the beat changes. Omit on the LAST shot entirely.
-- `images` contains ONLY new files (one entry each, no duplicates). Reused shots do not appear here. Each `prompt` has a HARD LIMIT of 2400 CHARACTERS (~350–375 words) — the batch app's card box. Content-only prompts rarely get close; if one runs long, cut composition boilerplate and anything the master already states, never the action or layout.
+- `images` contains ONLY new files (one entry each, no duplicates). Reused shots do not appear here. Flow combines `style` + `prompt` inside one 2,420-character box, so keep `prompt` within `(2420 - len(style) - 1)` characters (target ~950-1,250 chars). Content-only prompts rarely get close; if one runs long, cut composition boilerplate and anything the master already states, never the action or layout.
 - `refs` (top level): the registry itself — when a reference bible was supplied, it is REQUIRED (hard failure if missing), and it contains every reference supplied for this story; when no bible exists, omit it entirely. `refs` (per image, optional): array of names FROM the registry — only what that image actually shows, first name = dominant subject, **10 maximum** (the generator's limit). An image with no refs simply omits the field.
 - `continues` (per image, optional): the file name of an EARLIER image whose people, places and arrangement this image keeps (see CONTINUITY in Section 6); omit it on every other image.
 - Do not include: master_prompt, beats, subbeats, summaries, narration_text, framing, start_ms/end_ms, video/fps/schema_version — the assembler derives or ignores all of them, and they waste your output budget.

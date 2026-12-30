@@ -1455,6 +1455,23 @@ def _write_refs_job(cfg, pdir: Path, pid: int, refs: dict) -> Path:
         style = style_path.read_text(encoding="utf-8") if style_path else ""
     style = reference_style(style)
     longest = max((len(r["prompt"]) for r in refs.values()), default=0)
+    # derived-set edit anchors (e.g. BG_HOUSE_EXPANDED edits BG_HOUSE)
+    from .director import bible_pass as _dir_bible
+    _pb = _dir_bible.load_bible(pdir) or {}
+    _locs = _pb.get("locations") or {}
+    _ref_images = []
+    for name, r in refs.items():
+        entry = {"file": f"{name}.png", "prompt": r["prompt"]}
+        parent = (_locs.get(name) or {}).get("derived_from")
+        if parent:
+            parent_file = next(
+                (pdir / "refs" / f"{parent}{ext}" for ext in (".png", ".jpg", ".jpeg", ".webp")
+                 if (pdir / "refs" / f"{parent}{ext}").is_file()),
+                None,
+            )
+            if parent_file is not None:
+                entry["refs"] = [str(parent)]
+        _ref_images.append(entry)
     job: dict = {
         "name": f"wr-{pid}-refs",
         "outputsDir": str(pdir / "refs"),
@@ -1467,8 +1484,7 @@ def _write_refs_job(cfg, pdir: Path, pid: int, refs: dict) -> Path:
         "defaults": {"mode": "image", "agent": False, "aspectRatio": "16:9",
                      "outputs": 1, "refMode": "reuse",
                      "model": flow_refs_model(cfg, pid)},
-        "images": [{"file": f"{name}.png", "prompt": r["prompt"]}
-                   for name, r in refs.items()],
+        "images": _ref_images,
     }
     url, _ = flow_project_url_for(cfg, pid)
     if url:
@@ -1478,13 +1494,9 @@ def _write_refs_job(cfg, pdir: Path, pid: int, refs: dict) -> Path:
         job["style"] = style
         _clear_ref_style_warning(cfg, pid)
     elif style:
-        log.info("refs: omitting the %d-char style - ref prompts would exceed "
-                 "Flow's %d-char limit", len(style),
-                 FLOWBATCH_MAX_PROMPT_CHARS)
         budget, over = ref_prompts_over_budget(
             {n: r["prompt"] for n, r in refs.items()}, style)
-        _set_production_warning(
-            cfg, pid,
+        msg = (
             f"{REF_STYLE_WARNING} to the reference images: the style is "
             f"{len(style)} chars and the longest reference prompt {longest}, "
             f"over Flow's {FLOWBATCH_MAX_PROMPT_CHARS}-char limit (the style "
@@ -1492,6 +1504,8 @@ def _write_refs_job(cfg, pdir: Path, pid: int, refs: dict) -> Path:
             f"{len(over)} reference prompt(s) are too long: "
             f"{ref_over_budget_text(budget, over)}. Shorten those "
             f"refPrompts (or the style), then generate the references again.")
+        _set_production_warning(cfg, pid, msg)
+        raise RuntimeError(msg)
     job_path = prodfiles.wpath(pdir, "flowbatch_refs.json")
     job_path.write_text(json.dumps(job, indent=2, ensure_ascii=False) + "\n",
                         encoding="utf-8")
@@ -1677,6 +1691,21 @@ def run_flowbatch_refs(cfg, pdir: Path, pid: int, refs: dict,
                              _read_refs_titles(pdir))
         log(f"refs: {len(generated)} reference image(s) ready in refs\\ - "
             f"{', '.join(generated[:6])}")
+    # Zero-credit local BG_*_CU / BG_*_MED smart crops + duplicate ref check
+    try:
+        from .director import bible_pass as _dir_bible, refs_pipeline as _dir_refs
+        _sl = json.loads((pdir / "shotlist.json").read_text(encoding="utf-8"))
+        _pb = _dir_bible.load_bible(pdir)
+        crops = _dir_refs.generate_location_crops(refs_dir, _sl, bible=_pb)
+        if crops["created"]:
+            log(f"refs: created {len(crops['created'])} local location crop(s): "
+                f"{', '.join(crops['created'][:6])}")
+        dupes = _dir_refs.find_duplicate_refs(refs_dir)
+        if dupes:
+            log(f"refs: WARNING — {len(dupes)} duplicate/near-duplicate ref(s): "
+                + "; ".join(f"{d['a']} == {d['b']} ({d['kind']})" for d in dupes[:4]))
+    except Exception as exc:  # noqa: BLE001 - best-effort post-check
+        log(f"refs: local crop/duplicate check skipped ({exc})")
     if missing:
         log(f"refs: {len(missing)} could not be generated: "
             f"{', '.join(missing[:8])}")
@@ -1977,6 +2006,12 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
                 else value for name, value in registry.items()}
     refs_dir = pid_dir / "refs"
     if refs_dir.exists():
+        # Ensure any local BG_*_CU_* / BG_*_MED_* crop variants exist before building the job
+        try:
+            from .director import bible_pass as _dir_bible, refs_pipeline as _dir_refs
+            _dir_refs.generate_location_crops(refs_dir, data, bible=_dir_bible.load_bible(pid_dir))
+        except Exception:  # noqa: BLE001 - best-effort local crop
+            pass
         for p in sorted(refs_dir.iterdir()):
             if p.is_file():
                 registry.setdefault(p.stem, str(p.resolve()))
@@ -2118,8 +2153,9 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
                 f"{len(over)} prompt(s) are too long: "
                 f"{over_budget_text(budget, over)}. Shorten those prompts "
                 f"(or the style), then re-plan or resume.")
-        log.warning("FlowBatch: %s", note)
+        log.error("FlowBatch BLOCKED: %s", note)
         _set_production_warning(cfg, pid, note)
+        raise RuntimeError(note)
     else:
         note = ("No visual style found (shotlist style / style.md empty): "
                 "the Flow images are rendered from their own prompts only.")
