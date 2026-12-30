@@ -509,7 +509,33 @@ for (const renameFails of [false, true]) {
   });
 }
 
+test('with upscaling off no originals folder is made', async (t) => {
+  const previous = process.env.FLOWBATCH_UPSCALE_TIER;
+  process.env.FLOWBATCH_UPSCALE_TIER = 'off';
+  t.after(() => {
+    if (previous === undefined) delete process.env.FLOWBATCH_UPSCALE_TIER;
+    else process.env.FLOWBATCH_UPSCALE_TIER = previous;
+  });
+  const driver = makeDriver({
+    waitForNewAssets: async () => ({ added: [{ key: 'k1', index: 0 }], selector: 'grid' }),
+    fetchAssetBytes: async () => JPG,
+  });
+  const dir = makeTempDir();
+  t.after(() => removeDir(dir));
+  const originalsDir = path.join(dir, 'originals');
+  const { outputsDir, result } = await runFixture(t, { items: [item('S01_01')], driver, jobOptions: { originalsDir } });
+  assert.equal(result.ok, 1);
+  assert.deepEqual(fs.readdirSync(outputsDir), ['S01_01.jpg']);
+  assert.equal(fs.existsSync(originalsDir), false);
+});
+
 test('with originalsDir the download is made there and only the picture lands in outputs', async (t) => {
+  const previous = process.env.FLOWBATCH_UPSCALE_TIER;
+  process.env.FLOWBATCH_UPSCALE_TIER = '2k';
+  t.after(() => {
+    if (previous === undefined) delete process.env.FLOWBATCH_UPSCALE_TIER;
+    else process.env.FLOWBATCH_UPSCALE_TIER = previous;
+  });
   const driver = makeDriver({
     waitForNewAssets: async () => ({ added: [{ key: 'k1', index: 0 }], selector: 'grid' }),
     fetchAssetBytes: async () => JPG,

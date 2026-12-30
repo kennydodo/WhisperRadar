@@ -104,6 +104,8 @@ const OLD_PICTURE_LIMIT = 5;
 
 export async function runJob({ job, driver, state, settings, options }) {
   fs.mkdirSync(job.outputsDir, { recursive: true });
+  // Originals are only kept aside when upscaling, so only then is the folder made.
+  if (loadUpscaleSettings().tier === 'off') job = { ...job, originalsDir: null };
   if (job.originalsDir) fs.mkdirSync(job.originalsDir, { recursive: true });
   // Half-made files stay out of a folder that is being shown as it fills.
   const workDir = job.originalsDir ?? job.outputsDir;

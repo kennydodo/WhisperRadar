@@ -239,7 +239,7 @@ export async function recoverJob({ job, driver, state, reportPath, upscale = loa
       tile,
       item,
       outputsDir: job.outputsDir,
-      originalsDir: job.originalsDir,
+      originalsDir: upscale && upscale.tier !== 'off' ? job.originalsDir : null,
       upscale,
     });
     if (!saved) return false;
