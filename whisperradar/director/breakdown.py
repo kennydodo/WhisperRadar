@@ -207,7 +207,10 @@ def breakdown_prompt(chunk: list[dict], bible: dict, policy: ChannelPolicy, *,
 
 
 def _extract_shots_json(text: str) -> list[dict] | None:
-    cleaned = re.sub(r"```(?:json)?", "", text or "", flags=re.I)
+    cleaned = text or ""
+    cleaned = re.sub(r"```(?:json)?", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"(?m)^\s*(?:json|copy code|copy|download)\s*$", "", cleaned, flags=re.I)
+    cleaned = cleaned.replace("\u201c", '"').replace("\u201d", '"')
     best: tuple[int, list[dict]] | None = None
     for i, ch in enumerate(cleaned):
         if ch != "{":
@@ -232,12 +235,15 @@ def _extract_shots_json(text: str) -> list[dict] | None:
                 if depth == 0:
                     span = j + 1 - i
                     if best is None or span > best[0]:
-                        try:
-                            obj = json.loads(cleaned[i:j + 1])
-                            if isinstance(obj, dict) and isinstance(obj.get("shots"), list):
-                                best = (span, obj["shots"])
-                        except ValueError:
-                            pass
+                        blob = cleaned[i:j + 1]
+                        for cand in (blob, re.sub(r",\s*([}\]])", r"\1", blob)):
+                            try:
+                                obj = json.loads(cand)
+                                if isinstance(obj, dict) and isinstance(obj.get("shots"), list):
+                                    best = (span, obj["shots"])
+                                    break
+                            except ValueError:
+                                continue
                     break
     return best[1] if best else None
 

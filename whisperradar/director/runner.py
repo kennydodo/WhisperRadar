@@ -70,6 +70,14 @@ def run_director(
         if log:
             log(msg)
 
+    def _dump(step: str, reply_text: str) -> None:
+        try:
+            dbg = p / "webchat_debug"
+            dbg.mkdir(parents=True, exist_ok=True)
+            (dbg / f"director_{step}.txt").write_text(str(reply_text or ""), encoding="utf-8")
+        except OSError:
+            pass
+
     narration = _narration_text(cues)
     supplied_stems = {Path(x).stem for x in policy.supplied_refs}
 
@@ -81,10 +89,12 @@ def run_director(
         for rnd in range(1, max_bible_rounds + 1):
             bp = bible_prompt(narration, policy, existing_bible=existing_bible_text, feedback=feedback)
             reply = ask(f"bible_r{rnd}", bp)
+            _dump(f"bible_r{rnd}", reply)
             parsed = parse_bible(reply, supplied_stems=supplied_stems)
             if not parsed:
-                feedback = "Reply was not valid JSON matching the bible schema."
-                emit(f"  bible round {rnd}: unparseable JSON, retrying...")
+                snippet = " ".join(str(reply or "").split())[:160]
+                feedback = "Reply was not valid JSON matching the bible schema. Return ONLY a single ```json code block."
+                emit(f"  bible round {rnd}: unparseable JSON ({len(str(reply or ''))} chars: {snippet!r}), retrying...")
                 continue
             bfaults = validate_bible(parsed, narration, policy)
             bible = parsed
@@ -129,10 +139,12 @@ def run_director(
             running_scene=running_scene,
         )
         reply = ask(f"chunk_{idx:02d}", prompt_text)
+        _dump(f"chunk_{idx:02d}", reply)
         shots = parse_breakdown(reply, default_scene=running_scene, policy=policy)
         if not shots:
             emit(f"  chunk {idx}/{len(chunks)}: unreadable JSON, retrying once...")
             reply = ask(f"chunk_{idx:02d}_retry", prompt_text + "\nReturn valid JSON {\"shots\": [...]} only.")
+            _dump(f"chunk_{idx:02d}_retry", reply)
             shots = parse_breakdown(reply, default_scene=running_scene, policy=policy)
         if not shots:
             raise RuntimeError(f"Flow Director Pass 2 failed: chunk {idx} returned no valid shots.")

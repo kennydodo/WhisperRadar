@@ -91,9 +91,17 @@ def save_bible(pdir: str | Path, bible: dict) -> Path:
     return p
 
 
+def _clean_llm_json(text: str) -> str:
+    cleaned = text or ""
+    cleaned = re.sub(r"```(?:json)?", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"(?m)^\s*(?:json|copy code|copy|download)\s*$", "", cleaned, flags=re.I)
+    cleaned = cleaned.replace("\u201c", '"').replace("\u201d", '"')
+    return cleaned
+
+
 def _extract_json(text: str) -> dict | None:
     """Extract the largest balanced JSON object from a reply."""
-    cleaned = re.sub(r"```(?:json)?", "", text or "", flags=re.I)
+    cleaned = _clean_llm_json(text)
     best: tuple[int, dict] | None = None
     for i, ch in enumerate(cleaned):
         if ch != "{":
@@ -118,14 +126,17 @@ def _extract_json(text: str) -> dict | None:
                 if depth == 0:
                     span = j + 1 - i
                     if best is None or span > best[0]:
-                        try:
-                            obj = json.loads(cleaned[i:j + 1])
-                            if isinstance(obj, dict) and any(
-                                k in obj for k in ("characters", "locations", "objects")
-                            ):
-                                best = (span, obj)
-                        except ValueError:
-                            pass
+                        blob = cleaned[i:j + 1]
+                        for cand in (blob, re.sub(r",\s*([}\]])", r"\1", blob)):
+                            try:
+                                obj = json.loads(cand)
+                                if isinstance(obj, dict) and any(
+                                    k in obj for k in ("characters", "locations", "objects")
+                                ):
+                                    best = (span, obj)
+                                    break
+                            except ValueError:
+                                continue
                     break
     return best[1] if best else None
 
