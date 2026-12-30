@@ -187,9 +187,19 @@ def breakdown_prompt(chunk: list[dict], bible: dict, policy: ChannelPolicy, *,
         "- Use LOW_ANGLE_SCALE / HIGH_ANGLE_SURVEY only on exteriors/architecture/vehicles/nature, "
         "never inside dialogue rooms where vertical angles warp walls.\n"
         "- `zone`: left | center | right (tells the compiler which BG_*_CU / BG_*_MED crop to attach).\n"
-        "- `blocking`: list every character visibly in frame with exact `id`, locked `side`, "
+        "- `blocking`: list every character visibly in frame with exact `id`, DISTINCT `side` "
+        "(choose from: far-left | left | center-left | center | center-right | right | far-right — "
+        "NEVER pile two or more characters onto the exact same side slot in a group shot!), "
         "exact `posture` matching the narration ('seated' vs 'standing' vs 'walking'), brief "
         "`expression`, and `hands` (what is in left/right hand).\n"
+        "- STRICT PRESENCE & CONTINUITY: ONLY cast a character if the narration for those cues "
+        "physically puts them in that room/moment. Never put an unintroduced character in the scene "
+        "(e.g. a coworker before they are introduced), never invent active tasks for a background "
+        "coworker when the narration says the protagonist works alone, and KEEP everyone present "
+        "throughout a continuous meeting unless the narration says they left.\n"
+        "- MONTAGES: when narration spans multiple places or life stages (e.g. 'college, first "
+        "apartment, every desk'), split them across distinct shots/locations instead of collapsing "
+        "the montage into a single office.\n"
         "- `action`: ONE concrete, literal physical moment matching the spoken words during these cues. "
         "Never invent furniture, never put a person in the asphalt road.\n"
         "- `figure_overlay`: whenever figure mode is `transparent_overlay` OR `device_overlay` "
@@ -279,7 +289,7 @@ def normalize_shot(raw: dict, *, default_scene: int = 1, policy: ChannelPolicy |
         if not cid:
             continue
         side = str(b.get("side") or "").strip().lower()
-        if side not in ("left", "right", "center"):
+        if side not in ("far-left", "left", "center-left", "center", "center-right", "right", "far-right"):
             side = ""
         blocking.append({
             "id": cid,

@@ -173,18 +173,29 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
             if "no " not in plow and "without " not in plow:
                 faults.append(f"{fname}: interior shot missing anti-invented-furniture lock")
 
-        # Gate 14: Character screen-side lock inside same scene
+        # Gate 14: Character screen-side lock inside same scene + no side pile-ups
         sc_id = str(s.get("scene") or "")
+        slot_owners: dict[str, list[str]] = {}
         for r in irefs:
             if r in chars_bible:
-                m_side = re.search(rf"\({re.escape(r)}\)\s+on\s+(left|right)\s+side", prompt, re.I)
+                m_side = re.search(
+                    rf"\({re.escape(r)}\)\s+(?:on\s+)?(far-left|center-left|center-right|far-right|left|right)\s+side",
+                    prompt, re.I,
+                )
                 if m_side:
                     side = m_side.group(1).lower()
+                    slot_owners.setdefault(side, []).append(r)
                     k = (sc_id, r)
                     if k in seen_sides and seen_sides[k] != side:
                         faults.append(f"{fname}: {r} switched sides inside {sc_id} ({seen_sides[k]} -> {side})")
                     else:
                         seen_sides[k] = side
+        for side, owners in slot_owners.items():
+            if len(owners) >= 2:
+                faults.append(
+                    f"{fname}: side pile-up — {', '.join(owners)} all assigned '{side}'; "
+                    "use distinct slots (far-left, center-left, center, center-right, far-right)"
+                )
 
         # Gate 15: Single-source figure overlay (no contradictory "no numbers" when overlay present)
         if s.get("figure_overlay") and policy.figure_mode == "transparent_overlay":

@@ -147,14 +147,18 @@ def _figure_clause(shot: dict, policy: ChannelPolicy, is_animated: bool) -> str:
     return "No readable text, numbers, labels, or signage anywhere in the image."
 
 
+_VALID_SIDES = ("far-left", "left", "center-left", "center", "center-right", "right", "far-right")
+
+
 def _resolved_side(ch_entry: dict, ch_id: str, loc: dict | None, n_chars: int) -> str:
     side = (ch_entry.get("side") or "").strip().lower()
-    if side in ("left", "right", "center"):
+    if side in _VALID_SIDES:
         # Avoid "center" on a 2+ character shot unless forced
         if n_chars >= 2 and side == "center":
-            side = (loc or {}).get("default_sides", {}).get(ch_id, "")
-        if side in ("left", "right", "center"):
-            return side
+            alt = (loc or {}).get("default_sides", {}).get(ch_id, "")
+            if alt in _VALID_SIDES and alt != "center":
+                return alt
+        return side
     if loc and ch_id in (loc.get("default_sides") or {}):
         return loc["default_sides"][ch_id]
     return "center" if n_chars == 1 else "right"
@@ -279,7 +283,11 @@ def compile_prompt(shot: dict, bible: dict, policy: ChannelPolicy, *,
             posture = b.get("posture") or ""
             expr = b.get("expression") or ""
             hands = b.get("hands") or ""
-            bits = [f"{cname} ({cid}) on {side} side" if side in ("left", "right") else f"{cname} ({cid}) center frame"]
+            bits = [
+                f"{cname} ({cid}) on {side} side"
+                if side != "center"
+                else f"{cname} ({cid}) center frame"
+            ]
             if posture:
                 bits.append(posture)
             if expr:

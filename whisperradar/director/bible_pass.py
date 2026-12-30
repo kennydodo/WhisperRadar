@@ -24,7 +24,7 @@ from .policy import ChannelPolicy
 BIBLE_FILE = "production_bible.json"
 SET_KINDS = ("interior", "exterior_street", "exterior_nature", "vehicle", "studio_graphic")
 ERAS = ("present", "past", "flashback", "future", "any")
-SIDES = ("left", "right", "center")
+SIDES = ("far-left", "left", "center-left", "center", "center-right", "right", "far-right")
 
 _REF_ID_RE = re.compile(r"^(CH|BG|OBJ)_[A-Z0-9]+(?:_[A-Z0-9]+)*$")
 _GARMENT_HINTS = (
@@ -187,7 +187,9 @@ def bible_prompt(narration: str, policy: ChannelPolicy, *, existing_bible: str =
         "sub-crops so close-ups stay tight.\n"
         "5. OBJECTS (OBJ_*): Recurring key props only. Screens, papers, receipts, envelopes, and signs "
         "must be described as completely blank with no readable text or numbers.\n"
-        "6. Naming: invented IDs match `^(CH|BG|OBJ)_[A-Z0-9]+(_[A-Z0-9]+)*$`. "
+        "6. CANONICAL NAMES: Always use the EXACT character name spellings from the narration "
+        "(never substitute synonyms or alternate spellings).\n"
+        "7. Naming: invented IDs match `^(CH|BG|OBJ)_[A-Z0-9]+(_[A-Z0-9]+)*$`. "
         "Supplied refs keep their exact names.\n\n"
         "OUTPUT: Reply with ONE valid raw JSON object inside a ```text block (NOT ```json, "
         "do NOT use an interactive JSON tree/viewer, no collapsed objects, no commentary):\n"

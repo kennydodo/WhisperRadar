@@ -305,6 +305,23 @@ class TestCompilerAndGates(unittest.TestCase):
         self.assertIn("sweater", joined)
         self.assertIn("road", joined)
 
+    def test_gate_catches_side_pileup_in_group_shot(self):
+        policy = from_eff({}, raw_style="Flat style.")
+        bible = _sample_bible()
+        cues = _make_cues(1, dur_s=4.0)
+        sl = {
+            "style": "Flat style.",
+            "refs": {"CH_HERO": None, "CH_NEIGHBOR": None},
+            "shots": [{"cues": "1", "asset": "S01_01_SCN_ZI.png", "scene": "S01", "motion": "ZI"}],
+            "images": [{
+                "file": "S01_01_SCN_ZI.png",
+                "refs": ["CH_HERO", "CH_NEIGHBOR"],
+                "prompt": "Wide shot, eye-level. David (CH_HERO) on left side, standing; Gary (CH_NEIGHBOR) on left side, seated.",
+            }],
+        }
+        faults = check_shotlist(sl, cues, policy, bible=bible, strict_opening=False)
+        self.assertTrue(any("side pile-up" in f.lower() for f in faults))
+
     def test_exterior_ref_prompt_has_no_beige_void_and_derived_edits_base(self):
         bible = _sample_bible()
         ext_p = kind_ref_prompt("BG", "BG_HOUSE", bible["locations"]["BG_HOUSE"])
