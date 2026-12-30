@@ -91,19 +91,32 @@ _EXTERIOR_GUARD = (
 
 
 def _trim_to_budget(parts: list[str], budget: int) -> str:
-    """Join prompt clauses, trimming optional trailing detail to stay <= ``budget``."""
+    """Join prompt clauses, trimming optional trailing detail to stay <= ``budget``.
+
+    REQUIRED core (never dropped silently):
+      parts[0] = camera line
+      parts[1] = narrated action
+      parts[2] = character blocking
+    Optional trailing clauses (location, figure policy, props) are dropped last-to-first
+    if needed before anything touches the required core.
+    """
     text = " ".join(p.strip() for p in parts if p and p.strip())
     if len(text) <= budget:
         return text
-    # Drop lowest-priority optional sentences gently from the back if needed
-    # while ALWAYS keeping parts[0] (camera) and parts[1] (action/blocking).
     cur = list(parts)
-    while len(cur) > 2 and len(" ".join(p.strip() for p in cur if p and p.strip())) > budget:
-        # Shorten the longest non-essential clause instead of deleting core lock
+    # Always preserve camera (0), action (1), and blocking (2) while dropping optional tail
+    min_keep = min(3, len(cur))
+    while len(cur) > min_keep and len(" ".join(p.strip() for p in cur if p and p.strip())) > budget:
         cur.pop()
     text = " ".join(p.strip() for p in cur if p and p.strip())
     if len(text) <= budget:
         return text
+    # Still over budget: compact blocking (index 2) rather than ever cutting action (index 1)
+    if len(cur) >= 3:
+        cur.pop(2)
+        text = " ".join(p.strip() for p in cur if p and p.strip())
+        if len(text) <= budget:
+            return text
     # Final hard cut on a clean word boundary
     cut = text[:max(20, budget - 1)].rsplit(" ", 1)[0].rstrip(" ,;:-")
     return (cut + ".") if cut and not cut.endswith(".") else cut
@@ -351,8 +364,9 @@ def compile_prompt(shot: dict, bible: dict, policy: ChannelPolicy, *,
     props_clause = ("Props: " + ", ".join(prop_clauses) + ".") if prop_clauses else ""
     fig_clause = _figure_clause(shot, policy, is_animated)
 
-    # Assemble in priority order so trimming never drops camera/blocking/action/lock
-    parts = [cam_line, blocking_clause, action_text, loc_clause, fig_clause, props_clause]
+    # Assemble in priority order so camera (0), action (1), and blocking (2)
+    # are ALWAYS protected; trimming drops optional trailing detail first.
+    parts = [cam_line, action_text, blocking_clause, loc_clause, fig_clause, props_clause]
     prompt = _trim_to_budget(parts, policy.prompt_budget)
     return prompt, attached_refs[:10]
 
@@ -407,6 +421,15 @@ def compile_shotlist(shots: list[dict], bible: dict, policy: ChannelPolicy, *,
             # Check if it is a derived crop variant (BG_X_CU_LEFT / BG_X_MED_CENTER)
             m_crop = re.match(r"^(BG_[A-Z0-9_]+)_(CU|MED)_(LEFT|CENTER|RIGHT)$", rid)
             if m_crop and m_crop.group(1) in locs_bible:
+                base_bg = m_crop.group(1)
+                # Ensure the SOURCE base BG_ image is ALSO registered & scheduled for
+                # generation (unless already supplied), so ffmpeg always has a source image.
+                if base_bg not in refs_reg:
+                    if base_bg in supplied_map:
+                        refs_reg[base_bg] = supplied_map[base_bg]
+                    else:
+                        refs_reg[base_bg] = None
+                        ref_prompts[base_bg] = kind_ref_prompt("BG", base_bg, locs_bible[base_bg], policy)
                 # Local ffmpeg crop generates this file from the base BG ref (no Flow prompt needed)
                 refs_reg[rid] = f"refs/{rid}.png"
                 continue

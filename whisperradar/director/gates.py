@@ -213,6 +213,13 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
                         f"but figure_overlay is empty ({policy.figure_mode})"
                     )
 
+        # Gate 15b: Narrated action must survive budget trimming (never silently deleted)
+        act = str(s.get("action") or "").strip().rstrip(".")
+        if act:
+            act_words = [w for w in re.findall(r"[a-z]{4,}", act.lower()) if w not in {"with", "from", "into", "that", "this", "while", "over", "beside", "across", "toward"}]
+            if act_words and not any(w in plow for w in act_words):
+                faults.append(f"{fname}: narrated action missing from compiled prompt (budget trim likely dropped it)")
+
     # Gate 16: Channel shot types & visual density
     faults.extend(studio.shotlist_type_faults(shotlist, policy.profile))
 

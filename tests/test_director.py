@@ -460,6 +460,69 @@ class TestRunnerEndToEnd(unittest.TestCase):
             self.assertTrue((Path(tmp) / "production_bible.json").is_file())
             self.assertTrue((Path(tmp) / "director_breakdown.json").is_file())
 
+    def test_crop_only_shot_registers_and_schedules_base_bg(self):
+        from whisperradar import studio
+        bible = _sample_bible()
+        cues = _make_cues(1, dur_s=4.0)
+        policy = from_eff({"brief_motion": "zooms_only"}, raw_style="Flat style.")
+        sl = compile_shotlist([{
+            "cues": "1", "scene": 1, "type": "SCN", "motion": "ZI",
+            "camera_setup": "TWO_SHOT_MEDIUM", "location": "BG_KITCHEN", "zone": "right",
+            "blocking": [{"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "calm", "hands": ""}],
+            "props": [], "action": "David reads at the table",
+        }], bible, policy, cues=cues)
+        self.assertIn("BG_KITCHEN_MED_RIGHT", sl["refs"])
+        self.assertIn("BG_KITCHEN", sl["refs"])
+        self.assertIn("BG_KITCHEN", sl["refPrompts"])
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            (pdir / "shotlist.json").write_text(json.dumps(sl), encoding="utf-8")
+            todo = studio.refs_to_generate(pdir)
+            self.assertIn("BG_KITCHEN", todo)
+            self.assertNotIn("BG_KITCHEN_MED_RIGHT", todo)
+
+    def test_budget_trim_never_drops_narrated_action(self):
+        long_style = "Clean editorial 2D illustration. " * 37  # ~1184 chars -> clipped to 1150
+        policy = from_eff({"brief_motion": "zooms_only"}, raw_style=long_style)
+        bible = _sample_bible()
+        bible["characters"]["CH_HERO"]["default_wardrobe"] = "slate-blue crew-neck t-shirt with chest pocket"
+        cues = _make_cues(1, dur_s=4.0)
+        shot = {
+            "cues": "1", "scene": 1, "type": "SCN", "motion": "ZI",
+            "camera_setup": "TWO_SHOT_MEDIUM", "location": "BG_KITCHEN", "zone": "center",
+            "blocking": [
+                {"id": "CH_NEIGHBOR", "side": "left", "posture": "seated", "expression": "very long detailed anxious expression " * 8, "hands": "holding multiple blank sheets " * 8},
+                {"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "very long detailed focused expression " * 8, "hands": "gripping handle firmly " * 8},
+            ],
+            "props": ["OBJ_ENVELOPE"],
+            "action": "David pours the boiling kettle into the ceramic mug",
+        }
+        sl = compile_shotlist([shot], bible, policy, cues=cues)
+        prompt = sl["images"][0]["prompt"]
+        self.assertLessEqual(len(sl["style"]) + 1 + len(prompt), FLOW_MAX_CHARS)
+        self.assertIn("pours the boiling kettle", prompt)
+        # Verify gate flags any prompt that actually dropped the action
+        bad_sl = json.loads(json.dumps(sl))
+        bad_sl["images"][0]["prompt"] = "Wide shot, eye-level. David (CH_HERO) on right side, standing."
+        faults = check_shotlist(bad_sl, cues, policy, bible=bible, strict_opening=False)
+        self.assertTrue(any("narrated action missing" in f.lower() for f in faults))
+
+    def test_invalid_bible_is_not_saved_as_accepted(self):
+        cues = _make_cues(2, dur_s=4.0)
+        policy = from_eff({"brief_motion": "zooms_only"}, raw_style="Flat style.")
+        bad_bible = {"characters": {"CH_HERO": {"name": "David"}}, "locations": {}, "objects": {}}
+
+        def fake_ask(step: str, prompt: str) -> str:
+            return "```text\n" + json.dumps(bad_bible) + "\n```"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            res = run_director(pdir, cues, policy, fake_ask, pause_after_bible=True)
+            self.assertFalse(res.ok)
+            self.assertTrue(res.faults)
+            self.assertFalse((pdir / "production_bible.json").exists())
+            self.assertTrue((pdir / "production_bible_failed.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

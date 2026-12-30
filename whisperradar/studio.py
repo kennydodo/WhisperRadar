@@ -1408,8 +1408,46 @@ def refs_to_generate(pdir: Path) -> dict:
     registry entry of a ref that was generated earlier): regenerating it
     would spend a Flow generation on, and upload a duplicate of, an image we
     already have. Delete the file from refs\\ to have it made again."""
-    return {n: r for n, r in shotlist_refs(pdir).items()
-            if not r["provided"] and not r["disk"] and r["prompt"]}
+    all_refs = shotlist_refs(pdir)
+    out = {n: r for n, r in all_refs.items()
+           if not r["provided"] and not r["disk"] and r["prompt"]}
+    # Also schedule any SOURCE base BG_* image required by a cropped BG_*_CU/_MED_*
+    # reference (even when no wide shot directly attaches the base BG_* image).
+    try:
+        data = json.loads((pdir / "shotlist.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    registry = data.get("refs") if isinstance(data.get("refs"), dict) else {}
+    prompts = data.get("refPrompts") if isinstance(data.get("refPrompts"), dict) else {}
+    refs_dir = pdir / "refs"
+    for name in list(all_refs):
+        mc = re.match(r"^(BG_[A-Z0-9_]+)_(CU|MED)_(LEFT|CENTER|RIGHT)$", name)
+        if not mc:
+            continue
+        base = mc.group(1)
+        if base in out:
+            continue
+        raw_p = registry.get(base)
+        base_provided = False
+        if isinstance(raw_p, str) and raw_p.strip():
+            cand = Path(raw_p)
+            if not cand.is_absolute():
+                cand = pdir / cand
+            base_provided = cand.is_file()
+        base_disk = None
+        if refs_dir.is_dir():
+            base_disk = next(
+                (f for f in sorted(refs_dir.iterdir())
+                 if f.is_file() and f.stem.lower() == base.lower()
+                 and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")),
+                None,
+            )
+        prompt_text = str(prompts.get(base) or "").strip()
+        if not base_provided and not base_disk and prompt_text:
+            out[base] = {"path": raw_p if isinstance(raw_p, str) else None,
+                         "prompt": prompt_text, "file": None,
+                         "provided": False, "disk": None}
+    return out
 
 
 def adopt_disk_refs(pdir: Path) -> list[str]:

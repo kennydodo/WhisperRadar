@@ -83,9 +83,19 @@ def run_director(
 
     # --- Pass 1: Production Bible ---
     bible = load_bible(p)
+    if bible is not None:
+        cached_faults = validate_bible(bible, narration, policy)
+        if cached_faults:
+            emit(
+                f"Director Pass 1: cached {BIBLE_FILE} failed validation "
+                f"({len(cached_faults)} issue(s)) — regenerating."
+            )
+            bible = None
     if bible is None:
         emit(f"Director Pass 1: building Production Bible ({len(cues)} cues, style={len(policy.master_style)} chars)...")
         feedback = ""
+        last_parsed = None
+        last_faults: list[str] = []
         for rnd in range(1, max_bible_rounds + 1):
             bp = bible_prompt(narration, policy, existing_bible=existing_bible_text, feedback=feedback)
             reply = ask(f"bible_r{rnd}", bp)
@@ -93,12 +103,14 @@ def run_director(
             parsed = parse_bible(reply, supplied_stems=supplied_stems)
             if not parsed:
                 snippet = " ".join(str(reply or "").split())[:160]
-                feedback = "Reply was not valid JSON matching the bible schema. Return ONLY a single ```json code block."
+                feedback = "Reply was not valid JSON matching the bible schema. Return ONLY a single ```text JSON block."
                 emit(f"  bible round {rnd}: unparseable JSON ({len(str(reply or ''))} chars: {snippet!r}), retrying...")
                 continue
             bfaults = validate_bible(parsed, narration, policy)
-            bible = parsed
+            last_parsed = parsed
+            last_faults = bfaults
             if not bfaults:
+                bible = parsed
                 emit(
                     f"  bible clean: {len(bible.get('characters') or {})} characters, "
                     f"{len(bible.get('locations') or {})} locations, "
@@ -108,6 +120,24 @@ def run_director(
             emit(f"  bible round {rnd}: {len(bfaults)} issue(s) — {'; '.join(bfaults[:3])}")
             feedback = "\n".join(f"- {f}" for f in bfaults)
         if bible is None:
+            if last_parsed is not None:
+                (p / "production_bible_failed.json").write_text(
+                    json.dumps({"faults": last_faults, "bible": last_parsed}, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+                if pause_after_bible:
+                    return DirectorResult(
+                        ok=False,
+                        shotlist={},
+                        bible=last_parsed,
+                        scorecard={"paused_after": "bible", "fault_count": len(last_faults)},
+                        faults=last_faults,
+                        log=messages,
+                    )
+                raise RuntimeError(
+                    f"Flow Director Pass 1 failed validation ({len(last_faults)} fault(s)): "
+                    + "; ".join(last_faults[:4])
+                )
             raise RuntimeError("Flow Director Pass 1 failed: could not parse Production Bible JSON.")
         save_bible(p, bible)
         if pause_after_bible:
@@ -121,7 +151,7 @@ def run_director(
             )
     else:
         emit(
-            f"Director Pass 1: reusing saved {BIBLE_FILE} "
+            f"Director Pass 1: reusing validated {BIBLE_FILE} "
             f"({len(bible.get('characters') or {})} CH, {len(bible.get('locations') or {})} BG)."
         )
 

@@ -6385,10 +6385,38 @@ def create_app(cfg) -> Flask:
                 )
 
             if pause_after_bible and res.scorecard.get("paused_after") == "bible":
-                log("Paused after Production Bible for review: production_bible.json saved.")
+                if res.ok:
+                    log("Paused after Production Bible for review: production_bible.json saved.")
+                else:
+                    log(f"Production Bible failed validation ({len(res.faults)} fault(s)) — "
+                        "saved as production_bible_failed.json (not accepted).")
                 return
 
-            # Backup existing shotlist.json before writing the new compiled plan
+            if not res.ok:
+                # NEVER overwrite the active shotlist with a failed/rejected plan.
+                cand = pdir / "shotlist_director_failed.json"
+                cand.write_text(
+                    json.dumps(res.shotlist, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+                (pdir / "director_faults.json").write_text(
+                    json.dumps({"faults": res.faults, "scorecard": res.scorecard}, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+                conn = db.connect(cfg.db_path)
+                db.init_db(conn)
+                try:
+                    db.add_step(
+                        conn, pid, "shots", f"director-{transport_kind}-failed",
+                        detail=f"Flow Director rejected ({len(res.faults)} fault(s)) — active shotlist.json kept",
+                    )
+                finally:
+                    conn.close()
+                log(f"Flow Director REJECTED ({len(res.faults)} fault(s)): "
+                    "saved candidate to shotlist_director_failed.json; active shotlist.json unchanged.")
+                return
+
+            # Backup existing shotlist.json before writing the accepted compiled plan
             cur = pdir / "shotlist.json"
             if cur.is_file():
                 backup = pdir / f"shotlist_before_director_{time.strftime('%Y%m%d_%H%M%S')}.json"
@@ -6400,15 +6428,12 @@ def create_app(cfg) -> Flask:
             conn = db.connect(cfg.db_path)
             db.init_db(conn)
             try:
-                status_tag = "ok" if res.ok else f"{len(res.faults)} fault(s)"
                 db.add_step(
                     conn, pid, "shots", f"director-{transport_kind}",
                     detail=f"Flow Director: {res.scorecard['shots']} shots, "
-                           f"max {res.scorecard['max_total_chars']}/{res.scorecard['flow_limit']} chars, "
-                           f"{status_tag}",
+                           f"max {res.scorecard['max_total_chars']}/{res.scorecard['flow_limit']} chars, ok",
                 )
-                if res.ok:
-                    autorun._advance(cfg, pid, "shots")
+                autorun._advance(cfg, pid, "shots")
             finally:
                 conn.close()
 
