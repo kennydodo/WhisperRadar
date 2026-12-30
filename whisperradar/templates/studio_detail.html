@@ -103,7 +103,8 @@
   .pver.current { border-color: #3fb950; }
   .pver img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; display: block; }
   #pedit textarea { width: 100%; box-sizing: border-box; min-height: 90px; }
-  #prefs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  #pmore { margin-top: 6px; font-size: 12px; }
+  #prefs, #prefs-more { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .pref { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; margin: 0; }
   .pref img { width: 24px; height: 24px; object-fit: cover; border-radius: 50%; }
   @media (max-width: 800px) { .imgstage { flex-direction: column; align-items: stretch; }
@@ -1545,6 +1546,7 @@
           <textarea id="pinstruction" name="instruction" rows="4" required
                     placeholder="What should change in this image?"></textarea>
           <div id="prefs"></div>
+          <details id="pmore" hidden><summary></summary><div id="prefs-more"></div></details>
           <div class="muted" style="font-size:12px; margin:6px 0">The result is saved as a new version. The current image stays until you pick the new one.</div>
           <button type="submit" {{ 'disabled' if job.running else '' }}
                   title="{{ 'A job is already running' if job.running else 'Send this edit to Flow' }}">Edit in Flow</button>
@@ -1594,8 +1596,10 @@
           if (form) {
             form.elements.name.value = d.name;
             if (changed) $('pinstruction').value = '';
-            const refs = $('prefs');
-            refs.textContent = '';
+            // this picture's own references show; the others wait behind a toggle
+            const own = $('prefs'), others = $('prefs-more');
+            own.textContent = '';
+            others.textContent = '';
             d.refs.forEach((r) => {
               const label = document.createElement('label');
               label.className = 'pref';
@@ -1604,8 +1608,11 @@
               label.appendChild(box);
               if (r.url) { const img = document.createElement('img'); img.src = r.url; img.alt = ''; label.appendChild(img); }
               label.appendChild(document.createTextNode(r.name));
-              refs.appendChild(label);
+              (r.checked ? own : others).appendChild(label);
             });
+            $('pmore').hidden = !others.children.length;
+            $('pmore').firstElementChild.textContent = 'Other references (' + others.children.length + ')';
+            if (changed) $('pmore').open = false;
           }
           document.querySelectorAll('#thumbgrid .thumb').forEach((el) =>
             el.classList.toggle('selected', el.dataset.name === d.name));
