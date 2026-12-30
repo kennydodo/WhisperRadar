@@ -1196,11 +1196,24 @@
           ZI/ZO <b>{{ director_scorecard.zi_count }}/{{ director_scorecard.zo_count }}</b> &middot;
           Opening 60s <b>{{ director_scorecard.opening_shots }}</b> shots &middot;
           Refs <b>{{ director_scorecard.refs_count }}</b> &middot;
-          <b style="color:{{ 'var(--green)' if director_scorecard.fault_count == 0 else 'var(--red)' }}">{{ director_scorecard.fault_count }} fault(s)</b>
-          {% if director_scorecard.faults %}
-          <ul style="margin:6px 0 0 18px; color:var(--red)">
-            {% for f in director_scorecard.faults[:8] %}<li>{{ f }}</li>{% endfor %}
-          </ul>
+          {% if director_scorecard.fault_count == 0 %}
+          <b style="color:var(--green)">0 fault(s)</b>
+          {% else %}
+          <details id="director-faults-details" style="display:inline-block; vertical-align:top; width:100%; margin-top:6px">
+            <summary style="cursor:pointer; color:var(--red); font-weight:600; list-style:none">
+              &#9656; {{ director_scorecard.fault_count }} fault(s) &mdash; click to view all
+            </summary>
+            <div style="margin-top:6px; border:1px solid var(--border); border-radius:6px; padding:8px 10px; background:var(--panel2)">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px; flex-wrap:wrap">
+                <span class="muted" style="font-size:11px">Showing all {{ director_scorecard.faults|length }} fault(s)</span>
+                <button type="button" class="secondary" style="padding:2px 8px; font-size:11px"
+                        onclick="var txt=Array.prototype.map.call(document.querySelectorAll('#director-faults-list li'), function(li){return li.textContent.trim();}).join('\n'); if(navigator.clipboard){navigator.clipboard.writeText(txt);} this.textContent='Copied!'; var b=this; setTimeout(function(){b.textContent='Copy all errors';}, 1200);">Copy all errors</button>
+              </div>
+              <ul id="director-faults-list" style="margin:0; padding-left:18px; color:var(--red); max-height:320px; overflow-y:auto; font-size:12px; line-height:1.5">
+                {% for f in director_scorecard.faults %}<li>{{ f }}</li>{% endfor %}
+              </ul>
+            </div>
+          </details>
           {% endif %}
         </div>
         {% endif %}

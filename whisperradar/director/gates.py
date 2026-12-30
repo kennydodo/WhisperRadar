@@ -279,7 +279,7 @@ def scorecard(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
         "opening_shots": open_count,
         "refs_count": len(shotlist.get("refs") or {}),
         "fault_count": len(faults),
-        "faults": faults[:25],
+        "faults": faults,
     }
 
 
