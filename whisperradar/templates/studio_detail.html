@@ -89,6 +89,7 @@
   .thumb:hover .cap { display: block; }
   .thumb form { position: absolute; top: 4px; right: 4px; }
   .thumb.selected { border: 2px solid #4f8cff; }
+  .thumb .pick { position: absolute; top: 6px; left: 6px; width: 18px; height: 18px; margin: 0; cursor: pointer; }
   .imgstage { display: flex; gap: 14px; align-items: flex-start; }
   .imgmain { flex: 1 1 0; min-width: 0; }
   #imgpanel { flex: 0 0 440px; position: sticky; top: 8px; max-height: calc(100vh - 16px);
@@ -1504,6 +1505,7 @@
       {% macro thumb(name) %}
         <div class="thumb" data-name="{{ name }}" title="{{ name.rsplit('.', 1)[0] }}">
           <img src="/studio/file/{{ prod['id'] }}/images/{{ name }}" alt="{{ name }}">
+          <input type="checkbox" class="pick" form="pickdelete" name="name" value="{{ name }}" title="Select (shift-click for a range)">
           <span class="cap" title="Click to copy the name" onclick="wrCopyName(this)">{{ name.rsplit('.', 1)[0] }}</span>
           <form method="post" action="/studio/{{ prod['id'] }}/images/delete">
             <input type="hidden" name="name" value="{{ name }}">
@@ -1513,6 +1515,10 @@
       {% endmacro %}
       <div class="imgstage">
       <div class="imgmain">
+      <form method="post" action="/studio/{{ prod['id'] }}/images/delete-selected" id="pickdelete" hidden
+            onsubmit="return wrConfirmSubmit(this, 'Delete ' + document.querySelectorAll('#thumbgrid .pick:checked').length + ' selected image(s)? They are moved to the deleted folder of this production.')">
+        <button type="submit" class="ghost"></button>
+      </form>
       <div class="thumbgrid" id="thumbgrid" style="margin:10px 0">
         {% for name in images %}{{ thumb(name) }}{% endfor %}
       </div>
@@ -1609,6 +1615,26 @@
           const img = e.target.closest('.thumb > img');
           if (img) select(img.parentElement.dataset.name);
         });
+        // multi select: shift-click ticks or unticks everything since the last one
+        let anchor = null;
+        const countPicked = () => {
+          const n = document.querySelectorAll('#thumbgrid .pick:checked').length;
+          $('pickdelete').hidden = !n;
+          $('pickdelete').querySelector('button').textContent = 'Delete selected (' + n + ')';
+        };
+        $('thumbgrid').addEventListener('click', (e) => {
+          const box = e.target.closest('.pick');
+          if (!box) return;
+          const boxes = [...document.querySelectorAll('#thumbgrid .pick')];
+          if (e.shiftKey && boxes.includes(anchor)) {
+            const [from, to] = [boxes.indexOf(anchor), boxes.indexOf(box)].sort((a, b) => a - b);
+            boxes.slice(from, to + 1).forEach((other) => { other.checked = box.checked; });
+          }
+          anchor = box;
+          countPicked();
+        });
+        new MutationObserver(countPicked).observe($('thumbgrid'), {childList: true});
+        countPicked();
         $('pclose').onclick = () => {
           panel.hidden = true;
           document.querySelectorAll('#thumbgrid .thumb').forEach((el) => el.classList.remove('selected'));

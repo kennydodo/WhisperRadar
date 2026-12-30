@@ -32,6 +32,23 @@ class FlowImagesFolderTests(unittest.TestCase):
         self.assertEqual(adopted, ["S01_01.png"])
         self.assertEqual([p.name for p in (self.pdir / "images").iterdir()], ["S01_01.png"])
 
+    def test_a_deleted_picture_is_kept_aside_and_does_not_come_back(self):
+        old = self.pdir / "flow_images"
+        old.mkdir()
+        for p in ("S01_01.png", "S01_01_2k.png", "S02_01.png"):
+            (old / p).write_bytes(b"OLD")
+        for _ in range(2):
+            (self.pdir / "images" / "S01_01.png").write_bytes(b"NEW")
+            self.assertTrue(studio.delete_image(self.pdir, "S01_01.png", keep=True))
+        deleted = self.pdir / "deleted"
+        self.assertEqual(sorted(p.name for p in deleted.glob("*.png")),
+                         ["S01_01.png", "S01_01_2.png"])
+        self.assertEqual(sorted(p.name for p in (deleted / "flow_images").iterdir()),
+                         ["S01_01.png", "S01_01_2k.png"])
+        self.assertEqual([p.name for p in old.iterdir()], ["S02_01.png"])
+        self.assertEqual(studio._adopt_flowbatch_outputs(self.pdir, ["S01_01.png"], "2k"), [])
+        self.assertFalse(studio.delete_image(self.pdir, "../x.png", keep=True))
+
     def test_an_unfinished_earlier_run_shows_at_the_start(self):
         out = self.pdir / "flow_images"
         out.mkdir()

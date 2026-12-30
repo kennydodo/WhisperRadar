@@ -287,7 +287,7 @@ MOVE_ITEMS = ["script.md", "style.md", "writing_style.md", "bible.md", "source_t
               "subtitles.srt", "shotlist.json", "shotlist.json.bak",
               "imgtovideo.json", "prompts.txt", "batch_sheet.txt", "final.mp4",
               "audio", "audio_previous", "images", "images_original",
-              "image_versions", "refs", "out", "versions"]
+              "image_versions", "deleted", "refs", "out", "versions"]
 
 
 def move_production_dir(cfg, prod, new_dir: str | None) -> tuple[Path, int]:
@@ -2360,6 +2360,40 @@ def adopt_left_behind(pdir: Path, repo: Path, pid: int, log=None) -> list[str]:
         _safe_log(log, f"FlowBatch: {len(adopted)} image(s) from an earlier run "
                        f"copied into images")
     return adopted
+
+
+DELETED_DIR = "deleted"
+
+
+def delete_image(pdir: Path, name: str, keep: bool) -> bool:
+    """Take `name` out of images\\. With `keep` it is moved into deleted\\,
+    otherwise removed. A copy an older run left in flow_images\\ goes to
+    deleted\\flow_images\\ either way, or the next run would bring it back."""
+    img_dir = pdir / "images"
+    target = (img_dir / name).resolve()
+    if target.parent != img_dir.resolve() or not target.is_file():
+        return False
+
+    def move(src: Path, folder: Path) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        dest, n = folder / src.name, 1
+        while dest.exists():                # never overwrite an earlier delete
+            n += 1
+            dest = folder / f"{src.stem}_{n}{src.suffix}"
+        src.replace(dest)
+
+    old = pdir / "flow_images"
+    if old.is_dir():
+        same = re.compile(re.escape(target.stem) + r"(_[0-9]+k)?", re.IGNORECASE)
+        for src in list(old.iterdir()):
+            if (src.is_file() and src.suffix.lower() in IMAGE_EXTS
+                    and same.fullmatch(src.stem)):
+                move(src, pdir / DELETED_DIR / "flow_images")
+    if keep:
+        move(target, pdir / DELETED_DIR)
+    else:
+        target.unlink()
+    return True
 
 
 def _safe_log(log, message) -> None:
