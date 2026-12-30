@@ -259,12 +259,14 @@ def compile_prompt(shot: dict, bible: dict, policy: ChannelPolicy, *,
 
     # 1. Camera line (eye-level, horizon lock, scale anchor, no mirror)
     cam_line = _CAMERA_LINES.get(cam, _CAMERA_LINES["MCU_SINGLE"])
+    blocking = [b for b in (shot.get("blocking") or []) if isinstance(b, dict) and b.get("id")]
+    n_chars = len(blocking)
+    if cam == "TWO_SHOT_MEDIUM" and n_chars >= 3:
+        cam_line = cam_line.replace("medium two-shot", "medium group shot")
     if policy.vertical and "frame" in cam_line:
         cam_line = cam_line.replace("landscape", "vertical 9:16")
 
     # 2. Blocking / characters (locked side, posture, hands, ref tag binding)
-    blocking = [b for b in (shot.get("blocking") or []) if isinstance(b, dict) and b.get("id")]
-    n_chars = len(blocking)
     char_clauses: list[str] = []
     if not is_graphic:
         for b in blocking:

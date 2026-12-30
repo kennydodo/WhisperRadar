@@ -235,8 +235,10 @@ class ChannelPolicy:
             )
         elif self.figure_mode == "device_overlay":
             lines.append(
-                "- Figure mode (DEVICE OVERLAY): figures appear ONLY on a visible phone/laptop screen "
-                "or beside a turned-away screen. Papers, signs, and envelopes stay blank."
+                "- Figure mode (DEVICE OVERLAY): put key spoken money/stat figures in "
+                "`figure_overlay` (e.g. \"$18,700\", \"$850\"). Show the exact figure ONLY on a "
+                "visible phone/laptop screen or as a small clean overlay beside a turned-away screen. "
+                "Papers, receipts, signs, and envelopes stay blank."
             )
         else:
             lines.append("- Figure mode (NONE): ZERO readable text, labels, or digits anywhere in images.")

@@ -180,6 +180,15 @@ class TestPolicyAndStyle(unittest.TestCase):
         self.assertTrue(p_anim.animate_enabled)
         self.assertEqual(p_anim.animate_seconds, 45)
 
+    def test_device_overlay_requests_figure_overlay_in_breakdown_and_policy(self):
+        from whisperradar.director import breakdown_prompt
+        p_dev = from_eff({"brief_device_overlay": 1}, raw_style="Flat style.")
+        self.assertEqual(p_dev.figure_mode, "device_overlay")
+        self.assertIn("figure_overlay", p_dev.prompt_rules_block())
+        bp = breakdown_prompt(_make_cues(2), _sample_bible(), p_dev)
+        self.assertIn("device_overlay", bp)
+        self.assertIn("figure_overlay", bp)
+
 
 class TestBibleValidation(unittest.TestCase):
     def test_valid_bible_passes(self):
