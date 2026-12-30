@@ -6308,7 +6308,10 @@ def create_app(cfg) -> Flask:
         writer_site = (request.form.get("writer") or "zai").strip()
         pause_after_bible = request.form.get("pause_after_bible") == "1"
 
-        def _work(log):
+        job = sjob._real()
+        options = _chat_options(request.form)
+
+        def _work():
             from .director import policy as _dp, runner as _dr
             pdir = studio.prod_dir(cfg, pid)
             srt_path = pdir / "subtitles.srt"
@@ -6329,21 +6332,22 @@ def create_app(cfg) -> Flask:
                 conn.close()
 
             if transport_kind == "webchat":
-                chat = webchat.WebTransport(
-                    cfg, writer_site, log=log, should_stop=sjob.cancelled
-                )
-                try:
-                    def _ask_wc(step_name, prompt_text):
-                        return chat.ask(writer_site, prompt_text, new_chat=(step_name == "bible_r1"))
+                with webstages.web_transport(cfg, log, options) as t:
+                    t.set_stop(lambda: job.cancel)
+                    log(f"settings: {t.options}")
 
-                    res = _dr.run_director(
-                        pdir, cues, pol, _ask_wc,
-                        existing_bible_text=bible_text or "",
-                        pause_after_bible=pause_after_bible,
-                        log=log,
-                    )
-                finally:
-                    chat.close()
+                    def _ask_wc(step_name, prompt_text):
+                        return t.ask(writer_site, prompt_text, new_chat=(step_name == "bible_r1"))
+
+                    try:
+                        res = _dr.run_director(
+                            pdir, cues, pol, _ask_wc,
+                            existing_bible_text=bible_text or "",
+                            pause_after_bible=pause_after_bible,
+                            log=log,
+                        )
+                    finally:
+                        webstages.save_chats(cfg, pid, t)
             else:
                 def _ask_api(step_name, prompt_text):
                     return studio.llm_generate(
@@ -6385,7 +6389,7 @@ def create_app(cfg) -> Flask:
             finally:
                 conn.close()
 
-        sjob.start(f"Flow Director ({transport_kind})", _work, pid=pid)
+        sjob.start(_work, f"Flow Director ({transport_kind})")
         return _studio_url(pid, msg="Flow Director started")
 
     @app.post("/studio/<int:pid>/director/audit/requeue")
