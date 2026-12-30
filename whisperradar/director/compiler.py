@@ -22,7 +22,7 @@ import re
 from .. import briefs, motion as motionmod, studio
 from .breakdown import cue_seconds
 from .policy import FLOW_MAX_CHARS, ChannelPolicy
-from .refs_pipeline import kind_ref_prompt
+from .refs_pipeline import clean_negative_furniture, is_residential_exterior, kind_ref_prompt
 
 # Framing / scale-anchor phrases (strictly camera-calibrated for Google Flow)
 _CAMERA_LINES = {
@@ -303,9 +303,17 @@ def compile_prompt(shot: dict, bible: dict, policy: ChannelPolicy, *,
         if cam == "WIDE_MASTER" and loc.get("furniture_lock"):
             loc_parts.append(loc["furniture_lock"].rstrip(".") + ".")
         if loc.get("kind") == "interior" and loc.get("negative_furniture"):
-            loc_parts.append(f"Exactly as reference: {loc['negative_furniture'].rstrip('.')}.")
+            neg = clean_negative_furniture(loc["negative_furniture"])
+            if neg:
+                loc_parts.append(f"Exactly as reference: {neg}.")
         if loc.get("kind") == "exterior_street":
-            loc_parts.append(_EXTERIOR_GUARD)
+            if is_residential_exterior(base_loc_id, loc):
+                loc_parts.append(_EXTERIOR_GUARD)
+            else:
+                loc_parts.append(
+                    "Physical sense: people stand or walk on sidewalk or pedestrian walkway only, "
+                    "never in the asphalt road."
+                )
         loc_clause = " ".join(loc_parts)
 
     # 4. Props (OBJ_*)

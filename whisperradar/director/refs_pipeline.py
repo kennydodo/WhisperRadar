@@ -46,6 +46,30 @@ _OBJ_LEAD = (
 )
 
 
+_RESIDENTIAL_RE = re.compile(
+    r"\b(house|home|bungalow|colonial|porch|front lawn|front yard|backyard|neighbor|residential|driveway|cottage|townhouse|duplex)\b",
+    re.I,
+)
+_REF_TOKEN_RE = re.compile(r"\s+\b(?:for|of|by|near|behind)\s+(?:CH|BG|OBJ)_[A-Z0-9_]+\b|\s*\((?:CH|BG|OBJ)_[A-Z0-9_]+\)|\b(?:CH|BG|OBJ)_[A-Z0-9_]+\b")
+
+
+def clean_negative_furniture(text: str) -> str:
+    """Strip raw CH_/BG_/OBJ_ ref IDs from room negative_furniture clauses."""
+    out = _REF_TOKEN_RE.sub("", str(text or ""))
+    out = re.sub(r"\s+,", ",", out)
+    out = re.sub(r",\s*,+", ",", out)
+    return re.sub(r"\s+", " ", out).strip(" ,.")
+
+
+def is_residential_exterior(ref_id: str, entry: dict) -> bool:
+    blob = " ".join([
+        str(ref_id or ""),
+        str(entry.get("name") or ""),
+        str(entry.get("furniture_lock") or ""),
+    ])
+    return bool(_RESIDENTIAL_RE.search(blob))
+
+
 def kind_ref_prompt(kind: str, ref_id: str, entry: dict, policy: ChannelPolicy | None = None) -> str:
     """Build a Flow-calibrated reference generation prompt for CH_ / BG_ / OBJ_."""
     k = str(kind or "").upper()
@@ -80,18 +104,23 @@ def kind_ref_prompt(kind: str, ref_id: str, entry: dict, policy: ChannelPolicy |
                 f"Full-bleed environment, no beige void, no people, no readable text."
             ]
         elif loc_kind in ("exterior_street", "exterior_nature"):
+            res_guard = (
+                "Houses sit set back behind front lawn and concrete sidewalk, never at the curb."
+                if (loc_kind == "exterior_street" and is_residential_exterior(ref_id, entry))
+                else ""
+            )
             parts = [
                 _EXT_EXTERIOR_LEAD,
                 str(entry.get("furniture_lock") or entry.get("name") or ref_id).rstrip(".") + ".",
-                "Houses sit set back behind front lawn and concrete sidewalk, never at the curb."
-                if loc_kind == "exterior_street" else "",
+                res_guard,
                 f"Lighting: {entry.get('lighting')}." if entry.get("lighting") else "",
             ]
         else:
+            neg = clean_negative_furniture(entry.get("negative_furniture") or "")
             parts = [
                 _INT_LEAD,
                 str(entry.get("furniture_lock") or entry.get("name") or ref_id).rstrip(".") + ".",
-                f"Exactly as described: {entry['negative_furniture']}." if entry.get("negative_furniture") else "",
+                f"Exactly as described: {neg}." if neg else "",
                 f"Lighting: {entry.get('lighting')}." if entry.get("lighting") else "",
             ]
     else:

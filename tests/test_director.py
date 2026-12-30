@@ -301,6 +301,23 @@ class TestCompilerAndGates(unittest.TestCase):
         ext_p = kind_ref_prompt("BG", "BG_HOUSE", bible["locations"]["BG_HOUSE"])
         self.assertIn("FULL-BLEED EXTERIOR", ext_p)
         self.assertIn("NO blank, beige", ext_p)
+        self.assertIn("Houses sit set back", ext_p)
+        # Non-residential exterior (warehouse loading dock) must NOT get house-setback wording
+        dock_p = kind_ref_prompt("BG", "BG_LOADING_DOCK", {
+            "name": "Warehouse loading dock",
+            "kind": "exterior_street",
+            "furniture_lock": "corrugated warehouse wall with roll-up dock bays and parked box trucks",
+        })
+        self.assertNotIn("Houses sit set back", dock_p)
+        # Raw CH_ IDs are stripped from negative_furniture in interior ref prompts
+        int_p = kind_ref_prompt("BG", "BG_BOARDROOM", {
+            "name": "Boardroom",
+            "kind": "interior",
+            "furniture_lock": "long walnut table center",
+            "negative_furniture": "no seated desk for CH_JOE, no extra side tables",
+        })
+        self.assertNotIn("CH_JOE", int_p)
+        self.assertIn("no seated desk, no extra side tables", int_p)
         der_p = kind_ref_prompt("BG", "BG_HOUSE_EXPANDED", bible["locations"]["BG_HOUSE_EXPANDED"])
         self.assertIn("Edit of reference (BG_HOUSE)", der_p)
 
