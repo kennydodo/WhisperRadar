@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import briefs, motion, flow_accounts, flow_models, prodfiles, refcatalog
+from . import image_versions
 
 log = logging.getLogger("whisperradar")
 
@@ -285,7 +286,8 @@ def pick_folder(initial_dir: str | None = None) -> str | None:
 MOVE_ITEMS = ["script.md", "style.md", "writing_style.md", "bible.md", "source_transcript.txt",
               "subtitles.srt", "shotlist.json", "shotlist.json.bak",
               "imgtovideo.json", "prompts.txt", "batch_sheet.txt", "final.mp4",
-              "audio", "audio_previous", "images", "refs", "out", "versions"]
+              "audio", "audio_previous", "images", "images_original",
+              "image_versions", "refs", "out", "versions"]
 
 
 def move_production_dir(cfg, prod, new_dir: str | None) -> tuple[Path, int]:
@@ -2336,7 +2338,7 @@ def _safe_log(log, message) -> None:
             pass
 
 
-ORIGINALS_DIR = "images_original"
+ORIGINALS_DIR = image_versions.ORIGINALS_DIR
 
 
 def flow_asset_of(repo: Path, pid: int, image: Path) -> dict:
@@ -2360,13 +2362,37 @@ def flow_asset_of(repo: Path, pid: int, image: Path) -> dict:
     return best
 
 
+def edit_ref_choices(pdir: Path, name: str) -> list[dict]:
+    """The references that have a picture, for an edit of images\\<name>:
+    [{name, path, checked}], checked for the ones the shot uses."""
+    try:
+        data = json.loads((pdir / "shotlist.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    registry = data.get("refs") if isinstance(data.get("refs"), dict) else {}
+    paths = {k: (pdir / v).resolve() for k, v in registry.items()
+             if isinstance(v, str) and v.strip()}
+    refs_dir = pdir / "refs"
+    if refs_dir.is_dir():
+        for p in sorted(refs_dir.iterdir()):
+            if p.is_file() and p.suffix.lower() in IMAGE_EXTS:
+                paths.setdefault(p.stem, p.resolve())
+    shot = next((i for i in data.get("images", [])
+                 if isinstance(i, dict) and i.get("file") == name), {})
+    used = {str(r) for r in shot.get("refs") or []}
+    return [{"name": k, "path": v, "checked": k in used}
+            for k, v in paths.items() if v.is_file()]
+
+
 @flow_accounts.isolated
 def run_flowbatch_edit(cfg, pid_dir: Path, pid: int, name: str,
                        instruction: str, upscale: int | None = None, log=None,
-                       cancel=None) -> None:
+                       cancel=None, refs: list[str] | None = None) -> str:
     """Edit one picture in Flow: open it in the production's Flow project, apply
-    `instruction`, and download the result over images\\<name>. It never creates
-    a project and never draws a new picture when the original cannot be found."""
+    `instruction`, and save the result as a new version of images\\<name>. The
+    picture in use does not change. It never creates a project and never draws
+    a new picture when the original cannot be found. Returns the version's file
+    name."""
     if not flowbatch_ready(cfg):
         raise RuntimeError("Set studio.flowbatch_repo in config.yaml to "
                            "your FlowBatch checkout (and run npm install)")
@@ -2381,29 +2407,41 @@ def run_flowbatch_edit(cfg, pid_dir: Path, pid: int, name: str,
     shot = next((i for i in data.get("images", [])
                  if isinstance(i, dict) and i.get("file") == name), {})
     repo = flowbatch_dir(cfg)
-    asset = flow_asset_of(repo, pid, image)
+    asset = image_versions.current_asset(pid_dir, name) or flow_asset_of(repo, pid, image)
+    image_versions.keep_current(pid_dir, name, asset)
+    versions_dir = image_versions.folder(pid_dir, name)
+    versions_dir.mkdir(parents=True, exist_ok=True)
+    version = image_versions.new_name(name, "edit")
     original = pid_dir / ORIGINALS_DIR / name
     aspect = "9:16" if production_frame(cfg, pid) == "9:16" else "16:9"
-    item = {"file": name, "prompt": shot.get("prompt") or instruction,
+    chosen = [r for r in edit_ref_choices(pid_dir, name) if r["name"] in set(refs or [])]
+    item = {"file": version, "prompt": shot.get("prompt") or instruction,
             "editInstruction": instruction,
             "editSearchPrompt": shot.get("prompt") or "",
             "editTargetUrl": asset.get("url") or "",
             "editTargetTitle": asset.get("title") or "",
-            "sourceImagePath": str(original if original.is_file() else image)}
+            "sourceImagePath": str(original if original.is_file() else image),
+            "refs": [r["name"] for r in chosen],
+            "editRefPaths": [str(r["path"]) for r in chosen]}
     job = {"name": f"wr-{pid}-edit",
-           "outputsDir": str(pid_dir / "images"),
+           "outputsDir": str(versions_dir),
            "originalsDir": str(pid_dir / ORIGINALS_DIR),
            "projectUrl": url, "refMode": "reuse",
+           "refs": {r["name"]: str(r["path"]) for r in chosen},
            "defaults": {"mode": "image", "agent": False, "aspectRatio": aspect,
-                        "outputs": 1, "model": flow_images_model(cfg, pid)},
+                        "outputs": 1, "refMode": "reuse",
+                        "model": flow_images_model(cfg, pid)},
            "images": [item]}
+    record = _refs_project_record(pid_dir)
+    if str(record.get("projectUrl") or "") == url and record.get("titles"):
+        job["refAssets"] = dict(record["titles"])
     job_path = prodfiles.wpath(pid_dir, "flowbatch_edit.json")
     job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
     set_flowbatch_tier(cfg, cfg.renderly_upscale if upscale is None else upscale)
     from . import chrome_profile
     chrome_profile.apply(cfg, "flowbatch", log)
     cmd = _flowbatch_cmd(["generate", "--job", str(job_path),
-                          "--output", str(pid_dir / "images"), "--no-resume",
+                          "--output", str(versions_dir), "--no-resume",
                           "--project-url", url, "--no-color"])
     _safe_log(log, f"FlowBatch: editing {name} in Flow")
     _safe_log(log, "$ " + " ".join(cmd))
@@ -2412,6 +2450,13 @@ def run_flowbatch_edit(cfg, pid_dir: Path, pid: int, name: str,
     if code != 0:
         raise RuntimeError(f"Flow edit of {name} failed (exit {code}): "
                            + " | ".join(tail[-4:])[:400])
+    saved = next((p for p in versions_dir.glob(f"{Path(version).stem}.*")
+                  if p.suffix.lower() in IMAGE_EXTS), None)
+    if saved is None:
+        raise RuntimeError(f"Flow edit of {name} produced no image - check the log")
+    image_versions.note_asset(saved, flow_asset_of(repo, pid, saved))
+    _safe_log(log, f"FlowBatch: saved a new version of {name}; pick it on the images page")
+    return saved.name
 
 
 FLOW_PREPARE_REPORT = "flow_prepare.json"

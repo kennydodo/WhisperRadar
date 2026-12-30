@@ -76,11 +76,11 @@
   .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
   .artifact { background: #0a0c10; border: 1px solid var(--border); border-radius: 8px;
               padding: 12px; margin: 10px 0; }
-  .thumbgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  .thumbgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
                gap: 10px; }
   .thumb { position: relative; border-radius: 8px; overflow: hidden;
            border: 1px solid var(--border); }
-  .thumb img { width: 100%; height: 90px; object-fit: cover; display: block; }
+  .thumb img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; display: block; cursor: pointer; }
   /* the file name, shown at once on mouse over (the native tooltip alone waits) */
   .thumb .cap { position: absolute; left: 0; right: 0; bottom: 0; display: none;
     padding: 2px 6px; font-size: 11px; background: rgba(0,0,0,.75); color: #fff;
@@ -88,8 +88,25 @@
     cursor: copy; user-select: all; }
   .thumb:hover .cap { display: block; }
   .thumb form { position: absolute; top: 4px; right: 4px; }
-  .thumb form.flowedit { right: auto; left: 4px; }
-  .thumb form.flowedit button { background: rgba(0,0,0,.75); color: #fff; }
+  .thumb.selected { border: 2px solid #4f8cff; }
+  .imgstage { display: flex; gap: 14px; align-items: flex-start; }
+  .imgmain { flex: 1 1 0; min-width: 0; }
+  #imgpanel { flex: 0 0 440px; position: sticky; top: 8px; max-height: calc(100vh - 16px);
+    overflow-y: auto; margin-top: 10px; padding: 0 0 8px 12px; border-left: 1px solid var(--border); }
+  #imgpanel[hidden] { display: none; }
+  #imggrip { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; }
+  #imgpanel .phead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  #pimg { width: 100%; max-height: 60vh; object-fit: contain; background: #000; border-radius: 8px; display: block; }
+  #pversions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .pver { padding: 0; width: 96px; border: 2px solid var(--border); border-radius: 6px; overflow: hidden; background: #000; }
+  .pver.current { border-color: #3fb950; }
+  .pver img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; display: block; }
+  #pedit textarea { width: 100%; box-sizing: border-box; min-height: 90px; }
+  #prefs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .pref { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; margin: 0; }
+  .pref img { width: 24px; height: 24px; object-fit: cover; border-radius: 50%; }
+  @media (max-width: 800px) { .imgstage { flex-direction: column; align-items: stretch; }
+    #imgpanel { position: static; flex-basis: auto !important; max-height: none; } }
   .thumb button { padding: 1px 8px; font-size: 11px; }
   .hist { list-style: none; margin: 0; padding: 0; }
   .hist li { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
@@ -1492,17 +1509,10 @@
             <input type="hidden" name="name" value="{{ name }}">
             <button type="submit" class="ghost">x</button>
           </form>
-          {% if flowbatch_ready %}
-          <form method="post" action="/studio/{{ prod['id'] }}/images/edit" class="flowedit"
-                onsubmit="return wrAskEdit(this)">
-            <input type="hidden" name="name" value="{{ name }}">
-            <input type="hidden" name="instruction" value="">
-            <button type="submit" class="ghost" {{ 'disabled' if job.running else '' }}
-                    title="{{ 'A job is already running' if job.running else 'Edit this image in Flow' }}">Edit in Flow</button>
-          </form>
-          {% endif %}
         </div>
       {% endmacro %}
+      <div class="imgstage">
+      <div class="imgmain">
       <div class="thumbgrid" id="thumbgrid" style="margin:10px 0">
         {% for name in images %}{{ thumb(name) }}{% endfor %}
       </div>
@@ -1510,14 +1520,114 @@
       {% if not images %}
       <div class="muted" id="noimages" style="margin-bottom:8px">No images yet. Render the shotlist through Renderly or upload your own (plan the shots at the shotlist stage first).</div>
       {% endif %}
+      </div>
+      <aside id="imgpanel" hidden>
+        <div id="imggrip" title="Drag to resize"></div>
+        <div class="phead"><b id="pname"></b><button type="button" class="ghost" id="pclose">close</button></div>
+        <a id="plink" target="_blank" title="Open full size"><img id="pimg" alt=""></a>
+        <form method="post" action="/studio/{{ prod['id'] }}/images/pick" id="puse" hidden>
+          <input type="hidden" name="name"><input type="hidden" name="version">
+          <button type="submit" class="green" {{ 'disabled' if job.running else '' }}>Use this image</button>
+        </form>
+        <div id="pversions"></div>
+        <p id="pnarration"></p>
+        <details><summary>Image prompt</summary><p id="pprompt" class="muted"></p></details>
+        {% if flowbatch_ready %}
+        <form method="post" action="/studio/{{ prod['id'] }}/images/edit" id="pedit">
+          <input type="hidden" name="name">
+          <label for="pinstruction">Edit in Flow</label>
+          <textarea id="pinstruction" name="instruction" rows="4" required
+                    placeholder="What should change in this image?"></textarea>
+          <div id="prefs"></div>
+          <div class="muted" style="font-size:12px; margin:6px 0">The result is saved as a new version. The current image stays until you pick the new one.</div>
+          <button type="submit" {{ 'disabled' if job.running else '' }}
+                  title="{{ 'A job is already running' if job.running else 'Send this edit to Flow' }}">Edit in Flow</button>
+        </form>
+        {% endif %}
+      </aside>
+      </div>
       <script>
-      function wrAskEdit(form) {
-        const name = form.elements.name.value;
-        const text = window.prompt('Edit ' + name + ' in Flow. What should change?');
-        if (!text || !text.trim()) return false;
-        form.elements.instruction.value = text.trim();
-        return true;
-      }
+      (function () {
+        const base = '/studio/{{ prod["id"] }}';
+        const key = 'wr-image-{{ prod["id"] }}';
+        const panel = document.getElementById('imgpanel');
+        const $ = (id) => document.getElementById(id);
+        const show = (url, version) => {
+          $('pimg').src = url;
+          $('plink').href = url;
+          const use = $('puse');
+          use.hidden = !version || version.current;
+          if (version) use.elements.version.value = version.file;
+        };
+        async function select(name) {
+          const res = await fetch(base + '/images/detail?name=' + encodeURIComponent(name), {cache: 'no-store'});
+          if (!res.ok) { panel.hidden = true; return; }
+          const d = await res.json();
+          const changed = $('pname').dataset.name !== d.name;
+          panel.hidden = false;
+          $('pname').dataset.name = d.name;
+          $('pname').textContent = d.name.replace(/\.[^.]*$/, '');
+          show(base.replace('/studio/', '/studio/file/') + '/images/' + encodeURIComponent(d.name) + '?v=' + d.v);
+          $('puse').elements.name.value = d.name;
+          $('pnarration').textContent = d.narration;
+          $('pprompt').textContent = d.prompt;
+          const list = $('pversions');
+          list.textContent = '';
+          d.versions.forEach((v, i) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'pver' + (v.current ? ' current' : '');
+            b.title = v.current ? 'In use' : 'Preview this version';
+            const img = document.createElement('img');
+            img.src = v.url; img.alt = 'version ' + (i + 1);
+            b.appendChild(img);
+            b.onclick = () => show(v.url, v);
+            list.appendChild(b);
+          });
+          const form = $('pedit');
+          if (form) {
+            form.elements.name.value = d.name;
+            if (changed) $('pinstruction').value = '';
+            const refs = $('prefs');
+            refs.textContent = '';
+            d.refs.forEach((r) => {
+              const label = document.createElement('label');
+              label.className = 'pref';
+              const box = document.createElement('input');
+              box.type = 'checkbox'; box.name = 'ref'; box.value = r.name; box.checked = r.checked;
+              label.appendChild(box);
+              if (r.url) { const img = document.createElement('img'); img.src = r.url; img.alt = ''; label.appendChild(img); }
+              label.appendChild(document.createTextNode(r.name));
+              refs.appendChild(label);
+            });
+          }
+          document.querySelectorAll('#thumbgrid .thumb').forEach((el) =>
+            el.classList.toggle('selected', el.dataset.name === d.name));
+          try { sessionStorage.setItem(key, d.name); } catch (e) { /* not remembered */ }
+        }
+        $('thumbgrid').addEventListener('click', (e) => {
+          const img = e.target.closest('.thumb > img');
+          if (img) select(img.parentElement.dataset.name);
+        });
+        $('pclose').onclick = () => {
+          panel.hidden = true;
+          document.querySelectorAll('#thumbgrid .thumb').forEach((el) => el.classList.remove('selected'));
+          try { sessionStorage.removeItem(key); } catch (e) { /* nothing kept */ }
+        };
+        $('imggrip').addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          const start = e.clientX, width = panel.offsetWidth;
+          const move = (m) => { panel.style.flexBasis = Math.max(300, Math.min(760, width + start - m.clientX)) + 'px'; };
+          const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+          window.addEventListener('pointermove', move);
+          window.addEventListener('pointerup', up);
+        });
+        let last = null;
+        try { last = sessionStorage.getItem(key); } catch (e) { /* nothing kept */ }
+        if (last) select(last);
+      })();
+      </script>
+      <script>
       // while a job runs, put each new or changed image in the grid
       async function wrRefreshImages() {
         const grid = document.getElementById('thumbgrid');
@@ -1537,7 +1647,6 @@
             el = holder.firstElementChild;
             el.title = image.name.replace(/\.[^.]*$/, '');
             el.querySelector('.cap').innerHTML = stem;
-            el.querySelectorAll('.flowedit button').forEach((b) => { b.disabled = true; });
             grid.insertBefore(el, grid.children[index] || null);
           }
           if (el.dataset.v !== image.v) {

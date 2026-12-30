@@ -6735,6 +6735,58 @@ def create_app(cfg) -> Flask:
                 pass
         return {"images": out}
 
+    @app.get("/studio/<int:pid>/images/detail")
+    def studio_images_detail(pid):
+        """What the side panel shows for one image."""
+        name = request.args.get("name") or ""
+        pdir = studio.prod_dir(cfg, pid)
+        if name not in [p.name for p in studio.find_images(pdir)]:
+            abort(404)
+        try:
+            board = storyboard_view.load(pdir, studio.parse_srt_cues) or {}
+        except (OSError, ValueError):
+            board = {}
+        row = next((r for r in board.get("rows", []) if r["shot"] == name), {})
+
+        def url(path):
+            try:
+                rel = Path(path).relative_to(pdir.resolve()).as_posix()
+            except ValueError:
+                return ""
+            return f"/studio/file/{pid}/{rel}"
+
+        folder = studio.image_versions.folder(pdir, name).resolve()
+        return {
+            "name": name,
+            "v": str((pdir / "images" / name).stat().st_mtime_ns),
+            "narration": row.get("narration", ""),
+            "prompt": row.get("prompt", ""),
+            "refs": [{"name": r["name"], "checked": r["checked"], "url": url(r["path"])}
+                     for r in studio.edit_ref_choices(pdir, name)],
+            "versions": [{**v, "url": url(folder / v["file"])}
+                         for v in studio.image_versions.versions(pdir, name)],
+        }
+
+    @app.post("/studio/<int:pid>/images/pick")
+    def studio_images_pick(pid):
+        """Use a saved version of an image."""
+        if sjob.running:
+            return _studio_url(pid, error="A job is already running")
+        name = request.form.get("name") or ""
+        pdir = studio.prod_dir(cfg, pid)
+        if name not in [p.name for p in studio.find_images(pdir)]:
+            return _studio_url(pid, error="No such image")
+        image = pdir / "images" / name
+        repo = studio.flowbatch_dir(cfg)
+        asset = studio.image_versions.current_asset(pdir, name) or (
+            studio.flow_asset_of(repo, pid, image) if repo else {})
+        try:
+            studio.image_versions.pick(pdir, name, request.form.get("version") or "",
+                                       asset)
+        except RuntimeError as exc:
+            return _studio_url(pid, error=str(exc))
+        return _studio_url(pid, msg=f"{name} changed")
+
     @app.post("/studio/<int:pid>/images/edit")
     def studio_images_edit(pid):
         """Edit one image in Flow with the typed instruction."""
@@ -6754,11 +6806,13 @@ def create_app(cfg) -> Flask:
         finally:
             conn.close()
         upscale = autorun._upscale_for(eff)
+        refs = request.form.getlist("ref")
         _job = sjob._real()
 
         def worker():
             studio.run_flowbatch_edit(cfg, pdir, pid, name, instruction,
-                                      upscale=upscale, log=sjob.log.append,
+                                      upscale=upscale, refs=refs,
+                                      log=sjob.log.append,
                                       cancel=(lambda _j=_job: _j.cancel))
 
         sjob.start(worker, f"image generation (Flow edit {name})")

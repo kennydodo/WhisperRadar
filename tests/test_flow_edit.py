@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 
 from tests import wr_tmp  # noqa: E402
 
-from whisperradar import studio  # noqa: E402
+from whisperradar import image_versions, studio  # noqa: E402
 
 
 class FlowImagesFolderTests(unittest.TestCase):
@@ -42,14 +42,24 @@ class FlowImagesFolderTests(unittest.TestCase):
                 "files": [str(image)], "updatedAt": stamp, "assetUrl": url}}}), encoding="utf-8")
         self.assertEqual(studio.flow_asset_of(self.repo, 7, image)["url"], "new")
 
-    def test_edit_job_edits_the_existing_picture_and_never_makes_a_project(self):
+    def _edit(self, **kwargs):
         (self.pdir / "images" / "S01_01.png").write_bytes(b"PNG")
+        (self.pdir / "refs").mkdir(exist_ok=True)
+        (self.pdir / "refs" / "Maya.png").write_bytes(b"R")
         (self.pdir / "shotlist.json").write_text(json.dumps(
-            {"images": [{"file": "S01_01.png", "prompt": "a red barn"}]}), encoding="utf-8")
+            {"images": [{"file": "S01_01.png", "prompt": "a red barn", "refs": ["Maya"]}]}),
+            encoding="utf-8")
         seen = {}
 
         def fake_stream(cmd, repo, log, cancel, on_line=None):
             seen["cmd"] = cmd
+            job = json.loads(Path(cmd[cmd.index("--job") + 1]).read_text(encoding="utf-8"))
+            seen["job"] = job
+            out = Path(job["outputsDir"]) / job["images"][0]["file"]
+            out.write_bytes(b"EDITED")
+            (self.repo / "state" / "wr-7-edit.json").write_text(json.dumps({"items": {"x": {
+                "files": [str(out)], "updatedAt": "2026", "assetUrl": "https://x/edit/9"}}}),
+                encoding="utf-8")
             return 0, []
 
         run = studio.run_flowbatch_edit.__wrapped__
@@ -61,15 +71,39 @@ class FlowImagesFolderTests(unittest.TestCase):
                 mock.patch.object(studio, "set_flowbatch_tier"), \
                 mock.patch.object(studio, "_flowbatch_stream", side_effect=fake_stream), \
                 mock.patch("whisperradar.chrome_profile.apply"):
-            run(SimpleNamespace(renderly_upscale=0), self.pdir, 7, "S01_01.png", "make it blue")
-        cmd = seen["cmd"]
-        self.assertIn("--no-resume", cmd)
-        self.assertNotIn("--new-project", cmd)
-        job = json.loads(Path(cmd[cmd.index("--job") + 1]).read_text(encoding="utf-8"))
-        self.assertEqual(job["outputsDir"], str(self.pdir / "images"))
-        self.assertEqual(job["images"][0]["editInstruction"], "make it blue")
-        self.assertEqual(job["images"][0]["editSearchPrompt"], "a red barn")
+            seen["version"] = run(SimpleNamespace(renderly_upscale=0), self.pdir, 7,
+                                  "S01_01.png", "make it blue", **kwargs)
+        return seen
 
+    def test_an_edit_is_saved_as_a_version_and_leaves_the_picture_alone(self):
+        seen = self._edit(refs=["Maya"])
+        self.assertIn("--no-resume", seen["cmd"])
+        self.assertNotIn("--new-project", seen["cmd"])
+        item = seen["job"]["images"][0]
+        self.assertEqual(item["editInstruction"], "make it blue")
+        self.assertEqual(item["editSearchPrompt"], "a red barn")
+        self.assertEqual(item["refs"], ["Maya"])
+        self.assertEqual(item["editRefPaths"], [str((self.pdir / "refs" / "Maya.png").resolve())])
+        self.assertEqual((self.pdir / "images" / "S01_01.png").read_bytes(), b"PNG")
+        found = image_versions.versions(self.pdir, "S01_01.png")
+        self.assertEqual([v["current"] for v in found], [True, False])
+        self.assertEqual(found[1]["file"], seen["version"])
+
+    def test_picking_a_version_keeps_the_replaced_one(self):
+        seen = self._edit()
+        image_versions.pick(self.pdir, "S01_01.png", seen["version"], {})
+        self.assertEqual((self.pdir / "images" / "S01_01.png").read_bytes(), b"EDITED")
+        self.assertEqual(image_versions.current_asset(self.pdir, "S01_01.png")["url"],
+                         "https://x/edit/9")
+        was = image_versions.versions(self.pdir, "S01_01.png")[0]["file"]
+        image_versions.pick(self.pdir, "S01_01.png", was, {})
+        self.assertEqual((self.pdir / "images" / "S01_01.png").read_bytes(), b"PNG")
+        self.assertEqual(len(image_versions.versions(self.pdir, "S01_01.png")), 2)
+
+    def test_picking_something_that_is_not_a_version_is_refused(self):
+        (self.pdir / "images" / "S01_01.png").write_bytes(b"PNG")
+        with self.assertRaises(RuntimeError):
+            image_versions.pick(self.pdir, "S01_01.png", "..\\..\\x.png", {})
 
 if __name__ == "__main__":
     unittest.main()
