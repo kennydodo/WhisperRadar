@@ -32,6 +32,26 @@ class FlowImagesFolderTests(unittest.TestCase):
         self.assertEqual(adopted, ["S01_01.png"])
         self.assertEqual([p.name for p in (self.pdir / "images").iterdir()], ["S01_01.png"])
 
+    def test_an_unfinished_earlier_run_shows_at_the_start(self):
+        out = self.pdir / "flow_images"
+        out.mkdir()
+        (out / "S01_01.png").write_bytes(b"MASTER")
+        (out / "S01_01_2k.png").write_bytes(b"UPSCALED")
+        (out / "S01_02.png").write_bytes(b"UNFINISHED")
+        (self.pdir / "shotlist.json").write_text(json.dumps({"images": [
+            {"file": n, "prompt": "p"} for n in ("S01_01.png", "S01_02.png")]}),
+            encoding="utf-8")
+        (self.repo / "state" / "wr-7.json").write_text(json.dumps({"items": {
+            "a": {"status": "done", "files": [str(out / "S01_01.png"),
+                                              str(out / "S01_01_2k.png")]},
+            "b": {"status": "running", "files": []}}}), encoding="utf-8")
+        self.assertEqual(studio.adopt_left_behind(self.pdir, self.repo, 7), ["S01_01.png"])
+        image = self.pdir / "images" / "S01_01.png"
+        self.assertEqual(image.read_bytes(), b"UPSCALED")
+        self.assertEqual((out / "S01_01.png").read_bytes(), b"MASTER")
+        image.unlink()                       # deleted to be drawn again
+        self.assertEqual(studio.adopt_left_behind(self.pdir, self.repo, 7), [])
+
     def test_nothing_downloaded_adopts_nothing(self):
         self.assertEqual(studio._adopt_flowbatch_outputs(self.pdir, ["S01_01.png"], "2k"), [])
 

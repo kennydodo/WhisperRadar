@@ -2322,6 +2322,46 @@ def _adopt_flowbatch_outputs(pdir: Path, names: list[str],
     return adopted
 
 
+def adopt_left_behind(pdir: Path, repo: Path, pid: int, log=None) -> list[str]:
+    """Put the pictures an earlier, unfinished run left in flow_images\\ into
+    images\\ before a run starts, so they show at once. Only the ones FlowBatch
+    records as done with every file still there, which are exactly those it
+    will skip; the upscaled file is preferred. A picture deleted from images\\
+    after being copied is not brought back."""
+    try:
+        state = json.loads((repo / "state" / f"wr-{pid}.json")
+                           .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out_dir = (pdir / "flow_images").resolve()
+    done = {}                       # stem -> the file to copy
+    for entry in (state.get("items") or {}).values():
+        files = [Path(str(f)) for f in entry.get("files") or []]
+        if (entry.get("status") != "done" or not files
+                or not all(f.is_file() and f.resolve().parent == out_dir
+                           for f in files)):
+            continue
+        master = min(files, key=lambda f: len(f.stem))
+        done[master.stem] = max(files, key=lambda f: len(f.stem))
+    adopted = []
+    for name in shotlist_missing_images(pdir):
+        src = done.get(Path(name).stem)
+        if src is None:
+            continue
+        # a real copy: a link would let a later change reach into flow_images
+        shutil.copyfile(src, pdir / "images" / name)
+        adopted.append(name)
+        if src.stem != Path(name).stem:     # the upscaled duplicate
+            try:
+                src.unlink()
+            except OSError:
+                pass
+    if adopted:
+        _safe_log(log, f"FlowBatch: {len(adopted)} image(s) from an earlier run "
+                       f"copied into images")
+    return adopted
+
+
 def _safe_log(log, message) -> None:
     """Log a child process line without ever raising. FlowBatch prints
     non-ASCII (checkmarks, box drawing) and a cp1252 console raises
@@ -2969,6 +3009,9 @@ def _run_imagegen_flowbatch_once(cfg, pid_dir: Path, pid: int,
         raise RuntimeError("Set studio.flowbatch_repo in config.yaml to "
                            "your FlowBatch checkout (and run npm install)")
     repo = flowbatch_dir(cfg)
+    earlier = adopt_left_behind(pid_dir, repo, pid, log)
+    if earlier and not shotlist_missing_images(pid_dir):
+        return len(earlier)
     job_path, names = prepare_flowbatch_job(cfg, pid_dir, pid, project_url,
                                             skip_motion=skip_motion)
     tier = set_flowbatch_tier(cfg, cfg.renderly_upscale if upscale is None
