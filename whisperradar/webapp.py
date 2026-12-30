@@ -3600,7 +3600,7 @@ def create_app(cfg) -> Flask:
         finished_count = 0
         counts: dict[int, int] = {}
         for p in db.list_productions(conn):
-            if p["status"] in ("ready", "youtube_queued", "published"):
+            if p["status"] in ("ready", "youtube_queued", "published", "unlisted"):
                 # Approved/published productions move to their own
                 # "Finished" page instead of staying mixed into this
                 # in-progress list.
@@ -3698,7 +3698,8 @@ def create_app(cfg) -> Flask:
         """Productions that passed review sit here, off the in-progress
         Studio list, sortable by channel or date so a growing backlog of
         approved-but-not-yet-published videos stays browsable. Covers both
-        "ready" (approved, waiting to be published) and "published"."""
+        "ready" (approved, waiting to be published), "published" and
+        "unlisted"."""
         conn = db.connect(cfg.db_path)
         db.init_db(conn)
         own_channels = db.list_own_channels(conn)
@@ -3717,7 +3718,8 @@ def create_app(cfg) -> Flask:
         # tab sends status=all) always wins and updates the cookie.
         status_filter = (request.args.get("status") if "status" in request.args
                          else request.cookies.get("wr_finished_status")) or "all"
-        if status_filter not in ("all", "ready", "youtube_queued", "published"):
+        if status_filter not in ("all", "ready", "youtube_queued", "published",
+                                 "unlisted"):
             status_filter = "all"
 
         # every channel by default; ?channel=<id> narrows to one
@@ -3736,24 +3738,27 @@ def create_app(cfg) -> Flask:
         if scope not in (None, 0) and scope not in own_by_id:
             scope = None                      # that channel is gone
         rows = [p for p in db.list_productions(conn)
-                if p["status"] in ("ready", "youtube_queued", "published")
+                if p["status"] in ("ready", "youtube_queued", "published", "unlisted")
                 and (scope is None or (p["own_channel_id"] or 0) == scope)]
         try:
             gpt_jobs = gpt_packaging.latest_for(cfg, [p["id"] for p in rows])
         except (ValueError, OSError, sqlite3.Error):
             gpt_jobs = {}
         all_items, ready_count, queued_count, published_count = [], 0, 0, 0
+        unlisted_count = 0
         for p in rows:
             if p["status"] == "ready":
                 ready_count += 1
             elif p["status"] == "youtube_queued":
                 queued_count += 1
+            elif p["status"] == "unlisted":
+                unlisted_count += 1
             else:
                 published_count += 1
             kit = packaging.load_kit(studio.prod_dir(cfg, p["id"]))
             tdata = thumbnails.load_thumbs(studio.prod_dir(cfg, p["id"]))
             rep = (results_mod.report(conn, p["id"])
-                   if p["status"] == "published" else [])
+                   if p["status"] in ("published", "unlisted") else [])
             all_items.append({
                 "results": rep,
                 "thumbs": ({"count": len(tdata["concepts"]),
@@ -3797,6 +3802,7 @@ def create_app(cfg) -> Flask:
             "finished.html", items=items, sort=sort, dir=direction, qs=qs,
             status_filter=status_filter, ready_count=ready_count,
             published_count=published_count, queued_count=queued_count, due_results=due_results,
+            unlisted_count=unlisted_count,
             scope=scope,
             channel_options=[{"id": c["id"], "name": c["name"]}
                              for c in own_channels if c["active"]],
@@ -4052,6 +4058,21 @@ def create_app(cfg) -> Flask:
         finally:
             conn.close()
         return redirect("/finished?msg=" + quote("Moved back to ready"))
+
+    @app.post("/studio/<int:pid>/unlist")
+    @app.post("/studio/<int:pid>/relist")
+    def studio_unlist(pid):
+        unlisted = request.path.endswith("/unlist")
+        conn = db.connect(cfg.db_path)
+        db.init_db(conn)
+        try:
+            if not db.mark_production_unlisted(conn, pid, unlisted):
+                return redirect("/finished?error=" + quote("Production is not in the required state"))
+            note = "Marked unlisted" if unlisted else "Moved back to published"
+            db.add_step(conn, pid, "review", "manual", detail=note)
+        finally:
+            conn.close()
+        return redirect("/finished?msg=" + quote(note))
 
     @app.post("/studio/batch/queue")
     def studio_batch_queue():
@@ -7379,7 +7400,8 @@ def create_app(cfg) -> Flask:
             paused = {c["id"] for c in channels if not c["active"]}
             # finished work and paused channels do not belong here
             prods = [p for p in db.list_productions(conn)
-                     if p["status"] not in ("ready", "youtube_queued", "published")
+                     if p["status"] not in ("ready", "youtube_queued", "published",
+                                            "unlisted")
                      and p["own_channel_id"] not in paused]
         finally:
             conn.close()

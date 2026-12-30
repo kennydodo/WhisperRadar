@@ -925,7 +925,8 @@ def get_videos(conn, status: str | None = None, genre: str | None = None,
 # the production built on it
 SOURCE_USE_LABELS = {"active": "in production", "ready": "ready",
                      "youtube_queued": "queued on YouTube",
-                     "published": "published", "failed": "failed"}
+                     "published": "published", "unlisted": "unlisted",
+                     "failed": "failed"}
 
 
 def source_use_tags(conn, own_channel_id, videos) -> dict[str, str]:
@@ -950,7 +951,8 @@ def source_use_tags(conn, own_channel_id, videos) -> dict[str, str]:
             f" WHERE source_video_id IS NOT NULL AND {where}", params
         ).fetchall()
         best: dict[str, int] = {}
-        order = ["active", "ready", "youtube_queued", "published", "failed"]
+        order = ["active", "ready", "youtube_queued", "published", "unlisted",
+                 "failed"]
         for r in rows:
             status = r["status"] if r["status"] in order else "active"
             rank = order.index(status)
@@ -1275,6 +1277,19 @@ def mark_production_youtube_queued(conn, pid: int, queued: bool = True) -> bool:
     stamp = "datetime('now', 'localtime')" if queued else "NULL"
     result = conn.execute(
         f"UPDATE productions SET status = ?, youtube_queued_at = {stamp},"
+        " updated_at = datetime('now', 'localtime') WHERE id = ? AND status = ?",
+        (target, pid, source))
+    conn.commit()
+    return result.rowcount == 1
+
+
+def mark_production_unlisted(conn, pid: int, unlisted: bool = True) -> bool:
+    """A published video set to unlisted on YouTube, to be deleted there later
+    (or back). published_at is kept."""
+    source, target = (("published", "unlisted") if unlisted
+                      else ("unlisted", "published"))
+    result = conn.execute(
+        "UPDATE productions SET status = ?,"
         " updated_at = datetime('now', 'localtime') WHERE id = ? AND status = ?",
         (target, pid, source))
     conn.commit()

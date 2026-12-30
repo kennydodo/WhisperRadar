@@ -42,6 +42,7 @@
   .badge.ready { background: rgba(224,169,63,.15); color: var(--amber); }
   .badge.youtube_queued { background: rgba(79,140,255,.15); color: var(--accent); }
   .badge.published { background: rgba(63,185,111,.15); color: var(--green); }
+  .badge.unlisted { background: rgba(150,150,160,.18); color: #aab; }
   .tabs { display:flex; gap:6px; margin-bottom:14px; }
   .tabs a { padding:5px 12px; border-radius:20px; font-size:12px;
             color:var(--muted); border:1px solid var(--border); }
@@ -113,10 +114,11 @@
   </form>
 
   <div class="tabs">
-    <a href="?{{ qs(status='all') }}" class="{{ 'active' if status_filter == 'all' }}">All ({{ ready_count + queued_count + published_count }})</a>
+    <a href="?{{ qs(status='all') }}" class="{{ 'active' if status_filter == 'all' }}">All ({{ ready_count + queued_count + published_count + unlisted_count }})</a>
     <a href="?{{ qs(status='ready') }}" class="{{ 'active' if status_filter == 'ready' }}">Ready to publish ({{ ready_count }})</a>
     <a href="?{{ qs(status='youtube_queued') }}" class="{{ 'active' if status_filter == 'youtube_queued' }}">Queued on YouTube ({{ queued_count }})</a>
     <a href="?{{ qs(status='published') }}" class="{{ 'active' if status_filter == 'published' }}">Published ({{ published_count }})</a>
+    <a href="?{{ qs(status='unlisted') }}" class="{{ 'active' if status_filter == 'unlisted' }}">Unlisted ({{ unlisted_count }})</a>
   </div>
 
   {% if msg %}<div class="banner ok">{{ msg }}</div>{% endif %}
@@ -146,12 +148,15 @@
         <tr>
           <td class="title"><a href="/studio/{{ item.row['id'] }}">{{ item.row["title"] }}</a> <span class="muted" style="font-size:12px" title="Internal number #{{ item.row['id'] }}">{{ item.label }}</span></td>
           <td>{% if item.own_channel %}<span class="badge chan">{{ item.own_channel }}</span>{% else %}<span class="muted">-</span>{% endif %}</td>
-          <td class="muted date" title="{{ item.row['published_at'] if item.row['status'] == 'published' else item.row['updated_at'] }}">{{ ((item.row["published_at"] if item.row["status"] == "published" else item.row["updated_at"]) or "")[:16] }}</td>
+          <td class="muted date" title="{{ item.row['published_at'] if item.row['status'] in ('published', 'unlisted') else item.row['updated_at'] }}">{{ ((item.row["published_at"] if item.row["status"] in ("published", "unlisted") else item.row["updated_at"]) or "")[:16] }}</td>
           <td class="status">
             {% if item.row["status"] == "published" %}
             <span class="badge published" title="Published {{ item.row['published_at'] }}">published</span>
             {% for r in item.results %}{% if loop.last %}<div class="muted" style="font-size:12px;margin-top:3px" title="views {{ r.horizon }} after publishing{{ ' (read late)' if r.late else '' }}">{{ r.horizon }}: {{ r.views|int }} views{% if r.multiplier %} &middot; <b style="color:{{ 'var(--green)' if r.multiplier >= 1.5 else ('var(--red)' if r.multiplier < 0.7 else 'inherit') }}">{{ '%.1f' % r.multiplier }}x your norm</b>{% endif %}</div>{% endif %}{% endfor %}
             {% if not item.row['youtube_video_id'] %}<form method="post" action="/studio/{{ item.row['id'] }}/youtube-link" class="yt-hide" style="margin-top:4px"><input type="text" name="youtube_url" placeholder="YouTube link" style="width:130px;font-size:12px;padding:2px 6px"> <button type="submit" class="ghost" style="padding:2px 8px">track</button></form>{% endif %}
+            {% elif item.row["status"] == "unlisted" %}
+            <span class="badge unlisted" title="Published {{ item.row['published_at'] }}, now unlisted">unlisted</span>
+            {% for r in item.results %}{% if loop.last %}<div class="muted" style="font-size:12px;margin-top:3px">{{ r.horizon }}: {{ r.views|int }} views</div>{% endif %}{% endfor %}
             {% elif item.row["status"] == "youtube_queued" %}
             <span class="badge youtube_queued" title="Queued {{ item.row['youtube_queued_at'] }}">Queued on YouTube</span>
             {% else %}
@@ -161,10 +166,10 @@
           <td class="kit"><div class="kitline">
             {% if item.kit and item.kit.status == 'ready' %}<a href="/studio/{{ item.row['id'] }}/kit" class="badge published" title="Publish kit is ready">kit ready{% if item.kit.score %} {{ item.kit.score }}{% endif %}</a>
             {% elif item.kit %}<a href="/studio/{{ item.row['id'] }}/kit" class="badge genre" title="A draft kit - open it to finish it">kit draft</a>
-            {% else %}{% if item.row['status'] == 'published' %}<span class="muted off">no kit</span>{% else %}<a href="/studio/{{ item.row['id'] }}/kit" class="muted">no kit</a>{% endif %}{% endif %}
+            {% else %}{% if item.row['status'] in ('published', 'unlisted') %}<span class="muted off">no kit</span>{% else %}<a href="/studio/{{ item.row['id'] }}/kit" class="muted">no kit</a>{% endif %}{% endif %}
             {% if item.thumbs and item.thumbs.chosen %}<a href="/studio/{{ item.row['id'] }}/thumbnails" class="badge published" title="A thumbnail is chosen">thumbnail chosen</a>
             {% elif item.thumbs %}<a href="/studio/{{ item.row['id'] }}/thumbnails" class="badge genre" title="Concepts exist - pick one">{{ item.thumbs.count }} thumbnails</a>
-            {% else %}{% if item.row['status'] == 'published' %}<span class="muted off">no thumbnail</span>{% else %}<a href="/studio/{{ item.row['id'] }}/thumbnails" class="muted">no thumbnail</a>{% endif %}{% endif %}
+            {% else %}{% if item.row['status'] in ('published', 'unlisted') %}<span class="muted off">no thumbnail</span>{% else %}<a href="/studio/{{ item.row['id'] }}/thumbnails" class="muted">no thumbnail</a>{% endif %}{% endif %}
             </div>
             <form method="post" action="/studio/{{ item.row['id'] }}/gpt-pro/generate" style="margin-top:6px">
               <button type="submit" class="ghost{{ ' off' if item.row['status'] not in ('ready', 'youtube_queued') else '' }}" {% if item.row['status'] not in ('ready', 'youtube_queued') or (item.gpt_job and item.gpt_job.status in ('queued', 'running', 'awaiting_review')) %}disabled{% endif %}>{{ 'Generating with GPT Pro' if item.gpt_job and item.gpt_job.status == 'running' else ('Queued for GPT Pro' if item.gpt_job and item.gpt_job.status == 'queued' else ('Retry GPT Pro' if item.gpt_job and item.gpt_job.status == 'failed' else 'Generate with GPT Pro')) }}</button>
@@ -188,7 +193,10 @@
               <input type="text" name="youtube_url" class="yt-hide" placeholder="YouTube link" title="YouTube link (optional)" style="width:150px;font-size:12px;padding:3px 6px">
               <button type="submit" title="Mark this production as published">Mark published</button>
             </form>
+            {% elif item.row["status"] == "unlisted" %}
+            <form method="post" action="/studio/{{ item.row['id'] }}/relist"><button type="submit" class="ghost" title="Move back to published">Undo unlisted</button></form>
             {% else %}
+            <form method="post" action="/studio/{{ item.row['id'] }}/unlist"><button type="submit" class="ghost" title="Record that you set this video to unlisted on YouTube, to delete it later">Mark unlisted</button></form>
             <form method="post" action="/studio/{{ item.row['id'] }}/unpublish" style="display:inline"
                   onsubmit="return wrConfirmSubmit(this, 'Move this production back to ready to publish?')">
               <button type="submit" class="ghost" title="Undo - move back to ready to publish">unpublish</button>
