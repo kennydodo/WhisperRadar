@@ -1321,6 +1321,11 @@ export class FlowDriver {
     }
 
     for (const ref of refs) {
+      // A file with its own upload name is matched by that exact name only.
+      if (ref.uploadName && ref.path) {
+        await this.attachByUploadName(ref);
+        continue;
+      }
       if (mode !== 'upload' && ref.lookupNames?.length) {
         let attached = false;
         for (const name of ref.lookupNames) {

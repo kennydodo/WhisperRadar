@@ -32,6 +32,18 @@ class FlowImagesFolderTests(unittest.TestCase):
         self.assertEqual(adopted, ["S01_01.png"])
         self.assertEqual([p.name for p in (self.pdir / "images").iterdir()], ["S01_01.png"])
 
+    def test_flow_links_outlast_the_run_state(self):
+        state = self.repo / "state" / "wr-7.json"
+        image = self.pdir / "images" / "S01_01.png"
+        image.write_bytes(b"PNG")
+        state.write_text(json.dumps({"items": {"S01_01": {
+            "files": [str(image)], "assetUrl": "https://flow/edit/1"}}}), encoding="utf-8")
+        studio.remember_flow_assets(self.pdir, self.repo, 7)
+        state.write_text(json.dumps({"items": {}}), encoding="utf-8")
+        studio.remember_flow_assets(self.pdir, self.repo, 7)
+        self.assertEqual(studio.flow_asset_of(self.repo, 7, image)["url"],
+                         "https://flow/edit/1")
+
     def test_a_deleted_picture_is_kept_aside_and_does_not_come_back(self):
         old = self.pdir / "flow_images"
         old.mkdir()
@@ -112,7 +124,18 @@ class FlowImagesFolderTests(unittest.TestCase):
                                   "S01_01.png", "make it blue", **kwargs)
         return seen
 
+    def test_without_a_flow_link_the_picture_is_uploaded_and_changed(self):
+        seen = self._edit(refs=["Maya"])
+        item = seen["job"]["images"][0]
+        self.assertNotIn("editInstruction", item)
+        self.assertEqual(item["refs"][0]["path"], str(self.pdir / "images" / "S01_01.png"))
+        self.assertTrue(item["refs"][0]["uploadName"].startswith("S01_01_edit_source_"))
+        self.assertEqual(item["refs"][1], "Maya")
+        self.assertIn("Change: make it blue", item["prompt"])
+
     def test_an_edit_is_saved_as_a_version_and_leaves_the_picture_alone(self):
+        (self.repo / "state" / "wr-7.json").write_text(json.dumps({"items": {"S01_01": {
+            "files": ["S01_01.png"], "assetUrl": "https://x/edit/1"}}}), encoding="utf-8")
         seen = self._edit(refs=["Maya"])
         self.assertIn("--no-resume", seen["cmd"])
         self.assertNotIn("--new-project", seen["cmd"])
