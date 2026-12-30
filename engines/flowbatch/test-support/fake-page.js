@@ -23,7 +23,9 @@ function makeNode(spec = {}) {
     },
     setAttribute: (name, value) => attrs.set(name, value),
     hasAttribute: (name) => attrs.has(name),
-    matches: () => false,
+    matches: (selector) => (spec.matches ? spec.matches(selector) : false),
+    parentElement: spec.parentElement ?? null,
+    parentNode: spec.parentNode ?? null,
     querySelector: (selector) => {
       if (selector === 'img') return spec.src !== undefined ? image : null;
       return spec.redo === true ? { tagName: 'BUTTON' } : null;

@@ -279,29 +279,51 @@ class PrepareNewProjectFlagTests(unittest.TestCase):
         self.assertIn("--new-project", seen["args"])
 
 
-class ImagesStageRequiresNewProject(unittest.TestCase):
-    """The images stage must fail when FlowBatch opened a previous project
-    instead of creating the new one it was told to create."""
+class GenerateRecordsTheProject(unittest.TestCase):
+    """No prepare step: `generate` opens or creates the project, and a new one
+    is stored from its output. A dead stored project is replaced once."""
 
-    def test_no_stored_project_requires_creation(self):
-        with wr_tmp.tempdir() as d:
-            pid_dir = Path(d)
-            cfg = _cfg(Path(d) / "wr.db")
-            cfg.flowbatch_repo = d
-            job = pid_dir / "flowbatch.json"
-            job.write_text("{}", encoding="utf-8")
-            with mock.patch.object(studio, "flowbatch_ready", lambda c: True), \
-                    mock.patch.object(studio, "flowbatch_dir", lambda c: Path(d)), \
-                    mock.patch.object(studio, "prepare_flowbatch_job",
-                                      lambda *a, **k: (job, ["a.png"])), \
-                    mock.patch.object(studio, "flow_project_url_for",
-                                      lambda *a, **k: (None, "none")), \
-                    mock.patch.object(studio, "run_flowbatch_prepare",
-                                      lambda *a, **k: {"projectUrl": PROJECT,
-                                                       "created": False}):
-                with self.assertRaises(RuntimeError) as ctx:
-                    studio.run_imagegen_flowbatch(cfg, pid_dir, 999)
-            self.assertIn("NEW Flow project", str(ctx.exception))
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = _cfg(Path(self.tmp.name) / "wr.db")
+        conn = db.connect(self.cfg.db_path)
+        db.init_db(conn)
+        self.pid = db.create_production(conn, "P", "general", None, None)
+        conn.commit()
+        conn.close()
+        self.job = Path(self.tmp.name) / "flowbatch.json"
+        self.job.write_text(json.dumps({"name": "wr-1", "projectUrl": "http://x"}),
+                            encoding="utf-8")
+
+    def tearDown(self):
+        wr_tmp.cleanup(self.tmp)
+
+    def test_the_announced_project_is_stored(self):
+        def stream(cmd, repo, log, cancel, on_line=None):
+            on_line("12:00:00  Project URL: " + PROJECT)
+            return 1, ["stopped later"]
+
+        with mock.patch.object(studio, "_flowbatch_stream", stream):
+            studio._flowbatch_generate(self.cfg, self.pid, ["node"], self.job,
+                                       ".", None, None)
+        self.assertEqual(studio.flow_project_url_for(self.cfg, self.pid),
+                         (PROJECT, "production"))
+
+    def test_a_dead_project_is_dropped_and_retried_once(self):
+        seen = []
+
+        def stream(cmd, repo, log, cancel, on_line=None):
+            seen.append(list(cmd))
+            return 1, ["Flow reports this project as unavailable"]
+
+        with mock.patch.object(studio, "_flowbatch_stream", stream):
+            studio._flowbatch_generate(
+                self.cfg, self.pid, ["node", "--project-url", DEAD, "--no-color"],
+                self.job, ".", None, None)
+        self.assertEqual(seen[1], ["node", "--no-color"])
+        self.assertEqual(len(seen), 2)
+        self.assertNotIn("projectUrl",
+                         json.loads(self.job.read_text(encoding="utf-8")))
 
 
 class NoStoredProjectWarningTests(unittest.TestCase):

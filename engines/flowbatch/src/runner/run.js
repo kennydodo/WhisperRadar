@@ -81,6 +81,27 @@ export function printPlan(job, items, settings) {
   }
 }
 
+/**
+ * The picture among `names` (in the folder of `file`) that it is an exact copy of, or null. Flow never makes the same picture twice, so
+ * a copy is an old tile of the gallery that was taken for the new result.
+ */
+export function findOlderCopy(file, names) {
+  const dir = path.dirname(file);
+  const bytes = fs.readFileSync(file);
+  for (const name of names) {
+    if (!/\.(?:png|jpe?g|webp)$/i.test(name)) continue;
+    const other = path.join(dir, name);
+    try {
+      if (fs.statSync(other).size === bytes.length && fs.readFileSync(other).equals(bytes)) return name;
+    } catch {
+      // A file that is gone or in use cannot be compared.
+    }
+  }
+  return null;
+}
+/** How often an old picture is refused for one item before the item fails. */
+const OLD_PICTURE_LIMIT = 5;
+
 export async function runJob({ job, driver, state, settings, options }) {
   fs.mkdirSync(job.outputsDir, { recursive: true });
 
@@ -126,6 +147,12 @@ export async function runJob({ job, driver, state, settings, options }) {
 
   if (!job.projectUrl) {
     await driver.ensureProject(job.project);
+    const activeUrl = driver.page?.url?.() ?? '';
+    if (/\/project\//i.test(activeUrl)) {
+      log.info(`Project URL: ${activeUrl}`);
+      state.data.projectUrl = activeUrl;
+      state.save();
+    }
   }
 
   const upscale = loadUpscaleSettings();
@@ -193,6 +220,8 @@ export async function runJob({ job, driver, state, settings, options }) {
           if (resetMode === 'reload') {
             log.debug('Reloading the project to reset the prompt box.');
             await driver.reload();
+            // Flow can bring a draft back after a reload; nothing of the item before may stay in it.
+            await driver.clearComposerForNextItem().catch(() => false);
           } else {
             // Clear the composer in place instead of reloading the whole app.
             // A reload is the fallback if the composer will not come clean.
@@ -217,32 +246,64 @@ export async function runJob({ job, driver, state, settings, options }) {
         // the library's titles before this item, diffed against the titles after.
         const titlesBefore = job.recordAssetTitles ? await driver.assetTitles().catch(() => null) : null;
 
-        if (refMode === 'mention') {
-          await driver.clearPrompt();
-          await driver.typePrompt(item.prompt);
-          await driver.mentionReferences(item.refNames);
+        let before;
+        if (item.editInstruction) {
+          before = await driver.waitForGridToSettle();
+          const identityRefSet = new Set(Array.isArray(item.editRefPaths) ? item.editRefPaths : []);
+          const identityRefs = (item.refs ?? []).filter((r) => r.path && identityRefSet.has(r.path));
+          const editRes = await driver.tryEditAssetInPlace({
+            targetTitle: item.editTargetTitle,
+            targetUrl: item.editTargetUrl,
+            searchPrompt: item.editSearchPrompt,
+            sourceImagePath: item.sourceImagePath,
+            instruction: item.editInstruction,
+            identityRefs,
+            refMode,
+          });
+          if (!editRes || !editRes.ok) {
+            throw new Error(
+              editRes?.message ||
+                'Could not open and edit the original image in Flow. Stopped before generating a new image.'
+            );
+          }
         } else {
-          await driver.setPrompt(item.prompt);
-          await driver.addReferences(item.refs, { mode: refMode });
+          if (refMode === 'mention') {
+            await driver.clearPrompt();
+            await driver.typePrompt(item.prompt);
+            await driver.mentionReferences(item.refNames);
+          } else {
+            await driver.setPrompt(item.prompt);
+            await driver.addReferences(item.refs, { mode: refMode });
+          }
+
+          // Snapshot AFTER the references are attached and the grid has stopped
+          // changing: uploading a reference also adds a tile, and a 15 MB upload
+          // lands well after the attach step returns.
+          before = await driver.waitForGridToSettle();
+          // Right after a project opens, its gallery can still be empty. Whatever loads later would look like a new result.
+          for (let tries = 0; job.projectUrl && before.entries.length === 0 && tries < 3; tries += 1) {
+            before = await driver.waitForGridToSettle();
+          }
+          log.debug(`Assets before generation: ${before.entries.length}`);
+
+          log.info(
+            `Generating (${genSettings.mode}, ${genSettings.aspectRatio ?? 'default ratio'}, x${expected}, ${item.refs.length} ref(s))…`,
+          );
+          await driver.generate();
         }
 
-        // Snapshot AFTER the references are attached and the grid has stopped
-        // changing: uploading a reference also adds a tile, and a 15 MB upload
-        // lands well after the attach step returns.
-        const before = await driver.waitForGridToSettle();
-        log.debug(`Assets before generation: ${before.entries.length}`);
-
-        log.info(
-          `Generating (${genSettings.mode}, ${genSettings.aspectRatio ?? 'default ratio'}, x${expected}, ${item.refs.length} ref(s))…`,
-        );
-        await driver.generate();
-
-        const outcome = await driver.waitForNewAssets(before, expected, {
+        let outcome;
+        let saved;
+        let oldPictures = 0;
+        const olderPictures = fs.existsSync(job.outputsDir) ? fs.readdirSync(job.outputsDir) : [];
+        // Another round only when an old picture was handed over instead of the new one. Nothing is generated again.
+        takeResult: for (;;) {
+        outcome = await driver.waitForNewAssets(before, expected, {
           timeout: item.timeoutMs ?? settings.timeouts.generationMs,
           excludeNames: item.refNames,
         });
 
-        const saved = [];
+        saved = [];
         for (let index = 0; index < outcome.added.length; index += 1) {
           const entry = outcome.added[index];
 
@@ -303,6 +364,17 @@ export async function runJob({ job, driver, state, settings, options }) {
             finalExt = sourceExt;
           }
 
+          const copyOf = findOlderCopy(tempPath, olderPictures);
+          if (copyOf && expected === 1) {
+            fs.rmSync(tempPath, { force: true });
+            oldPictures += 1;
+            if (oldPictures >= OLD_PICTURE_LIMIT) {
+              throw new GenerationError(`Flow only showed older pictures (last one: ${copyOf}), so nothing was saved for ${stem}.`);
+            }
+            log.warn(`That was the older picture ${copyOf}, not the new one for ${stem}; still waiting.`);
+            continue takeResult;
+          }
+
           const destPath = path.join(job.outputsDir, `${stem}${finalExt}`);
           fs.renameSync(tempPath, destPath);
           saved.push(destPath);
@@ -335,6 +407,9 @@ export async function runJob({ job, driver, state, settings, options }) {
           }
         }
 
+        break;
+        }
+
         let assetTitle = null;
         if (job.nameAssets && outcome.added.length === 1) {
           try {
@@ -353,9 +428,21 @@ export async function runJob({ job, driver, state, settings, options }) {
           if (assetTitle) log.info(`Flow named ${item.outputName}: "${assetTitle}"`);
           else log.warn(`Could not tell which library title belongs to ${item.outputName}; the images stage will fall back to the older name check for it.`);
         }
-        if (job.recordAssetTitles) recordAssetTitle(job, item.outputName, assetTitle);
+        // The image is already saved. Nothing that goes wrong with its title or address may generate it again.
+        let assetUrl = null;
+        try {
+          if (job.recordAssetTitles) recordAssetTitle(job, item.outputName, assetTitle);
+        } catch (error) {
+          log.warn(`The Flow title of ${item.outputName} could not be written down: ${error.message}`);
+        }
+        try {
+          if (outcome.added.length === 1) assetUrl = (await driver.captureAssetEditUrl(outcome.added[0])) ?? null;
+          if (assetUrl) log.info(`Saved direct Flow asset URL for ${item.outputName}.`);
+        } catch (error) {
+          log.debug(`No direct Flow address for ${item.outputName}: ${error.message}`);
+        }
 
-        state.update(item.id, { status: STATUS.done, files: saved, error: null, assetTitle });
+        state.update(item.id, { status: STATUS.done, files: saved, error: null, assetTitle, assetUrl });
         state.save();
         succeeded = true;
         ok += 1;

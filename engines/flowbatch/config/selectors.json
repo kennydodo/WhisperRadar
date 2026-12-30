@@ -67,6 +67,8 @@
   ],
 
   "agentToggle": [
+    "flow-agent-mode-switch button",
+    "button[aria-label='Flow Agent']",
     "flow-agent-mode-toggle-chip button",
     "button.agent-mode-chip-checked",
     "button.agent-mode-chip"

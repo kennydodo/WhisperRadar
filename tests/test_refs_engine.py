@@ -253,10 +253,9 @@ class FlowBatchRefsFolderTests(unittest.TestCase):
             self.assertFalse((pdir / "flow_refs").exists())
 
 
-    def test_first_pass_creates_the_project_and_generate_uses_it(self):
-        """No stored Flow project: refs creates it via prepare --new-project,
-        records it, and passes it to generate - so the images stage reuses it
-        instead of opening a second project."""
+    def test_first_pass_records_the_project_generate_created(self):
+        """No stored Flow project: generate creates it, and its URL is stored so
+        the images stage reuses it instead of opening a second project."""
         url = "https://labs.google/fx/tools/flow/project/abcdef12-3456"
         with wr_tmp.tempdir() as tmp:
             pdir = Path(tmp)
@@ -265,37 +264,32 @@ class FlowBatchRefsFolderTests(unittest.TestCase):
             (pdir / "shotlist.json").write_text(json.dumps(
                 {"refs": {"CH_MAYA": None}, "images": []}), encoding="utf-8")
             cfg = load_config()
-            cmds, prepared = [], []
+            cmds, stored = [], {"url": None}
 
-            def fake_stream(cmd, repo, log, cancel):
+            def fake_stream(cmd, repo, log, cancel, on_line=None):
                 cmds.append(list(cmd))
+                on_line("Project URL: " + url)
                 return 0, []
-
-            def fake_prepare(cfg_, pdir_, job_path, log=None, new_project=False):
-                prepared.append(new_project)
-                return {"projectUrl": url, "projectId": "abcdef12-3456",
-                        "created": True, "refs": []}
-
-            stored = {"url": None}
 
             def fake_url(cfg_, pid, override=None):
                 return stored["url"], "production" if stored["url"] else "none"
 
-            def fake_apply(cfg_, pdir_, pid, job_path, report, log=None):
-                stored["url"] = report["projectUrl"]
+            def fake_record(cfg_, pid, found):
+                stored["url"] = found
 
             with mock.patch.object(studio, "flowbatch_ready", return_value=True), \
                     mock.patch.object(studio, "flowbatch_dir", return_value=pdir), \
                     mock.patch.object(studio, "set_flowbatch_tier"), \
                     mock.patch.object(studio, "flow_project_url_for", fake_url), \
-                    mock.patch.object(studio, "run_flowbatch_prepare", fake_prepare), \
-                    mock.patch.object(studio, "_apply_prepare_report", fake_apply), \
+                    mock.patch.object(studio, "_record_flow_project", fake_record), \
                     mock.patch.object(studio, "_flowbatch_stream", fake_stream):
                 studio.run_flowbatch_refs(
                     cfg, pdir, 1, {"CH_MAYA": {"prompt": "p"}})
-            self.assertEqual(prepared, [True])
-            self.assertIn("--project-url", cmds[0])
-            self.assertEqual(cmds[0][cmds[0].index("--project-url") + 1], url)
+            self.assertNotIn("--project-url", cmds[0])
+            self.assertEqual(stored["url"], url)
+            rec = json.loads(prodfiles.path(pdir, studio.REFS_PROJECT_RECORD)
+                             .read_text(encoding="utf-8"))
+            self.assertEqual(rec["projectUrl"], url)
 
     def test_stored_project_is_not_recreated(self):
         with wr_tmp.tempdir() as tmp:

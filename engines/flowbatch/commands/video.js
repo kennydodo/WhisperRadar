@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { launchSession, closeSession } from '../src/browser/session.js';
-import { FlowDriver } from '../src/flow/driver.js';
+import { FlowDriver, findNewFailedTile } from '../src/flow/driver.js';
 import { log } from '../src/lib/log.js';
 import { ROOT, slugify } from '../src/lib/paths.js';
 import { timestampSlug, sleep } from '../src/lib/time.js';
@@ -445,7 +445,7 @@ async function tracedFetch(driver, url, trace, id) {
 /** Wait for one new clip, save it, return its size. Throws on a Flow alert / timeout.
  * A clip URL can appear in the status JSON before Flow has finished writing the
  * file, so a failed download is retried until the deadline instead of stopping. */
-async function waitAndSave({ driver, page, videoResponses, knownIds, timeoutMs, out, reopen, prompt = '' }) {
+async function waitAndSave({ driver, page, videoResponses, knownIds, beforeAssets = null, timeoutMs, out, reopen, prompt = '' }) {
   const started = Date.now();
   const deadline = started + timeoutMs;
   let clip = null;
@@ -519,7 +519,9 @@ async function waitAndSave({ driver, page, videoResponses, knownIds, timeoutMs, 
   };
   while (Date.now() < deadline && !bytes) {
     await sleep(4000);
-    const alert = await driver.freshAlert().catch(() => null);
+    const latestAssets = beforeAssets ? await driver.snapshotAssets().catch(() => ({ entries: [] })) : null;
+    const tileFailure = latestAssets ? findNewFailedTile(beforeAssets.entries, latestAssets.entries) : null;
+    const alert = tileFailure?.text || (await driver.freshAlert().catch(() => null));
     if (alert) {
       trace?.note('alert', { text: JSON.stringify(alert).slice(0, 300) });
       await shot(page, 'refused');
@@ -675,6 +677,7 @@ async function makeClip(ctx, { image, prompt, out, timeoutMs }) {
   await shot(page, 'ready');
   loadSavedIds(out);
   const knownIds = new Set((await videoCandidates(page, videoResponses)).map((c) => c.id));
+  const beforeAssets = await driver.snapshotAssets().catch(() => ({ entries: [] }));
   await driver.generate();
   // A refusal banner left by an earlier clip reads as THIS one's outcome (a
   // stale "Failed" killed a clip that was still at 22%), so everything already
@@ -687,7 +690,7 @@ async function makeClip(ctx, { image, prompt, out, timeoutMs }) {
   trace.note('start', { out: path.basename(out), timeoutS: timeoutMs / 1000, known: knownIds.size });
   activeTrace = trace;
   try {
-    const size = await waitAndSave({ driver, page, videoResponses, knownIds, timeoutMs, out, reopen: ctx.reopen, prompt });
+    const size = await waitAndSave({ driver, page, videoResponses, knownIds, beforeAssets, timeoutMs, out, reopen: ctx.reopen, prompt });
     trace.writeSummary('saved');
     return size;
   } catch (error) {

@@ -339,7 +339,7 @@ test('an item that cannot be cleared in place falls back to a reload', async (t)
       reloads += 1;
     },
     waitForNewAssets: async () => ({ added: [{ key: 'k', index: 0 }], selector: 'grid' }),
-    fetchAssetBytes: async () => JPG,
+    fetchAssetBytes: freshPictures(),
   });
   const { result } = await runFixture(t, { items: [item('A'), item('B')], driver });
 
@@ -352,7 +352,7 @@ test('an item that cannot be cleared in place falls back to a reload', async (t)
 test('a changed per-item aspect ratio is re-applied in the clear path', async (t) => {
   const driver = makeDriver({
     waitForNewAssets: async () => ({ added: [{ key: 'k', index: 0 }], selector: 'grid' }),
-    fetchAssetBytes: async () => JPG,
+    fetchAssetBytes: freshPictures(),
   });
   const settings = makeSettings({ generation: { reapplySettingsAfterReset: false } });
   const { result } = await runFixture(t, {
@@ -369,7 +369,7 @@ test('a changed per-item aspect ratio is re-applied in the clear path', async (t
 test('an unchanged aspect ratio is not re-applied when reapply is off', async (t) => {
   const driver = makeDriver({
     waitForNewAssets: async () => ({ added: [{ key: 'k', index: 0 }], selector: 'grid' }),
-    fetchAssetBytes: async () => JPG,
+    fetchAssetBytes: freshPictures(),
   });
   const settings = makeSettings({ generation: { reapplySettingsAfterReset: false } });
   const { result } = await runFixture(t, {
@@ -423,6 +423,64 @@ test('a known project opens by URL instead of navigating', async (t) => {
   assert.equal(callsNamed(driver, 'goto').length, 0);
   assert.equal(callsNamed(driver, 'ensureProject').length, 0);
 });
+
+/** Another picture on every call, as Flow makes them. */
+const freshPictures = () => { let n = 0; return async () => Buffer.concat([JPG, Buffer.from([(n += 1)])]); };
+const JPG2 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x47]);
+
+test('an older picture is never saved as the new one; the run waits for the real one', async (t) => {
+  const results = [JPG, JPG, JPG2];
+  const driver = makeDriver({
+    waitForNewAssets: async () => ({ added: [{ key: 'k', index: 0 }], selector: 'grid' }),
+    fetchAssetBytes: async () => results.shift(),
+  });
+  const { result, state } = await runFixture(t, { items: [item('A'), item('B', { index: 1 })], driver });
+  assert.equal(result.ok, 2);
+  assert.deepEqual(fs.readFileSync(state.get('B').files[0]), JPG2);
+  // Waiting again does not generate again.
+  assert.equal(callsNamed(driver, 'generate').length, 2);
+  assert.deepEqual(fs.readdirSync(path.dirname(state.get('B').files[0])).filter((f) => f.endsWith('.download')), []);
+});
+
+test('an item fails when Flow only ever shows older pictures', async (t) => {
+  const driver = makeDriver({
+    waitForNewAssets: async () => ({ added: [{ key: 'k', index: 0 }], selector: 'grid' }),
+    fetchAssetBytes: async () => JPG,
+  });
+  const { result, state } = await runFixture(t, { items: [item('A'), item('B', { index: 1 })], driver });
+  assert.equal(result.ok, 1);
+  assert.equal(state.get('B').status, 'failed');
+  assert.match(state.get('B').error, /older pictures/);
+});
+
+test('an empty gallery of an existing project gets time to load', async (t) => {
+  const grids = [[], [], [{ key: 'old', index: 0 }]];
+  let seen = null;
+  const driver = makeDriver({
+    waitForGridToSettle: async () => ({ entries: grids.shift() ?? [], selector: 'grid' }),
+    waitForNewAssets: async (before) => { seen = before; return { added: [{ key: 'k', index: 0 }], selector: 'grid' }; },
+    fetchAssetBytes: async () => JPG,
+  });
+  await runFixture(t, { items: [item('A')], driver, jobOptions: { projectUrl: 'https://flow.google.com/project/x' } });
+  assert.equal(seen.entries.length, 1);
+});
+
+for (const [how, captureAssetEditUrl] of [
+  ['fails', async () => { throw new Error('no address'); }],
+  ['fails at once', () => { throw new TypeError('not a function'); }],
+]) {
+  test(`a saved image is never generated again when reading its address ${how}`, async (t) => {
+    const driver = makeDriver({
+      waitForNewAssets: async () => ({ added: [{ key: 'k', index: 0 }], selector: 'grid' }),
+      fetchAssetBytes: async () => JPG,
+      captureAssetEditUrl,
+    });
+    const { result, state } = await runFixture(t, { items: [item('A', { retries: 2 })], driver });
+    assert.equal(result.ok, 1);
+    assert.equal(callsNamed(driver, 'generate').length, 1);
+    assert.equal(state.get('A').assetUrl, null);
+  });
+}
 
 for (const renameFails of [false, true]) {
   test(`reference naming: failure=${renameFails}`, async (t) => {

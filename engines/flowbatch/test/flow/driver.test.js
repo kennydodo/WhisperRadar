@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { FlowDriver } from '../../src/flow/driver.js';
+import { FlowDriver, findNewFailedTile } from '../../src/flow/driver.js';
 import { setLevel } from '../../src/lib/log.js';
 import { makePage, makeContext } from '../../test-support/fake-page.js';
 import { makeTempDir, removeDir, writeFile } from '../../test-support/tmp.js';
@@ -28,6 +28,7 @@ const SELECTORS = {
   promptReferenceChip: ['chip'],
   promptReferenceRemoveButton: ['chip-remove'],
   newProjectButton: ['newproject'],
+  agentToggle: ['agent-switch'],
 };
 
 function makeDriver(page) {
@@ -185,6 +186,111 @@ test('a stale refusal banner is not attributed to the new generation', async () 
   await assert.rejects(driver.waitForNewAssets({ entries: [] }, 1, { timeout: 0 }), /No new result tile/);
 });
 
+test('freshAlert ignores refusal text inside a re-mounted gallery tile (including shadow DOM)', async () => {
+  const page = makePage({ requestHandler: (url) => Buffer.from(`bytes:${url}`) });
+  const driver = makeDriver(page);
+  page.set('tile', [{ text: 'Failed Sorry, this image failed to generate. You have not been charged.' }]);
+  const before = await driver.snapshotAssets();
+
+  // Simulate virtual grid re-mounting the old failed tile at #1 without the stale attribute,
+  // while a new generation succeeds at #0.
+  const shadowHostTile = { matches: (sel) => sel === 'tile', parentElement: null, parentNode: null };
+  page.set('refusal', [
+    {
+      text: 'You have not been charged for this generation.',
+      parentNode: { host: shadowHostTile },
+    },
+  ]);
+  page.set('tile', [
+    { src: FINAL, text: 'Maya standing', redo: true },
+    { text: 'Failed Sorry, this image failed to generate. You have not been charged.' },
+  ]);
+
+  assert.equal(await driver.freshAlert(['generationRefusal']), null);
+  const out = await driver.waitForNewAssets(before, 1, { timeout: 0 });
+  assert.equal(out.added.length, 1);
+  assert.equal(out.added[0].src, FINAL);
+});
+
+test('freshAlert skips light-DOM tile descendants but still returns page-level banners', async () => {
+  const page = makePage();
+  const driver = makeDriver(page);
+  const lightTile = { matches: (sel) => sel === 'tile', parentElement: null, parentNode: null };
+  page.set('refusal', [
+    { text: 'You have not been charged for this generation.', parentElement: lightTile },
+    { text: 'We noticed unusual activity on your account.' },
+  ]);
+  assert.equal(
+    await driver.freshAlert(['generationRefusal']),
+    'We noticed unusual activity on your account.',
+  );
+});
+
+test('findNewFailedTile detects a new failed video tile and ignores a shifted old one', () => {
+  const oldFail = { failed: true, uploaded: false, text: 'Failed earlier' };
+  const newFail = { failed: true, uploaded: false, text: 'Failed out of credits' };
+  const clip = { failed: false, uploaded: false, text: 'clip ready' };
+
+  assert.equal(findNewFailedTile([oldFail], [clip, oldFail]), null);
+  assert.equal(findNewFailedTile([oldFail], [newFail, oldFail]), newFail);
+});
+
+test('a pre-existing failed tile shifting index does not abort a succeeding generation', async () => {
+  const page = makePage({ requestHandler: (url) => Buffer.from(`bytes:${url}`) });
+  const driver = makeDriver(page);
+  // Before: one old failed tile sitting at #0.
+  page.set('tile', [{ text: 'Failed Sorry, this image failed to generate.' }]);
+  const before = await driver.snapshotAssets();
+  assert.equal(before.entries[0].failed, true);
+  assert.equal(before.entries[0].key, '#0');
+
+  // After: new generated image lands at #0 and shifts the old failed tile to #1.
+  page.set('tile', [
+    { src: FINAL, text: 'Maya standing', redo: true },
+    { text: 'Failed Sorry, this image failed to generate.' },
+  ]);
+  const out = await driver.waitForNewAssets(before, 1, { timeout: 0 });
+  assert.equal(out.added.length, 1);
+  assert.equal(out.added[0].src, FINAL);
+});
+
+test('a second failed tile reports the newest failure text (not the shifted older tile)', async () => {
+  const page = makePage();
+  const driver = makeDriver(page);
+  page.set('tile', [{ text: 'Failed Sorry, this image failed to generate.' }]);
+  const before = await driver.snapshotAssets();
+
+  // New throttling refusal lands at #0 and shifts the old ordinary failure to #1.
+  page.set('tile', [
+    { text: 'Failed due to unusual activity detected' },
+    { text: 'Failed Sorry, this image failed to generate.' },
+  ]);
+  await assert.rejects(
+    driver.waitForNewAssets(before, 1, { timeout: 0 }),
+    (err) => /unusual activity/i.test(err.message) && err.retryable === false,
+  );
+});
+
+test('a new failed tile at index 0 triggers a refusal even if an older failed tile scrolled out', async () => {
+  const page = makePage({ requestHandler: (url) => Buffer.from(`bytes:${url}`) });
+  const driver = makeDriver(page);
+  page.set('tile', [
+    { src: FINAL, text: 'earlier image', redo: true },
+    { text: 'Failed Sorry, this image failed to generate.' },
+  ]);
+  const before = await driver.snapshotAssets();
+
+  // Virtual grid drops the old failed tile from the bottom while the new attempt fails at #0.
+  page.set('tile', [
+    { text: 'Failed Sorry, this image failed to generate.' },
+    { src: FINAL, text: 'earlier image', redo: true },
+  ]);
+  await assert.rejects(
+    driver.waitForNewAssets(before, 1, { timeout: 0 }),
+    /Flow reported a failed generation/,
+  );
+});
+
 test('waitForNewAssets salvages a result whose bytes failed once', async () => {
   let calls = 0;
   const page = makePage({
@@ -329,6 +435,26 @@ test('addReferences skips a missing reference with no local path', async () => {
 
   await driver.addReferences([{ name: 'Maya', path: null }], { mode: 'reuse' });
   assert.deepEqual(spy.uploads, []);
+});
+
+test('a generated reference found by its title or name is not uploaded', async () => {
+  for (const found of ['A caption', 'Maya']) {
+    const driver = makeDriver(makePage());
+    const spy = stubAttachments(driver);
+    driver.attachExistingAsset = async (name) => name === found;
+
+    await driver.addReferences([{ name: 'Maya', assetName: 'A caption', path: 'C:/m.png' }], { mode: 'reuse' });
+    assert.deepEqual(spy.uploads, []);
+  }
+});
+
+test('a generated reference that is gone from the project is uploaded', async () => {
+  const driver = makeDriver(makePage());
+  const spy = stubAttachments(driver);
+
+  await driver.addReferences([{ name: 'Maya', assetName: 'A caption', path: 'C:/m.png' }], { mode: 'reuse' });
+  assert.deepEqual(spy.existing, ['A caption', 'Maya']);
+  assert.deepEqual(spy.uploads, ['C:/m.png']);
 });
 
 test('addReferences always uploads in upload mode', async () => {
@@ -527,4 +653,24 @@ test('renameAsset closes the editor on failure and rejects unverified names', as
   assert.deepEqual(broken.calls.at(-1), ['close']);
   const missing = renameFixture({ saved: ['Woman standing'] });
   await assert.rejects(FlowDriver.prototype.renameAsset.call(missing.driver, { key: 'new' }, 'CH_AYA'), /Could not verify/);
+});
+
+test('ensureAgentMode(false) turns Flow Agent off when aria-pressed is true and skips when already off', async () => {
+  const page = makePage();
+  let clicks = 0;
+  page.set('agent-switch', [
+    {
+      attrs: { 'aria-label': 'Flow Agent', 'aria-pressed': 'true' },
+      onClick: (state) => {
+        clicks += 1;
+        state.registry.get('agent-switch')[0].node.setAttribute('aria-pressed', 'false');
+      },
+    },
+  ]);
+  const driver = makeDriver(page);
+
+  assert.equal(await driver.ensureAgentMode(false), true);
+  assert.equal(clicks, 1);
+  assert.equal(await driver.ensureAgentMode(false), true);
+  assert.equal(clicks, 1);
 });

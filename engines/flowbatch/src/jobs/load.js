@@ -132,7 +132,16 @@ function resolveRefEntry(entry, refMap, jobDir, warnings) {
   if (entry && typeof entry === 'object') {
     const name = String(entry.name ?? path.basename(String(entry.path ?? ''), path.extname(String(entry.path ?? ''))));
     const refPath = entry.path ? resolveExistingPath(String(entry.path), jobDir) : (refMap.get(name) ?? null);
-    return { name, path: refPath };
+    const lookupNames = asArray(entry.lookupNames)
+      .filter((value) => typeof value === "string" && value.trim())
+      .map((value) => value.trim());
+    const uploadName = typeof entry.uploadName === 'string' && refPath ? entry.uploadName.trim() : '';
+    return {
+      name,
+      path: refPath,
+      ...(lookupNames.length ? { lookupNames } : {}),
+      ...(uploadName ? { uploadName, label: String(entry.label ?? '') } : {}),
+    };
   }
 
   const value = String(entry).trim();
@@ -275,7 +284,8 @@ export function loadJob(jobPath, { settings, repairEncoding = false } = {}) {
     if (seen.has(id)) throw new ConfigError(`Duplicate item id "${id}" in ${jobPath}.`);
     seen.add(id);
 
-    const prompt = String(item.prompt ?? '').trim();
+    const editInstruction = item.editInstruction ? String(item.editInstruction).trim() : null;
+    const prompt = String(item.prompt ?? editInstruction ?? '').trim();
     if (!prompt) throw new ConfigError(`Item "${id}" has an empty prompt.`);
 
     const refs =
@@ -325,6 +335,14 @@ export function loadJob(jobPath, { settings, repairEncoding = false } = {}) {
       timeoutMs: item.timeoutMs ?? defaults.timeoutMs ?? null,
       retries: item.retries ?? defaults.retries ?? null,
       refMode,
+      editInstruction,
+      editTargetTitle: item.editTargetTitle ? String(item.editTargetTitle).trim() : null,
+      editTargetUrl: item.editTargetUrl ? String(item.editTargetUrl).trim() : null,
+      editSearchPrompt: item.editSearchPrompt ? String(item.editSearchPrompt).trim() : null,
+      sourceImagePath: item.sourceImagePath ? String(item.sourceImagePath) : null,
+      editRefPaths: Array.isArray(item.editRefPaths)
+        ? item.editRefPaths.filter((p) => typeof p === 'string' && p.trim())
+        : [],
     };
   });
 

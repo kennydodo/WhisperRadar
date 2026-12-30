@@ -21,6 +21,7 @@ export function makeDriver(overrides = {}) {
     fetchAssetBytes: async () => null,
     downloadAsset: async () => ({ method: 'export' }),
     convertToPng: async () => false,
+    captureAssetEditUrl: async () => null,
     dumpDebug: async () => null,
     ...overrides,
   };

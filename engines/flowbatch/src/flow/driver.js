@@ -11,6 +11,18 @@ import { SelectorSet } from './selectors.js';
 import { titleSearchTerm, titlesMatch } from './asset-titles.js';
 
 const REFERENCE_CONFIRM_MS = 20000;
+/** Mean colour difference (0-255) up to which two small copies are the same picture. */
+const SAME_PICTURE_MAX = 14;
+/** The same picture measures about 2. Two people on a plain background can be as close as 3, so more than this is noted. */
+const SAME_PICTURE_USUAL = 5;
+
+/** How far apart two sketches are. Flow may show a thumbnail whole or cut square, so the closest reading counts. */
+export function pictureDistance(a, b) {
+  const mean = (x, y) => x.reduce((sum, v, i) => sum + Math.abs(v - y[i]), 0) / x.length;
+  const all = [mean(a.whole, b.square), mean(a.square, b.square)];
+  if (Math.abs(a.ratio - b.ratio) < 0.08) all.push(mean(a.whole, b.whole));
+  return Math.min(...all);
+}
 
 /**
  * Normalise a model label for comparison: drop the leading emoji and any icon
@@ -76,6 +88,24 @@ function isRecoverableAssetSrc(src) {
 
 function hashBytes(buffer) {
   return createHash('sha1').update(buffer).digest('hex');
+}
+
+/**
+ * Returns the newest newly-failed non-reference tile when the failed-tile count
+ * grows or index 0 newly becomes failed (handling shifted `#index` keys and
+ * virtualized grids where an older failed tile scrolls out).
+ */
+export function findNewFailedTile(
+  beforeEntries = [],
+  latestEntries = [],
+  isReferenceTile = (entry) => Boolean(entry?.uploaded),
+) {
+  const isRefusalTile = (entry) => Boolean(entry?.failed && !isReferenceTile(entry));
+  const beforeFailedCount = beforeEntries.filter(isRefusalTile).length;
+  const beforeTopFailed = isRefusalTile(beforeEntries[0]);
+  const latestFailed = latestEntries.filter(isRefusalTile);
+  const topBecameFailed = isRefusalTile(latestEntries[0]) && !beforeTopFailed;
+  return latestFailed.length > beforeFailedCount || topBecameFailed ? (latestFailed[0] ?? null) : null;
 }
 
 export class FlowDriver {
@@ -1001,7 +1031,7 @@ export class FlowDriver {
    * ("Maya.png") over the first fuzzy hit, so a name never attaches the wrong
    * asset when the project holds similarly named files.
    */
-  async attachExistingAsset(name, { strict = false } = {}) {
+  async attachExistingAsset(name, { strict = false, unique = false } = {}) {
     await this.openAssetLibrary();
     const search = await this.find('assetPickerSearch', { timeout: 6000 });
     await search.locator.fill('');
@@ -1024,6 +1054,7 @@ export class FlowDriver {
     const count = await items.count();
     let chosen = -1;
     let fuzzy = -1;
+    const exactName = (value) => value.trim().replace(/\s+/g, ' ').toLowerCase();
     for (let index = 0; index < count; index += 1) {
       const title = (await items
         .nth(index)
@@ -1035,14 +1066,19 @@ export class FlowDriver {
       if (!title) continue;
       if (fuzzy < 0) fuzzy = index;
       const stem = title.replace(/\.[a-z0-9]+$/i, '');
-      if (title === name || stem === name || titlesMatch(title, name)) {
+      const exact = exactName(title) === exactName(name) || exactName(stem) === exactName(name);
+      if (exact || (!unique && titlesMatch(title, name))) {
+        if (unique && chosen >= 0) {
+          await this.closeAssetLibrary();
+          throw new GenerationError(`More than one Flow reference matches "${name}". Choose a unique asset name before editing.`, { retryable: false });
+        }
         chosen = index;
-        break;
+        if (!unique) break;
       }
     }
     // A caption lookup (strict) is never answered with "the first search hit":
     // a wrong reference silently produces the wrong picture.
-    if (chosen < 0 && !strict) chosen = fuzzy;
+    if (chosen < 0 && !strict && !unique) chosen = fuzzy;
     if (chosen < 0) {
       await this.page.keyboard.press('Escape').catch(() => {});
       return false;
@@ -1068,6 +1104,178 @@ export class FlowDriver {
       await sleep(500);
     }
     return true;
+  }
+
+  /** The picker item with exactly this file name, or null. A near match is never used. */
+  async exactPickerItem(uploadName, { selected = false } = {}) {
+    for (const selector of this.selectors.candidates('assetPickerItem')) {
+      const items = this.page.locator(selector);
+      const index = await items
+        .evaluateAll(
+          (nodes, [wanted, onlySelected]) =>
+            nodes.findIndex((node) => {
+              const title = (node.querySelector('.asset-title')?.textContent ?? '').trim().toLowerCase();
+              if (title !== wanted && title.replace(/\.[a-z0-9]+$/, '') !== wanted) return false;
+              return !onlySelected || node.closest('[aria-selected]')?.getAttribute('aria-selected') === 'true';
+            }),
+          [uploadName.toLowerCase(), selected],
+        )
+        .catch(() => -1);
+      if (index >= 0) return items.nth(index);
+    }
+    return null;
+  }
+
+  /**
+   * Attach one picture by the name CueFrame gives it: its reference ID and a fingerprint of the file. The project's own copy
+   * is used when it exists; otherwise the file is uploaded under that name, once. Whatever else is on the list, highlighted
+   * or first in the search, is never taken in its place.
+   */
+  async attachByUploadName(ref) {
+    const before = await this.selectors.count(this.page, 'promptReferenceChip');
+    await this.openAssetLibrary();
+    const search = await this.find('assetPickerSearch', { timeout: 6000 });
+    await search.locator.fill(ref.uploadName);
+    let item = null;
+    for (let tries = 0; tries < 8 && !item; tries += 1) {
+      await sleep(600);
+      item = await this.exactPickerItem(ref.uploadName);
+    }
+    const how = item ? 'found in the project' : 'uploaded';
+    if (item) {
+      await item.click();
+      await sleep(1200);
+    } else {
+      await search.locator.fill('');
+      await sleep(800);
+      const media = await this.find('addMediaOption', { timeout: 8000 });
+      const chooserPromise = this.page.waitForEvent('filechooser', { timeout: 8000 }).catch(() => null);
+      await media.locator.click();
+      const chooser = await chooserPromise;
+      const target = chooser ?? (await this.waitForFileInput(8000));
+      if (!target) throw new GenerationError(`Flow offered no way to upload "${ref.uploadName}".`, { retryable: true });
+      const ext = sniffImageExtension(ref.path) || path.extname(ref.path);
+      const file = { name: `${ref.uploadName}${ext}`, mimeType: mimeForExtension(ext), buffer: fs.readFileSync(ref.path) };
+      await (chooser ? chooser.setFiles(file) : target.setInputFiles(file));
+      this.uploadedRefNames.add(file.name);
+      const started = Date.now();
+      let picked = false;
+      let looked = 0;
+      while (!picked && Date.now() - started < 120000) {
+        if (!(await this.pickerIsOpen()) && looked === 0) break;
+        if (await this.exactPickerItem(ref.uploadName, { selected: true })) {
+          picked = true;
+          break;
+        }
+        await sleep(700);
+        // Flow does not always select a new upload. Then it is looked up by its exact name and clicked, first in the open
+        // list and, when it is not there, in a list opened again.
+        if (Date.now() - started < 5000 + looked * 8000) continue;
+        looked += 1;
+        if (looked > 2 || !(await this.pickerIsOpen())) {
+          await this.closeAssetLibrary();
+          await this.openAssetLibrary();
+        }
+        const box = await this.find('assetPickerSearch', { timeout: 6000 });
+        await box.locator.fill(ref.uploadName);
+        await sleep(1500);
+        const uploaded = await this.exactPickerItem(ref.uploadName);
+        if (!uploaded || (await uploaded.locator('mat-spinner, [role=progressbar]').count().catch(() => 0)) > 0) continue;
+        if (!(await this.exactPickerItem(ref.uploadName, { selected: true }))) await uploaded.click();
+        picked = true;
+      }
+      if (!picked && (await this.pickerIsOpen())) {
+        await this.closeAssetLibrary();
+        throw new GenerationError(`"${ref.uploadName}" was uploaded, but Flow did not select it. Nothing else was attached in its place.`, { retryable: true });
+      }
+      await sleep(800);
+    }
+    if (await this.pickerIsOpen()) {
+      if ((await this.selectors.count(this.page, 'promptReferenceChip')) <= before) {
+        const attach = await this.findByText('Add to prompt', { timeout: 15000, required: false });
+        if (attach) await attach.locator.click({ timeout: 30000 });
+        await sleep(1000);
+      }
+      await this.closeAssetLibrary();
+    }
+    if (!(await this.waitForReferences(before + 1))) {
+      throw new GenerationError(`"${ref.uploadName}" did not appear in Flow's prompt box; not generating without it.`, { retryable: true });
+    }
+    log.info(`Attached ${ref.uploadName}${ref.label ? ` (${ref.label})` : ''}: ${how}.`);
+  }
+
+  /** A small copy of a picture for comparing: 16 x 16 colours, whole and as the square cut from its middle. */
+  async pictureSketch(bytes) {
+    const mime = bytes.subarray(0, 4).toString('hex') === '89504e47' ? 'image/png' : bytes.subarray(0, 4).toString('latin1') === 'RIFF' ? 'image/webp' : 'image/jpeg';
+    return this.page
+      .evaluate(async (url) => {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        const { naturalWidth: w, naturalHeight: h } = image;
+        const draw = (x, y, sw, sh) => {
+          // Two steps, so that a large file and its small thumbnail are averaged alike.
+          const mid = document.createElement('canvas');
+          mid.width = mid.height = 128;
+          const m = mid.getContext('2d');
+          m.imageSmoothingQuality = 'high';
+          m.fillStyle = '#fff';
+          m.fillRect(0, 0, 128, 128);
+          m.drawImage(image, x, y, sw, sh, 0, 0, 128, 128);
+          const out = [];
+          const d = m.getImageData(0, 0, 128, 128).data;
+          for (let by = 0; by < 16; by += 1) for (let bx = 0; bx < 16; bx += 1) for (let c = 0; c < 3; c += 1) {
+            let sum = 0;
+            for (let py = 0; py < 8; py += 1) for (let px = 0; px < 8; px += 1) sum += d[((by * 8 + py) * 128 + bx * 8 + px) * 4 + c];
+            out.push(sum / 64);
+          }
+          return out;
+        };
+        const s = Math.min(w, h);
+        return { ratio: w / h, whole: draw(0, 0, w, h), square: draw((w - s) / 2, (h - s) / 2, s, s) };
+      }, `data:${mime};base64,${bytes.toString('base64')}`)
+      .catch(() => null);
+  }
+
+  /**
+   * Compare what sits in the prompt box with the files it should be, position by position: the prompt speaks of Image 1,
+   * Image 2 and so on. A picture that is clearly another one stops the item before anything is generated. One that cannot be
+   * read is only noted.
+   */
+  async verifyReferences(refs, offset = 0) {
+    const srcs = await this.page
+      .locator('flow-image-ingredient-chip img.chip-image')
+      .evaluateAll((nodes) => nodes.map((n) => n.currentSrc || n.src || ''))
+      .catch(() => []);
+    if (srcs.length < offset + refs.length) {
+      log.warn('Could not read the pictures in the prompt box, so they were not compared with the files.');
+      return;
+    }
+    const sketches = [];
+    for (const ref of refs) sketches.push(await this.pictureSketch(fs.readFileSync(ref.path)));
+    let checked = 0;
+    for (let index = 0; index < refs.length; index += 1) {
+      const bytes = await this.fetchBytes(srcs[offset + index]);
+      const seen = bytes ? await this.pictureSketch(bytes) : null;
+      if (!seen || !sketches[index]) {
+        log.warn(`Image ${index + 1} (${refs[index].uploadName}) could not be compared with its file.`);
+        continue;
+      }
+      const own = pictureDistance(seen, sketches[index]);
+      const other = sketches.findIndex((s, i) => i !== index && s && pictureDistance(seen, s) < Math.min(own - 1, SAME_PICTURE_MAX));
+      if (own > SAME_PICTURE_MAX || other >= 0) {
+        throw new GenerationError(
+          `Image ${index + 1} in Flow's prompt box is not ${refs[index].uploadName}${other >= 0 ? ` but ${refs[other].uploadName}` : ''} (difference ${own.toFixed(0)}). Stopped before generating.`,
+          { retryable: true },
+        );
+      }
+      if (own > SAME_PICTURE_USUAL) {
+        log.warn(`Image ${index + 1} (${refs[index].uploadName}) looks a little different from its file (difference ${own.toFixed(0)}). Check it.`);
+        continue;
+      }
+      checked += 1;
+    }
+    log.info(`Compared the attached pictures with the files: ${checked} of ${refs.length} match, in the right order.`);
   }
 
   /** Close the asset library if it is still on screen. */
@@ -1106,15 +1314,40 @@ export class FlowDriver {
         .join(', ')}`,
     );
 
+    if (refs.every((ref) => ref.uploadName && ref.path)) {
+      for (const ref of refs) await this.attachByUploadName(ref);
+      await this.verifyReferences(refs, before);
+      return true;
+    }
+
     for (const ref of refs) {
+      if (mode !== 'upload' && ref.lookupNames?.length) {
+        let attached = false;
+        for (const name of ref.lookupNames) {
+          attached = await this.attachExistingAsset(name, { strict: true, unique: true });
+          if (attached) break;
+        }
+        if (attached) continue;
+        if (mode === 'assets' || !ref.path) {
+          throw new GenerationError(`Could not find the existing Flow reference "${ref.name}" (searched: ${ref.lookupNames.join(', ')}).`, { retryable: false });
+        }
+        await this.attachUploadedFiles([ref.path]);
+        continue;
+      }
       // A reference the refs stage generated in this project is found by the
-      // caption Flow gave it, and is NEVER uploaded: the project already holds it.
+      // caption Flow gave it, or by its own name. It is uploaded only when the
+      // project no longer holds it.
       if (ref.assetName) {
-        const attached = await this.attachExistingAsset(ref.assetName, { strict: true });
+        const attached =
+          (await this.attachExistingAsset(ref.assetName, { strict: true })) ||
+          (await this.attachExistingAsset(ref.name, { strict: true }));
         if (attached) {
           log.debug(`Attached generated reference "${ref.name}" (asset "${ref.assetName}").`);
+        } else if (ref.path) {
+          log.info(`Generated reference "${ref.name}" is not in the project; uploading ${path.basename(ref.path)}.`);
+          await this.attachUploadedFiles([ref.path]);
         } else {
-          log.warn(`Generated reference "${ref.name}" (asset "${ref.assetName}") is not in the project; not uploading a copy.`);
+          log.warn(`Generated reference "${ref.name}" is not in the project and has no local file to upload.`);
         }
         continue;
       }
@@ -1520,16 +1753,37 @@ export class FlowDriver {
    * page is another item's business.
    */
   async freshAlert(keys = ['generationRefusal', 'errorBanner']) {
+    const tileSelectors = this.selectors.candidates('assetTile');
     for (const key of keys) {
       for (const selector of this.selectors.candidates(key)) {
         const locator = this.page.locator(selector);
         const count = await locator.count().catch(() => 0);
         for (let index = 0; index < count; index += 1) {
           const node = locator.nth(index);
-          const stale = await node
-            .evaluate((element) => element.hasAttribute('data-flow-imagesgen-stale'))
+          const skip = await node
+            .evaluate((element, tileSel) => {
+              if (element.hasAttribute('data-flow-imagesgen-stale')) return true;
+              // Tile-level failures are tracked by waitForNewAssets via failed-tile
+              // counts. Virtual grids re-mount old failed tiles when a new 0% tile
+              // mounts, stripping the stale attribute, so never treat text inside a
+              // gallery tile as a fresh page-level alert.
+              let cur = element;
+              while (cur) {
+                if (typeof cur.matches === 'function') {
+                  for (const sel of tileSel) {
+                    try {
+                      if (cur.matches(sel)) return true;
+                    } catch {
+                      // ignore unsupported selector
+                    }
+                  }
+                }
+                cur = cur.parentElement ?? cur.parentNode?.host ?? null;
+              }
+              return false;
+            }, tileSelectors)
             .catch(() => true);
-          if (stale) continue;
+          if (skip) continue;
           const text = (await node.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
           if (text) return text;
         }
@@ -1641,10 +1895,11 @@ export class FlowDriver {
       const newest = expected === 1 ? candidates.slice(0, 1) : candidates;
       added = await this.ownNewAssets(newest);
 
-      // A refused generation shows up as a new tile, not as a new image. A page
-      // banner only counts when it appeared AFTER the click - a stale one belongs
-      // to an earlier item.
-      const refusal = changed.find((entry) => entry.failed) ?? null;
+      // A refused generation shows up as a new tile, not as a new image. Failed
+      // tiles have no asset src so their key falls back to `#index`; when a new
+      // generation mounts, an old failed tile shifts index (e.g. #0 -> #1) and
+      // would look "changed" by key alone.
+      const refusal = findNewFailedTile(before.entries, latest.entries, isReferenceTile);
       const pageRefusal = refusal ? null : await this.freshAlert(['generationRefusal']);
       const refused = refusal ?? (pageRefusal ? { text: pageRefusal } : null);
       if (refused) {
@@ -1732,6 +1987,220 @@ export class FlowDriver {
       await sleep(250);
     }
     return false;
+  }
+
+  /**
+   * Attempts to locate an existing asset tile in Flow's project grid (by title
+   * or filename stem), open its `/edit/` view, type the edit instruction, and
+   * trigger generation. Returns true if submitted in-place, false if not found
+   * or if `/edit/` does not expose a prompt box (caller can fall back to ref-based edit).
+   */
+  async tryEditAssetInPlace({
+    targetTitle,
+    targetUrl,
+    searchPrompt,
+    sourceImagePath,
+    instruction,
+    identityRefs = [],
+    refMode = 'upload',
+  }) {
+    if (!instruction) {
+      return { ok: false, reason: 'missing_instruction', message: 'No edit instruction provided.' };
+    }
+
+    let editorOpened = false;
+
+    if (targetUrl) {
+      try {
+        await this.page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await this.page.waitForURL(/\/edit\//, { timeout: 10000 });
+        editorOpened = true;
+        log.info(`Opened Flow asset directly via saved URL: ${targetUrl}`);
+      } catch (err) {
+        log.warn(`Direct Flow asset URL failed (${err?.message ?? err}); searching project grid instead.`);
+      }
+    }
+
+    if (!editorOpened) {
+      const promptSnippet = searchPrompt ? searchPrompt.trim().slice(0, 80) : null;
+      const candidates = [
+        targetTitle,
+        promptSnippet,
+        sourceImagePath ? path.basename(sourceImagePath, path.extname(sourceImagePath)) : null,
+      ].filter(Boolean);
+      if (candidates.length === 0) {
+        return {
+          ok: false,
+          reason: 'not_found',
+          message: 'No Flow asset title, original prompt text, or filename stem available to locate the original image.',
+        };
+      }
+
+      const snapshot = await this.snapshotAssets();
+      if (!snapshot.selector || snapshot.entries.length === 0) {
+        return {
+          ok: false,
+          reason: 'not_found',
+          message: 'No images found in the Flow project grid.',
+        };
+      }
+
+      const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      let match = null;
+      for (const wanted of candidates) {
+        const wNorm = norm(wanted);
+        const found = snapshot.entries.filter((entry) => {
+          if (entry.title && titlesMatch(entry.title, wanted)) return true;
+          if (entry.alt && titlesMatch(entry.alt, wanted)) return true;
+          if (wNorm.length >= 16) {
+            const prefix = wNorm.slice(0, Math.min(48, wNorm.length));
+            if (norm(entry.title).includes(prefix) || norm(entry.alt).includes(prefix)) return true;
+          }
+          return false;
+        });
+        if (found.length > 1) {
+          return {
+            ok: false,
+            reason: 'ambiguous',
+            message: `Found ${found.length} matching images in Flow for "${wanted.slice(0, 50)}". Stopping before spending credits so the wrong version is never edited.`,
+          };
+        }
+        if (found.length === 1) {
+          match = found[0];
+          log.info(`Matched unique original Flow asset tile using "${wanted.slice(0, 50)}".`);
+          break;
+        }
+      }
+      if (!match) {
+        return {
+          ok: false,
+          reason: 'not_found',
+          message: `Could not find the original image in Flow (tried saved direct link, Flow title, prompt label, and filename). Stopped before spending credits.`,
+        };
+      }
+
+      const tile = this.page.locator(snapshot.selector).nth(match.index);
+      await tile.scrollIntoViewIfNeeded();
+      await tile.click();
+
+      try {
+        await this.page.waitForURL(/\/edit\//, { timeout: 12000 });
+        editorOpened = true;
+      } catch (err) {
+        return {
+          ok: false,
+          reason: 'editor_failed',
+          message: `Clicked the matched Flow tile but /edit/ did not open (${err?.message ?? err}). Stopped before spending credits.`,
+        };
+      }
+    }
+
+    try {
+      await sleep(500);
+      let box = await this.find('promptBox', { timeout: 2500, required: false });
+      if (!box) {
+        // Flow's /edit/<id> URL opens in a preview state with "Edit" and "Animate" buttons.
+        // Click "Edit" first to reveal the in-place prompt box & reference picker.
+        const editBtn = this.page.getByRole('button', { name: /^edit$/i }).first();
+        if (await editBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+          await editBtn.click();
+          log.info('Clicked "Edit" button inside Flow /edit/ view to open editor prompt box.');
+          await sleep(600);
+          box = await this.find('promptBox', { timeout: 6000, required: false });
+        }
+      }
+      if (!box) {
+        return {
+          ok: false,
+          reason: 'no_prompt_box',
+          message: 'Flow /edit/ view has no prompt box (even after checking the Edit button). Stopped before spending credits.',
+        };
+      }
+
+      if (Array.isArray(identityRefs) && identityRefs.length > 0) {
+        try {
+          await this.addReferences(identityRefs, { mode: refMode });
+          log.info(`Attached ${identityRefs.length} identity reference(s) inside Flow /edit/ view.`);
+        } catch (err) {
+          return {
+            ok: false,
+            reason: 'refs_unsupported',
+            message: `Flow /edit/ view could not attach identity references (${err?.message ?? err}). Stopped before spending credits.`,
+          };
+        }
+      }
+
+      await box.locator.click();
+      await this.page.keyboard.press('Control+A').catch(() => {});
+      await this.page.keyboard.type(instruction, { delay: 10 });
+      const genBtn = await this.find('generateButton', { timeout: 5000, required: false });
+      if (!genBtn) {
+        return {
+          ok: false,
+          reason: 'no_generate_button',
+          message: 'Flow /edit/ view has no generate button. Stopped before spending credits.',
+        };
+      }
+      await genBtn.locator.click();
+      log.info('Submitted edit instruction inside Flow /edit/ view on the original image.');
+      // Return to project grid so waitForNewAssets can observe and download the result.
+      const close = await this.find('assetEditorClose', { timeout: 5000, required: false });
+      if (close) {
+        await close.locator.click();
+        await this.page.waitForURL((url) => !url.pathname.includes('/edit/'), { timeout: 15000 }).catch(() => {});
+      }
+      return { ok: true };
+    } catch (err) {
+      if (editorOpened) {
+        const close = await this.find('assetEditorClose', { timeout: 4000, required: false });
+        if (close) await close.locator.click().catch(() => {});
+      }
+      return {
+        ok: false,
+        reason: 'error',
+        message: `In-place Flow edit failed (${err?.message ?? err}). Stopped before spending credits.`,
+      };
+    }
+  }
+
+  /**
+   * Captures the direct Flow `/edit/<mediaId>` URL for a newly generated tile
+   * so future "Edit in Flow" runs jump straight to that exact image version
+   * with zero gallery scanning. Non-fatal: returns null if unavailable.
+   */
+  async captureAssetEditUrl(entry) {
+    if (!entry?.key) return null;
+    try {
+      const snapshot = await this.snapshotAssets();
+      const match = snapshot.entries.find((c) => c.key === entry.key);
+      if (!snapshot.selector || !match) return null;
+      const tile = this.page.locator(snapshot.selector).nth(match.index);
+
+      // Fast path (0 clicks): check if the tile itself or an inner link carries /edit/.
+      const href = await tile
+        .evaluate((el) => {
+          if (el.tagName === 'A' && el.href && el.href.includes('/edit/')) return el.href;
+          const a = el.querySelector('a[href*="/edit/"]');
+          return a ? a.href : null;
+        })
+        .catch(() => null);
+      if (href) return href;
+
+      // Fallback: open the tile briefly to read the /edit/<id> URL, then close it.
+      await tile.scrollIntoViewIfNeeded().catch(() => {});
+      await tile.click();
+      await this.page.waitForURL(/\/edit\//, { timeout: 10000 });
+      const editUrl = this.page.url();
+      const close = await this.find('assetEditorClose', { timeout: 5000, required: false });
+      if (close) {
+        await close.locator.click().catch(() => {});
+        await this.page.waitForURL((url) => !url.pathname.includes('/edit/'), { timeout: 10000 }).catch(() => {});
+      }
+      return editUrl && editUrl.includes('/edit/') ? editUrl : null;
+    } catch (err) {
+      log.debug(`Could not capture direct Flow asset URL: ${err?.message ?? err}`);
+      return null;
+    }
   }
 
   async renameAsset(entry, name) {

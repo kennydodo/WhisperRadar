@@ -21,7 +21,27 @@ export function readJson(filePath, { required = true } = {}) {
  */
 export function writeJson(filePath, value) {
   ensureParent(filePath);
+  const content = `${JSON.stringify(value, null, 2)}\n`;
   const tmp = `${filePath}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmp, filePath);
+  fs.writeFileSync(tmp, content, 'utf8');
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      fs.renameSync(tmp, filePath);
+      return;
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EBUSY')) {
+        if (attempt < 4) {
+          // Brief busy-wait before retrying Windows file lock
+          const until = Date.now() + 30 * (attempt + 1);
+          while (Date.now() < until) {}
+          continue;
+        }
+        // Final fallback: write directly so transient rename locks don't abort a batch
+        fs.writeFileSync(filePath, content, 'utf8');
+        try { fs.unlinkSync(tmp); } catch {}
+        return;
+      }
+      throw err;
+    }
+  }
 }

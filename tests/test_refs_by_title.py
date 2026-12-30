@@ -186,7 +186,7 @@ class RegenerateOnlyMissing(Tmp):
         self.shotlist()
         cmds = []
 
-        def fake_stream(cmd, repo, log, cancel):
+        def fake_stream(cmd, repo, log, cancel, on_line=None):
             cmds.append(list(cmd))
             return 0, []
 
@@ -207,55 +207,6 @@ class RegenerateOnlyMissing(Tmp):
                 load_config(), self.pdir, 1, {"CH_TRIBE": {"prompt": "a tribe"}})
             self.assertEqual(out, {"generated": [], "missing": []})
             self.assertEqual(cmds, [])
-
-
-class ImagesStageRemakesOnlyWhatIsGone(unittest.TestCase):
-    """prepare reports a generated ref missing -> just that ref is remade, the
-    job is rebuilt (new caption) and prepare checks again. No upload anywhere."""
-
-    def test_missing_generated_ref_is_remade_then_checked_again(self):
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        pdir = Path(tmp)
-        job = pdir / "flowbatch.json"
-        job.write_text("{}", encoding="utf-8")
-        cfg = load_config(ROOT / "config.yaml")
-        cfg.db_path = pdir / "wr.db"
-        gone = {"projectUrl": URL, "created": False, "refs": [
-            {"name": "CH_APES", "status": "reused", "generated": True,
-             "source": "gallery"},
-            {"name": "CH_TRIBE", "status": "missing", "generated": True}]}
-        fine = {"projectUrl": URL, "created": False, "refs": [
-            {"name": "CH_APES", "status": "reused", "generated": True,
-             "source": "gallery"},
-            {"name": "CH_TRIBE", "status": "reused", "generated": True,
-             "source": "gallery"}]}
-        prepares = [gone, fine]
-        built = []
-        regen = mock.Mock(return_value=True)
-
-        def fake_job(*a, **k):
-            built.append(1)
-            return job, ["S01_01_SCN_ZI.png"]
-
-        stop = RuntimeError("stop after the handshake")
-        with mock.patch.object(studio, "flowbatch_ready", return_value=True), \
-                mock.patch.object(studio, "flowbatch_dir", return_value=pdir), \
-                mock.patch.object(studio, "prepare_flowbatch_job", side_effect=fake_job), \
-                mock.patch.object(studio, "flow_project_url_for",
-                                  return_value=(URL, "production")), \
-                mock.patch.object(studio, "run_flowbatch_prepare",
-                                  side_effect=lambda *a, **k: prepares.pop(0)), \
-                mock.patch.object(studio, "_apply_prepare_report"), \
-                mock.patch.object(studio, "_regenerate_generated_refs", regen), \
-                mock.patch.object(studio, "set_flowbatch_tier", side_effect=stop):
-            with self.assertRaises(RuntimeError) as ctx:
-                studio.run_imagegen_flowbatch(cfg, pdir, 1)
-        self.assertIs(ctx.exception, stop)
-        regen.assert_called_once()
-        self.assertEqual(regen.call_args.args[3], ["CH_TRIBE"])
-        self.assertEqual(len(built), 2)      # job rebuilt after the remake
-        self.assertEqual(prepares, [])       # prepare ran twice
 
 
 if __name__ == "__main__":

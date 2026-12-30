@@ -1545,6 +1545,46 @@ def _create_and_record_flow_project(cfg, pdir: Path, pid: int,
     return url
 
 
+_FLOW_PROJECT_LINE = re.compile(r"Project URL: (https?://\S+/project/\S+)")
+
+
+def _record_flow_project(cfg, pid: int, url: str) -> None:
+    """Store the Flow project FlowBatch just created on the production."""
+    from . import db
+    try:
+        conn = db.connect(cfg.db_path)
+        try:
+            db.update_production(conn, pid, flow_project_url=url,
+                                 flow_project_id=None)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - never stop a batch over this
+        log.warning("could not store the Flow project for production %s", pid)
+
+
+def _flowbatch_generate(cfg, pid: int, cmd: list[str], job_path: Path, repo,
+                        log, cancel) -> tuple[int, list[str]]:
+    """Run `generate`, which opens the project given by --project-url or
+    creates one itself. A new project is stored as soon as it is announced, so
+    a stopped batch resumes in it. A dead project is replaced once."""
+
+    def on_line(line):
+        found = _FLOW_PROJECT_LINE.search(line)
+        if found:
+            _record_flow_project(cfg, pid, found.group(1))
+
+    code, tail = _flowbatch_stream(cmd, repo, log, cancel, on_line=on_line)
+    if code != 0 and "--project-url" in cmd and _flow_project_is_dead(tail):
+        _safe_log(log, "FlowBatch: the stored Flow project is not available - "
+                       "creating a new one")
+        at = cmd.index("--project-url")
+        cmd = cmd[:at] + cmd[at + 2:]
+        forget_flow_project(cfg, pid)
+        _strip_job_project_url(job_path)
+        code, tail = _flowbatch_stream(cmd, repo, log, cancel, on_line=on_line)
+    return code, tail
+
+
 def _without_existing_refs(pdir: Path, refs: dict, log=None) -> dict:
     """Drop refs whose image is already in refs\\ - the last guard before a
     generation is paid for, whoever the caller is."""
@@ -1596,37 +1636,21 @@ def run_flowbatch_refs(cfg, pdir: Path, pid: int, refs: dict,
         cmd.append("--no-resume")
     prodfiles.path(pdir, REFS_TITLES_FILE).unlink(missing_ok=True)
     url, _ = flow_project_url_for(cfg, pid)
-    if not url:
-        # First pass for this video: create the Flow project HERE and record it,
-        # so the images stage opens this same project instead of making a
-        # second one (and re-uploading the references into it).
-        url = _create_and_record_flow_project(cfg, pdir, pid, job_path, log)
     if url:
         cmd += ["--project-url", url]
     _safe_log(log, f"refs: generating {len(refs)} reference image(s) "
                    f"(upscale tier {tier})")
     _safe_log(log, "$ " + " ".join(cmd))
-    code, tail = _flowbatch_stream(cmd, repo, log, cancel)
-    if code != 0 and url and _flow_project_is_dead(tail):
-        # the stored project was deleted or belongs to another Google account:
-        # make the refs in a NEW project (the images stage does the same)
-        _safe_log(log, "refs: the stored Flow project is not available - "
-                       "creating a new one")
-        cmd = [a for a in cmd if a not in ("--project-url", url)]
-        forget_flow_project(cfg, pid)
-        # record the replacement too, so it is not a third, unrecorded project
-        fresh = _create_and_record_flow_project(cfg, pdir, pid, job_path, log)
-        if fresh:
-            cmd += ["--project-url", fresh]
-        code, tail = _flowbatch_stream(cmd, repo, log, cancel)
+    code, tail = _flowbatch_generate(cfg, pid, cmd, job_path, repo, log,
+                                     cancel)
     if code != 0:
         raise RuntimeError(
             f"reference generation failed (exit {code}): "
             + " | ".join(tail[-4:])[:300])
 
     # FlowBatch wrote <name>.png straight into refs\ (no staging folder);
-    # point the registry at the local file so prepare uploads it under the
-    # ref's own name
+    # point the registry at the local file, so it can be uploaded under the
+    # ref's own name if the project does not hold it
     refs_dir = pdir / "refs"
     refs_dir.mkdir(parents=True, exist_ok=True)
     generated, missing = [], []
@@ -2821,32 +2845,6 @@ def _run_imagegen_flowbatch_once(cfg, pid_dir: Path, pid: int,
     repo = flowbatch_dir(cfg)
     job_path, names = prepare_flowbatch_job(cfg, pid_dir, pid, project_url,
                                             skip_motion=skip_motion)
-    # No stored project -> CREATE a fresh one (never adopt Flow's most recent).
-    # A stored project -> open it; if it is dead, strip it and create instead.
-    # Both are verified below: reusing a previous project is a hard failure.
-    stored, source = flow_project_url_for(cfg, pid, project_url)
-    report = run_flowbatch_prepare(cfg, pid_dir, job_path, log,
-                                   new_project=not stored)
-    if stored and not _usable_flow_project(report):
-        _safe_log(log, f"FlowBatch: the stored Flow project ({source}) is not "
-                       f"usable - creating a new one")
-        _strip_job_project_url(job_path)
-        report = run_flowbatch_prepare(cfg, pid_dir, job_path, log,
-                                       new_project=True)
-    _require_flow_project(report, had_stored=bool(stored))
-    _apply_prepare_report(cfg, pid_dir, pid, job_path, report, log)
-    gone = generated_refs_missing(report)
-    if gone and _regenerate_generated_refs(cfg, pid_dir, pid, gone, log, cancel):
-        # the new images carry new captions: rebuild the job and check again
-        job_path, names = prepare_flowbatch_job(cfg, pid_dir, pid, project_url,
-                                                skip_motion=skip_motion)
-        report = run_flowbatch_prepare(cfg, pid_dir, job_path, log,
-                                       new_project=False)
-        _apply_prepare_report(cfg, pid_dir, pid, job_path, report, log)
-        still = generated_refs_missing(report)
-        if still:
-            _safe_log(log, f"FlowBatch: {len(still)} generated reference(s) are "
-                           f"still not in the project: {', '.join(still[:6])}")
     tier = set_flowbatch_tier(cfg, cfg.renderly_upscale if upscale is None
                                   else upscale)
     from . import chrome_profile
@@ -2877,7 +2875,7 @@ def _run_imagegen_flowbatch_once(cfg, pid_dir: Path, pid: int,
                        + ("stop on first failure" if stop_on_failure
                           else "no failure guard")
                        + f", stop after {max_consecutive_failures} in a row")
-    # prefer whatever prepare learned, then the DB/job resolution
+    # none stored: `generate` creates the project itself
     resolved_url, source = flow_project_url_for(cfg, pid, project_url)
     if resolved_url:
         cmd += ["--project-url", resolved_url]
@@ -2887,7 +2885,8 @@ def _run_imagegen_flowbatch_once(cfg, pid_dir: Path, pid: int,
         _safe_log(log, f"FlowBatch: {len(names)} image(s), "
                        f"upscale tier {tier}")
         _safe_log(log, "$ " + " ".join(cmd))
-    proc_code, tail = _flowbatch_stream(cmd, repo, log, cancel)
+    proc_code, tail = _flowbatch_generate(cfg, pid, cmd, job_path, repo, log,
+                                          cancel)
     if proc_code != 0:
         text = " ".join(tail).lower()
         if THROTTLE_PATTERN.search(text):
