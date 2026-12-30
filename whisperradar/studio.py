@@ -6598,7 +6598,9 @@ def shotlist_type_faults(data: dict, profile) -> list[str]:
         files = by_type.get(code, [])
         if not ref or not files:
             continue
-        shown = [f for f in files if ref in refs_by_file.get(f, set())]
+        shown = [f for f in files
+                 if any(r == ref or r.startswith(ref + "_")
+                        for r in refs_by_file.get(f, set()))]
         n, h = len(files), len(shown)
         share = h * 100 / n
         label = spec.get("host_ref")
