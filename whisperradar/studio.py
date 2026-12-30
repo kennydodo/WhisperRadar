@@ -2170,22 +2170,26 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
         # never uploaded. Only valid in the project the refs were made in.
         if url and str(record["projectUrl"]) == url and record.get("titles"):
             job["refAssets"] = dict(record["titles"])
-    # Guard against Flow gallery prefix collisions (e.g. CH_JOE absent from
+    # Guard against Flow gallery CH_* prefix collisions (e.g. CH_JOE absent from
     # refAssets while CH_JOE_11 IS present — substring match picks the wrong age).
     _ra = job.get("refAssets") or {}
     if _ra:
         _collisions = []
         for _rk in registry:
-            if _rk in _ra:
+            if not str(_rk).startswith("CH_") or _rk in _ra:
                 continue
             _pref = [ak for ak in _ra if ak.startswith(_rk + "_")]
             if _pref:
                 _collisions.append(f"{_rk} vs {', '.join(_pref)}")
         if _collisions:
-            log.warning(
-                "FlowBatch: refAssets prefix-collision risk (ensure exact ref match in Flow): %s",
-                "; ".join(_collisions),
+            msg = (
+                "Blocked FlowBatch character-ref prefix collision (would attach wrong age/variant): "
+                + "; ".join(_collisions)
+                + ". Add the missing base CH_* ref to refAssets or rename the variant so it does not start with the base ID."
             )
+            log.error("FlowBatch BLOCKED: %s", msg)
+            _set_production_warning(cfg, pid, msg)
+            raise RuntimeError(msg)
     job_path = prodfiles.wpath(pid_dir, "flowbatch.json")
     job_path.write_text(json.dumps(job, indent=2, ensure_ascii=False) + "\n",
                         encoding="utf-8")

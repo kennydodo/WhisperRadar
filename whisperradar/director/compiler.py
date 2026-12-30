@@ -296,6 +296,11 @@ def compile_prompt(shot: dict, bible: dict, policy: ChannelPolicy, *,
                 bits.append(hands)
             if shot.get("wardrobe_override"):
                 bits.append(f"wearing {shot['wardrobe_override']}")
+            elif ch.get("default_wardrobe") and cam not in ("INSERT_DETAIL", "POV_HANDS"):
+                # Keep a compact locked wardrobe anchor (<=65 chars) so outfits never drift
+                w_short = str(ch["default_wardrobe"]).split(",")[0].strip()[:65].rstrip(" ,;:-")
+                if w_short:
+                    bits.append(f"wearing {w_short}")
             char_clauses.append(", ".join(bits))
 
     # 3. Location ref (routed to BG_*_CU / BG_*_MED crop for close/medium shots)

@@ -151,9 +151,15 @@ def run_director(
         all_chunk_shots.append(shots)
         last = shots[-1]
         running_scene = last["scene"]
+        active_cast = ", ".join(
+            f"{b['id']} ({b.get('side') or 'unspecified'})"
+            for b in (last.get("blocking") or [])
+            if isinstance(b, dict) and b.get("id")
+        )
         prev_summary = (
             f"Last shot ended at cues {last['cues']} in scene {last['scene']} "
             f"at {last.get('location')} ({last.get('camera_setup')}): {last.get('action')}"
+            + (f"\nACTIVE CAST IN SCENE (keep them present unless narration says they left): {active_cast}" if active_cast else "")
         )
         emit(f"  chunk {idx}/{len(chunks)}: {len(shots)} shots planned")
 

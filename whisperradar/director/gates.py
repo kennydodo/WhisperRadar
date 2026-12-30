@@ -197,11 +197,21 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
                     "use distinct slots (far-left, center-left, center, center-right, far-right)"
                 )
 
-        # Gate 15: Single-source figure overlay (no contradictory "no numbers" when overlay present)
-        if s.get("figure_overlay") and policy.figure_mode == "transparent_overlay":
+        # Gate 15: Single-source figure overlay + narration dollar completeness
+        if s.get("figure_overlay") and policy.figure_mode in ("transparent_overlay", "device_overlay"):
             fig = str(s["figure_overlay"])
             if fig not in prompt:
                 faults.append(f"{fname}: figure_overlay '{fig}' missing from compiled prompt")
+        elif policy.figure_mode in ("transparent_overlay", "device_overlay"):
+            rng_f = studio.cue_range(s.get("cues"))
+            if rng_f:
+                cue_txt = " ".join(str(by_cue[c].get("text") or "") for c in range(rng_f[0], rng_f[1] + 1) if c in by_cue)
+                spoken_dollars = re.findall(r"\$\d[\d,.]*(?:\s*(?:million|thousand|billion))?", cue_txt, re.I)
+                if spoken_dollars and not any(tok in prompt for tok in spoken_dollars):
+                    faults.append(
+                        f"{fname}: narration mentions {', '.join(spoken_dollars[:2])} "
+                        f"but figure_overlay is empty ({policy.figure_mode})"
+                    )
 
     # Gate 16: Channel shot types & visual density
     faults.extend(studio.shotlist_type_faults(shotlist, policy.profile))

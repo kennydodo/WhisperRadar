@@ -48,7 +48,7 @@ def _make_cues(count: int, dur_s: float = 4.0) -> list[dict]:
             "index": i,
             "start": f"{sh:02d}:{sm:02d}:{ss:02d},{sf:03d}",
             "end": f"{eh:02d}:{em:02d}:{es:02d},{ef:03d}",
-            "text": f"Sentence {i} happens at the table with $850.",
+            "text": f"Sentence {i} happens quietly at the table.",
         })
     return cues
 
@@ -321,6 +321,35 @@ class TestCompilerAndGates(unittest.TestCase):
         }
         faults = check_shotlist(sl, cues, policy, bible=bible, strict_opening=False)
         self.assertTrue(any("side pile-up" in f.lower() for f in faults))
+
+    def test_gate_flags_missing_spoken_dollar_figure(self):
+        policy = from_eff({"brief_device_overlay": 1}, raw_style="Flat style.")
+        bible = _sample_bible()
+        cues = [{"index": 1, "start": "00:00:00,000", "end": "00:00:04,000", "text": "He handed over $18,700."}]
+        sl = {
+            "style": "Flat style.",
+            "refs": {"CH_HERO": None},
+            "shots": [{"cues": "1", "asset": "S01_01_SCN_ZI.png", "scene": "S01", "motion": "ZI"}],
+            "images": [{
+                "file": "S01_01_SCN_ZI.png",
+                "refs": ["CH_HERO"],
+                "prompt": "Wide shot, eye-level. David (CH_HERO) on right side, seated, holding blank envelope.",
+            }],
+        }
+        faults = check_shotlist(sl, cues, policy, bible=bible, strict_opening=False)
+        self.assertTrue(any("$18,700" in f for f in faults))
+
+    def test_compiler_includes_compact_wardrobe_anchor(self):
+        policy = from_eff({"brief_motion": "zooms_only"}, raw_style="Flat style.")
+        bible = _sample_bible()
+        cues = _make_cues(1, dur_s=4.0)
+        sl = compile_shotlist([{
+            "cues": "1", "scene": 1, "type": "SCN", "motion": "ZI",
+            "camera_setup": "MCU_SINGLE", "location": "BG_KITCHEN", "zone": "right",
+            "blocking": [{"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "calm", "hands": ""}],
+            "props": [], "action": "David looks calmly across the table",
+        }], bible, policy, cues=cues)
+        self.assertIn("wearing slate-blue crew-neck t-shirt with chest pocket", sl["images"][0]["prompt"])
 
     def test_exterior_ref_prompt_has_no_beige_void_and_derived_edits_base(self):
         bible = _sample_bible()
