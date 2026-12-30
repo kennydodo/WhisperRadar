@@ -1117,25 +1117,74 @@
           {% if director_policy.animate_enabled %} &middot; Veo opening <b>{{ director_policy.animate_seconds }}s</b>{% endif %}
         </div>
         {% endif %}
-        <form class="row" method="post" action="/studio/{{ prod['id'] }}/director/run" style="gap:8px; align-items:center; flex-wrap:wrap"
+        <form id="director-form" method="post" action="/studio/{{ prod['id'] }}/director/run" style="display:flex; flex-direction:column; gap:10px"
               onsubmit="return wrConfirmSubmit(this, 'Run Flow Director? Pass 1 locks distinct silhouettes, wardrobes, and 180-deg set geography. Pass 2 breaks down real SRT cues. Pass 3 compiles budget-locked Google Flow prompts. Pass 4 runs all 18 gates.')">
-          <label>Transport
-            <select name="transport">
-              <option value="webchat">Web chat (z.ai / DeepSeek / ChatGPT)</option>
-              <option value="api" {{ 'selected' if llm_ready else '' }}>API provider</option>
-            </select>
-          </label>
-          <label>Chat site
-            <select name="writer">
-              <option value="zai">z.ai</option>
-              <option value="deepseek_writer">DeepSeek</option>
-              <option value="chatgpt">ChatGPT</option>
-            </select>
-          </label>
-          {% if providers %}{{ provider_select('shots') }}{% endif %}
-          <label title="Stops after Pass 1 (production_bible.json) so you can review characters, wardrobes, and set layouts before shot breakdown."><input type="checkbox" name="pause_after_bible" value="1"> Pause after Bible for review</label>
-          <button type="submit" class="green" {{ 'disabled' if job.running or not srt else '' }}>{{ 'Working...' if job.running else 'Plan with Flow Director' }}</button>
+          <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap">
+            <label style="display:flex; flex-direction:column; gap:4px; font-size:12px; margin:0">
+              <span class="muted">Transport</span>
+              <select name="transport" id="dir-transport" style="min-width:210px">
+                <option value="webchat" selected>Web chat (z.ai / DeepSeek / Claude / ChatGPT)</option>
+                <option value="api">API provider</option>
+              </select>
+            </label>
+            <label id="dir-webchat-wrap" style="display:flex; flex-direction:column; gap:4px; font-size:12px; margin:0">
+              <span class="muted">Chat site</span>
+              <select name="writer" id="dir-writer" style="min-width:190px">
+                <option value="zai">z.ai</option>
+                <option value="deepseek_writer">DeepSeek</option>
+                <option value="chatgpt">ChatGPT</option>
+              </select>
+            </label>
+            {% if providers %}
+            <label id="dir-api-wrap" style="display:none; flex-direction:column; gap:4px; font-size:12px; margin:0">
+              <span class="muted">API model</span>
+              {{ provider_select('shots') }}
+            </label>
+            {% endif %}
+          </div>
+          <div id="dir-webchat-opts" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:12px"></div>
+          <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap; padding-top:4px">
+            <button type="submit" class="green" {{ 'disabled' if job.running or not srt else '' }}>{{ 'Working...' if job.running else 'Plan with Flow Director' }}</button>
+            <label style="font-size:12px; margin:0; cursor:pointer" title="Stops after Pass 1 (production_bible.json) so you can review characters, wardrobes, and set layouts before shot breakdown."><input type="checkbox" name="pause_after_bible" value="1"> Pause after Bible for review</label>
+          </div>
         </form>
+        <script>
+          (function () {
+            var form = document.getElementById('director-form');
+            var sel = document.getElementById('dir-transport');
+            var wcWrap = document.getElementById('dir-webchat-wrap');
+            var apiWrap = document.getElementById('dir-api-wrap');
+            var wcOpts = document.getElementById('dir-webchat-opts');
+            function moveExtra() {
+              if (!wcOpts) return;
+              // Keep any site-specific controls injected by _webchat_extra.html neatly on Row 2
+              form.querySelectorAll('.wc-extra, [data-wc-extra]').forEach(function (el) {
+                if (el.parentNode !== wcOpts) wcOpts.appendChild(el);
+              });
+            }
+            function sync() {
+              var isApi = sel && sel.value === 'api';
+              if (wcWrap) wcWrap.style.display = isApi ? 'none' : 'flex';
+              if (wcOpts) wcOpts.style.display = isApi ? 'none' : 'flex';
+              if (apiWrap) {
+                apiWrap.style.display = isApi ? 'flex' : 'none';
+                apiWrap.querySelectorAll('select').forEach(function (s) { s.disabled = !isApi; });
+              }
+              if (wcWrap) {
+                wcWrap.querySelectorAll('select').forEach(function (s) { s.disabled = isApi; });
+              }
+              // Hide any sibling webchat model/thinking row injected next to Chat site
+              form.querySelectorAll('span.wc-opts, .wc-model-row').forEach(function (el) {
+                el.style.display = isApi ? 'none' : '';
+              });
+            }
+            if (sel) {
+              sel.addEventListener('change', sync);
+              setTimeout(function () { moveExtra(); sync(); }, 50);
+              sync();
+            }
+          })();
+        </script>
         {% if director_scorecard %}
         <div style="margin-top:10px; padding:8px 10px; border:1px solid var(--border); border-radius:6px; background:var(--panel); font-size:12px">
           <b>Pre-flight scorecard:</b>
