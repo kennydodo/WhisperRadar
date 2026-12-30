@@ -6821,11 +6821,17 @@ def create_app(cfg) -> Flask:
     @app.post("/studio/<int:pid>/images/delete")
     def studio_images_delete(pid):
         name = request.form.get("name") or ""
-        img_dir = studio.prod_dir(cfg, pid) / "images"
-        target = (img_dir / name).resolve()
-        if target.parent == img_dir.resolve() and target.is_file():
-            target.unlink()
+        studio.delete_image(studio.prod_dir(cfg, pid), name, keep=False)
         return _studio_url(pid, msg="Image removed")
+
+    @app.post("/studio/<int:pid>/images/delete-selected")
+    def studio_images_delete_selected(pid):
+        pdir = studio.prod_dir(cfg, pid)
+        count = sum(studio.delete_image(pdir, name, keep=True)
+                    for name in request.form.getlist("name"))
+        if not count:
+            return _studio_url(pid, error="No images selected")
+        return _studio_url(pid, msg=f"{count} image(s) moved to the deleted folder")
 
     @app.post("/studio/<int:pid>/merge/upload")
     def studio_merge_upload(pid):
