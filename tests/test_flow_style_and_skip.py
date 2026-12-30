@@ -75,8 +75,8 @@ class StyleAttachTests(unittest.TestCase):
             _write(Path(d), [("A1_ST.png", "short"),
                              ("A2_ZI.png", long_prompt)],
                    style="s" * 200, have=["A2_ZI.png"])
-            studio.prepare_flowbatch_job(_cfg(d), Path(d), 1)
-            self.assertNotIn("style", self._job(d))      # same as run one
+            with self.assertRaisesRegex(RuntimeError, "Visual style NOT attached"):
+                studio.prepare_flowbatch_job(_cfg(d), Path(d), 1)
 
     def test_falls_back_to_style_md(self):
         with wr_tmp.tempdir() as d:
@@ -94,8 +94,8 @@ class StyleAttachTests(unittest.TestCase):
             conn.commit()
             conn.close()
             _write(Path(d), [("A1_ST.png", "x" * 2300)], style="s" * 300)
-            studio.prepare_flowbatch_job(cfg, Path(d), pid)
-            self.assertNotIn("style", self._job(d))
+            with self.assertRaisesRegex(RuntimeError, "Visual style NOT attached"):
+                studio.prepare_flowbatch_job(cfg, Path(d), pid)
             conn = db.connect(cfg.db_path)
             warn = db.get_production(conn, pid)["warning"] or ""
             conn.close()

@@ -87,7 +87,8 @@ class WarningTests(unittest.TestCase):
             conn.close()
             _write(Path(d), [("A1_ST.png", "short"),
                              ("A2_ZI.png", "x" * 800)], style="s" * 1800)
-            studio.prepare_flowbatch_job(cfg, Path(d), pid)
+            with self.assertRaisesRegex(RuntimeError, "Visual style NOT attached"):
+                studio.prepare_flowbatch_job(cfg, Path(d), pid)
             conn = db.connect(cfg.db_path)
             warn = db.get_production(conn, pid)["warning"] or ""
             conn.close()
