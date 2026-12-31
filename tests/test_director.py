@@ -818,6 +818,129 @@ class TestRunnerEndToEnd(unittest.TestCase):
         self.assertIn("CH_HERO", p2)
         self.assertIn("LAST SHOT VISIBLE: CH_HERO", p2)
 
+    def test_extras_policy_crowd_size_continuity_and_full_anti_clone(self):
+        bible = _sample_bible()
+        bible["characters"]["CH_HERO"]["hair"] = "short brown hair"
+        bible["characters"]["CH_NEIGHBOR"]["hair"] = "dark receding hair"
+        bible["characters"]["CH_JOANNE"] = {
+            "name": "Joanne", "era": "present",
+            "hair": "silver bob", "default_wardrobe": "burgundy blazer over cream blouse",
+        }
+        cues = _make_cues(2, dur_s=4.0)
+        rich_policy = from_eff({"brief_motion": "zooms_only"}, density="rich", raw_style="Flat style.")
+        minimal_policy = from_eff({"brief_motion": "zooms_only"}, density="minimal", raw_style="Flat style.")
+
+        # 1. Anti-clone covers ALL 3 characters (including Joanne's silver bob & burgundy blazer)
+        sl3 = compile_shotlist([
+            {
+                "cues": "1", "scene": 1, "type": "SCN", "motion": "ZO",
+                "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [
+                    {"id": "CH_NEIGHBOR", "side": "left", "posture": "seated", "expression": "", "hands": ""},
+                    {"id": "CH_HERO", "side": "center", "posture": "seated", "expression": "", "hands": ""},
+                    {"id": "CH_JOANNE", "side": "right", "posture": "seated", "expression": "", "hands": ""},
+                ],
+                "crowd": "three employees seated facing front",
+                "props": [], "action": "Group meets at the table",
+            },
+            {
+                "cues": "2", "scene": 1, "type": "SCN", "motion": "ZI",
+                "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [
+                    {"id": "CH_NEIGHBOR", "side": "left", "posture": "seated", "expression": "", "hands": ""},
+                    {"id": "CH_HERO", "side": "center", "posture": "seated", "expression": "", "hands": ""},
+                    {"id": "CH_JOANNE", "side": "right", "posture": "seated", "expression": "", "hands": ""},
+                ],
+                "crowd": "20 employees seated facing front",
+                "props": [], "action": "Group continues meeting",
+            },
+        ], bible, rich_policy, cues=cues)
+        p0 = sl3["images"][0]["prompt"].lower()
+        self.assertIn("silver bob", p0)
+        self.assertIn("burgundy blazer", p0)
+
+        # 2. Crowd size jump from 3 -> 20 without arrival/departure MUST fail Gate 7b
+        jump_faults = check_shotlist(sl3, cues, rich_policy, bible=bible, strict_opening=False)
+        self.assertTrue(
+            any("crowd size changed from 3" in f and "to 20" in f for f in jump_faults),
+            jump_faults,
+        )
+
+        # 3. Minimal policy (extras=False) MUST reject 20 background employees (Gate 8d)
+        min_faults = check_shotlist(sl3, cues, minimal_policy, bible=bible, strict_opening=False)
+        self.assertTrue(
+            any("background extras/crowd not allowed" in f for f in min_faults),
+            min_faults,
+        )
+
+        # 4. Named actors described as "Two colleagues talk quietly" must NOT trigger extras fault
+        two_sl = compile_shotlist([
+            {
+                "cues": "1", "scene": 1, "type": "SCN", "motion": "ZI",
+                "camera_setup": "TWO_SHOT_MEDIUM", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [
+                    {"id": "CH_NEIGHBOR", "side": "left", "posture": "standing", "expression": "", "hands": ""},
+                    {"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "", "hands": ""},
+                ],
+                "props": [], "action": "Two colleagues talk quietly beside the counter",
+            },
+        ], bible, minimal_policy, cues=cues)
+        two_faults = check_shotlist(two_sl, cues, minimal_policy, bible=bible, strict_opening=False)
+        self.assertFalse(any("background extras/crowd not allowed" in f for f in two_faults), two_faults)
+
+        # 5. Legitimate crowd arrival via crowd_change MUST survive normalize_shot + compile_shotlist + Gate 7b
+        from whisperradar.director.breakdown import normalize_shot
+        s1 = normalize_shot({
+            "cues": "1", "scene": 1, "type": "SCN", "motion": "ZO",
+            "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+            "blocking": [{"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "", "hands": ""}],
+            "crowd": "three employees seated facing front",
+            "action": "David waits as the room fills",
+        })
+        s2 = normalize_shot({
+            "cues": "2", "scene": 1, "type": "SCN", "motion": "ZI",
+            "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+            "blocking": [{"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "", "hands": ""}],
+            "crowd": "20 employees seated facing front",
+            "crowd_change": "employees arrive for the town hall",
+            "action": "David begins speaking to the full room",
+        })
+        self.assertEqual(s2["crowd_change"], "employees arrive for the town hall")
+        arr_sl = compile_shotlist([s1, s2], bible, rich_policy, cues=cues)
+        self.assertEqual(arr_sl["shots"][1]["crowd_change"], "employees arrive for the town hall")
+        arr_faults = check_shotlist(arr_sl, cues, rich_policy, bible=bible, strict_opening=False)
+        self.assertFalse(any("crowd size changed" in f for f in arr_faults), arr_faults)
+
+        # 6. Explained state transitions: empty -> present AND present -> empty (Gate 7b & 7c reset)
+        t_cues = _make_cues(3, dur_s=4.0)
+        trans_sl = compile_shotlist([
+            {
+                "cues": "1", "scene": 1, "type": "SCN", "motion": "ZO",
+                "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [{"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "", "hands": ""}],
+                "crowd": "none",
+                "action": "David stands in the empty room before the meeting",
+            },
+            {
+                "cues": "2", "scene": 1, "type": "SCN", "motion": "ZI",
+                "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [{"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "", "hands": ""}],
+                "crowd": "eight employees seated facing front",
+                "crowd_change": "employees arrive and take their seats",
+                "action": "David greets the seated audience",
+            },
+            {
+                "cues": "3", "scene": 1, "type": "SCN", "motion": "ZO",
+                "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [{"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "", "hands": ""}],
+                "crowd": "none",
+                "crowd_change": "audience files out after the meeting",
+                "action": "David stands alone again after everyone leaves",
+            },
+        ], bible, rich_policy, cues=t_cues)
+        trans_faults = check_shotlist(trans_sl, t_cues, rich_policy, bible=bible, strict_opening=False)
+        self.assertFalse(any("crowd state" in f or "inconsistent background crowd" in f for f in trans_faults), trans_faults)
+
 
 if __name__ == "__main__":
     unittest.main()

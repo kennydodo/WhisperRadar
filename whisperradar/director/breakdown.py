@@ -128,6 +128,7 @@ SHOT_SCHEMA = """{
       "props": ["OBJ_ENVELOPE"],
       "action": "Neighbor leans forward across the oak table holding the blank envelope toward Hero",
       "crowd": null,
+      "crowd_change": null,
       "crowd_visible": null,
       "screen_lock": null,
       "figure_overlay": "$18,700",
@@ -357,6 +358,14 @@ def normalize_shot(raw: dict, *, default_scene: int = 1, policy: ChannelPolicy |
     cv_raw = raw.get("crowd_visible")
     crowd_visible = cv_raw if isinstance(cv_raw, bool) else None
 
+    cc_raw = raw.get("crowd_change")
+    if isinstance(cc_raw, bool):
+        crowd_change = cc_raw if cc_raw else None
+    elif cc_raw not in (None, "", "null"):
+        crowd_change = re.sub(r"\s+", " ", str(cc_raw)).strip() or None
+    else:
+        crowd_change = None
+
     shot = {
         "cues": cues_str,
         "scene": scene,
@@ -374,6 +383,7 @@ def normalize_shot(raw: dict, *, default_scene: int = 1, policy: ChannelPolicy |
         "props": props,
         "action": re.sub(r"\s+", " ", str(raw.get("action") or "")).strip(),
         "crowd": re.sub(r"\s+", " ", str(raw.get("crowd") or "")).strip() or None,
+        "crowd_change": crowd_change,
         "crowd_visible": crowd_visible,
         "screen_lock": re.sub(r"\s+", " ", str(raw.get("screen_lock") or "")).strip() or None,
         "figure_overlay": str(raw.get("figure_overlay")).strip() if raw.get("figure_overlay") not in (None, "", "null") else None,

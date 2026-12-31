@@ -191,21 +191,22 @@ _SCREEN_CAMERAS = ("WIDE_MASTER", "TWO_SHOT_MEDIUM", "OTS_LEFT_TO_RIGHT", "OTS_R
 
 
 def _anti_clone_clause(char_ids: list[str], chars_bible: dict) -> str:
-    """Build a short anti-clone exclusion for background extras from attached CH_* refs."""
+    """Build an anti-clone exclusion covering EVERY attached CH_* character."""
     traits: list[str] = []
+    seen_low: set[str] = set()
     for cid in char_ids:
         ch = chars_bible.get(cid) or {}
-        ward = str(ch.get("default_wardrobe") or "").split(",")[0].strip()[:40].rstrip(" ,;:-")
-        hair = str(ch.get("hair") or "").split(",")[0].strip()[:30].rstrip(" ,;:-")
+        ward = str(ch.get("default_wardrobe") or "").split(",")[0].strip()[:30].rstrip(" ,;:-")
+        hair = str(ch.get("hair") or "").split(",")[0].strip()[:26].rstrip(" ,;:-")
         for t in (hair, ward):
-            if t and t.lower() not in [x.lower() for x in traits]:
+            low = t.lower()
+            if t and low not in seen_low:
+                seen_low.add(low)
                 traits.append(t)
-        if len(traits) >= 4:
-            break
     if traits:
         return (
             "Extras in varied plain clothes, softly out of focus, none looking at camera; "
-            f"no extra shares {', '.join(traits[:4])}."
+            f"no extra shares {', '.join(traits)}."
         )
     return "Extras in varied plain clothes, softly out of focus, none resembling main characters or looking at camera."
 
@@ -577,6 +578,8 @@ def compile_shotlist(shots: list[dict], bible: dict, policy: ChannelPolicy, *,
             shot_obj["figure_overlay"] = s_eff["figure_overlay"]
         if s_eff.get("crowd"):
             shot_obj["crowd"] = s_eff["crowd"]
+        if s_eff.get("crowd_change"):
+            shot_obj["crowd_change"] = s_eff["crowd_change"]
         if isinstance(s_eff.get("crowd_visible"), bool):
             shot_obj["crowd_visible"] = s_eff["crowd_visible"]
         if s_eff.get("screen_lock"):

@@ -37,11 +37,48 @@ _TIGHT_CROWD_CONFLICT = re.compile(
     re.I,
 )
 _TWO_SHOT_RE = re.compile(r"\btwo[\s-]shot\b", re.I)
-_PROMPT_CROWD_RE = re.compile(
-    r"\bbackground\s+crowd:|\bbackground:\s*(?:six|five|four|seven|eight|several|multiple|\d+)\b|"
-    r"\bleadership-team\s+members\b|\bseated\s+executives\b|\bexecutives\s+listen\b",
+_NUM_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+}
+_CROWD_COUNT_RE = re.compile(
+    r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty)\s+"
+    r"(?:(?:background|seated|adult|standing|blurred|plain-clothes)\s+){0,2}"
+    r"(?:employees|people|workers|executives|extras|audience|staff|members|guests|coworkers|colleagues)\b",
     re.I,
 )
+_CROWD_CLAUSE_RE = re.compile(
+    r"\b(?:softly\s+blurred\s+)?background\s+crowd:\s*([^.]+)|\bbackground:\s*([^.]+)",
+    re.I,
+)
+_PROMPT_CROWD_RE = re.compile(
+    r"\bbackground\s+crowd:|\bsoftly\s+blurred\s+background\s+crowd:|"
+    r"\bbackground:\s*(?:six|five|four|seven|eight|several|multiple|\d+)\b|"
+    r"\bleadership-team\s+members\b|\bseated\s+executives\b|\bexecutives\s+listen\b|"
+    r"\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty)\s+"
+    r"(?:background|extras|audience)\s+"
+    r"(?:employees|people|workers|executives|extras|audience|staff|members|guests|coworkers|colleagues)\b",
+    re.I,
+)
+
+
+def _extract_crowd_count(text: str) -> int | None:
+    m = _CROWD_COUNT_RE.search(text or "")
+    if not m:
+        return None
+    tok = m.group(1).lower()
+    if tok.isdigit():
+        return int(tok)
+    return _NUM_WORDS.get(tok)
+
+
+def _extract_prompt_crowd_count(prompt: str) -> int | None:
+    """Only inspect explicit Background:/Background crowd: clauses, never general action prose."""
+    m = _CROWD_CLAUSE_RE.search(prompt or "")
+    if not m:
+        return None
+    return _extract_crowd_count(m.group(1) or m.group(2) or "")
 _ROOM_CROWD_CAMERAS = ("WIDE_MASTER", "OTS_LEFT_TO_RIGHT", "OTS_RIGHT_TO_LEFT", "HIGH_ANGLE_SURVEY")
 
 
@@ -127,8 +164,9 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
 
     # Gates 7-15: Per-image prompt & ref checks
     seen_sides: dict[tuple[str, str], str] = {}
-    seen_crowd_state: dict[tuple[str, str], tuple[str, str]] = {}
-    prompt_crowd_by_scene: dict[tuple[str, str], tuple[list[str], list[str]]] = {}
+    seen_crowd_state: dict[tuple[str, str], tuple[str, int | None, str]] = {}
+    crowd_segment_by_scene: dict[tuple[str, str], int] = {}
+    prompt_crowd_by_scene: dict[tuple[str, str, int], tuple[list[str], list[str]]] = {}
     scene_participants: dict[tuple[str, str], set[str]] = {}
     for s in shots:
         fname = str(s.get("asset") or "")
@@ -141,18 +179,45 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
         if _CENTER_SIDE_CONFLICT.search(prompt):
             faults.append(f"{fname}: contradictory positioning ('centered' + left/right side)")
 
-        # Gate 7b: Scene-level crowd state consistency (room audience present vs empty)
+        # Gate 7b: Scene-level crowd state & headcount continuity (room audience present vs empty)
         crowd_raw = str(s.get("crowd") or "").strip().lower()
         sc_loc_key = (str(s.get("scene") or ""), str(s.get("location") or ""))
-        if crowd_raw and sc_loc_key[0] and sc_loc_key[1]:
-            c_state = "empty" if crowd_raw in ("none", "empty", "no crowd", "no audience") else "present"
-            if sc_loc_key in seen_crowd_state and seen_crowd_state[sc_loc_key][0] != c_state:
-                faults.append(
-                    f"{fname}: crowd state '{c_state}' conflicts with {seen_crowd_state[sc_loc_key][1]} "
-                    f"('{seen_crowd_state[sc_loc_key][0]}') in {sc_loc_key[0]}/{sc_loc_key[1]}"
-                )
+        crowd_is_empty = crowd_raw in ("none", "empty", "no crowd", "no audience")
+        has_crowd_change = bool(s.get("crowd_change") or s.get("entries") or s.get("exits"))
+        c_count = None
+        if crowd_raw and not crowd_is_empty:
+            c_count = _extract_crowd_count(crowd_raw)
+        if c_count is None:
+            c_count = _extract_prompt_crowd_count(prompt)
+        if sc_loc_key[0] and sc_loc_key[1] and has_crowd_change:
+            crowd_segment_by_scene[sc_loc_key] = crowd_segment_by_scene.get(sc_loc_key, 0) + 1
+        if sc_loc_key[0] and sc_loc_key[1] and (crowd_raw or c_count is not None):
+            c_state = "empty" if crowd_is_empty else "present"
+            if sc_loc_key in seen_crowd_state:
+                prev_state, prev_count, prev_fname = seen_crowd_state[sc_loc_key]
+                if prev_state != c_state:
+                    if has_crowd_change:
+                        seen_crowd_state[sc_loc_key] = (c_state, c_count, fname)
+                    else:
+                        faults.append(
+                            f"{fname}: crowd state '{c_state}' conflicts with {prev_fname} "
+                            f"('{prev_state}') in {sc_loc_key[0]}/{sc_loc_key[1]}"
+                        )
+                elif (
+                    c_state == "present"
+                    and prev_count is not None
+                    and c_count is not None
+                    and c_count != prev_count
+                    and not has_crowd_change
+                ):
+                    faults.append(
+                        f"{fname}: crowd size changed from {prev_count} ({prev_fname}) to {c_count} "
+                        f"in {sc_loc_key[0]}/{sc_loc_key[1]} without an arrival/departure"
+                    )
+                elif c_count is not None and (prev_count is None or has_crowd_change):
+                    seen_crowd_state[sc_loc_key] = (c_state, c_count, fname)
             else:
-                seen_crowd_state.setdefault(sc_loc_key, (c_state, fname))
+                seen_crowd_state[sc_loc_key] = (c_state, c_count, fname)
             if c_state == "empty" and s.get("crowd_visible") is True:
                 faults.append(f"{fname}: crowd_visible is true but scene crowd is '{c_state}'")
         if (
@@ -160,7 +225,9 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
             and str(s.get("camera_setup") or "") in _ROOM_CROWD_CAMERAS
             and s.get("crowd_visible") is not False
         ):
-            with_c, without_c = prompt_crowd_by_scene.setdefault(sc_loc_key, ([], []))
+            seg_idx = crowd_segment_by_scene.get(sc_loc_key, 0)
+            seg_key = (sc_loc_key[0], sc_loc_key[1], seg_idx)
+            with_c, without_c = prompt_crowd_by_scene.setdefault(seg_key, ([], []))
             if _PROMPT_CROWD_RE.search(prompt):
                 with_c.append(fname)
             else:
@@ -255,6 +322,16 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
                 faults.append(
                     f"{fname}: {len(fg_chars)} foreground character(s) exceeds visual_density "
                     f"'{policy.visual_density}' limit of {max_fg} (replan or split shot)"
+                )
+
+        # Gate 8d: Enforce policy extras allowance (no background crowd when extras=False)
+        if not policy.density_limits.get("extras", True):
+            has_extras_meta = bool(crowd_raw and not crowd_is_empty)
+            has_extras_prompt = bool(_PROMPT_CROWD_RE.search(prompt))
+            if has_extras_meta or has_extras_prompt:
+                faults.append(
+                    f"{fname}: background extras/crowd not allowed under visual_density "
+                    f"'{policy.visual_density}' (extras=False)"
                 )
 
         # Gate 9: Ref completeness & tag binding + <= 10 refs max
@@ -354,8 +431,8 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
                 if hits < max(1, (len(act_words) + 1) // 2):
                     faults.append(f"{fname}: narrated action missing from compiled prompt (budget trim likely dropped it)")
 
-    # Gate 7c: Catch prompt-level crowd pop-in/pop-out inside the same (scene, location)
-    for (sc_id, loc_id), (with_c, without_c) in prompt_crowd_by_scene.items():
+    # Gate 7c: Catch prompt-level crowd pop-in/pop-out inside the same (scene, location) segment
+    for (sc_id, loc_id, _seg), (with_c, without_c) in prompt_crowd_by_scene.items():
         if with_c and without_c:
             faults.append(
                 f"{sc_id}/{loc_id}: inconsistent background crowd across room shots — "
