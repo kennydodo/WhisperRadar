@@ -118,11 +118,18 @@ SHOT_SCHEMA = """{
       "zone": "center",
       "status": "actual",
       "blocking": [
-        {"id": "CH_NEIGHBOR", "side": "left", "posture": "seated", "expression": "hesitant", "hands": "holding closed white envelope in left hand"},
-        {"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "calm, attentive", "hands": "resting hands beside ceramic mug on left"}
+        {"id": "CH_NEIGHBOR", "side": "left", "depth": "midground", "posture": "seated", "expression": "hesitant", "hands": "holding closed white envelope in left hand"},
+        {"id": "CH_HERO", "side": "right", "depth": "midground", "posture": "seated", "expression": "calm, attentive", "hands": "resting hands beside ceramic mug on left"}
       ],
+      "scene_cast": ["CH_NEIGHBOR", "CH_HERO"],
+      "offscreen": [],
+      "entries": [],
+      "exits": [],
       "props": ["OBJ_ENVELOPE"],
       "action": "Neighbor leans forward across the oak table holding the blank envelope toward Hero",
+      "crowd": null,
+      "crowd_visible": null,
+      "screen_lock": null,
       "figure_overlay": "$18,700",
       "transition": null,
       "land": null,
@@ -190,13 +197,40 @@ def breakdown_prompt(chunk: list[dict], bible: dict, policy: ChannelPolicy, *,
         "- `blocking`: list every character visibly in frame with exact `id`, DISTINCT `side` "
         "(choose from: far-left | left | center-left | center | center-right | right | far-right — "
         "NEVER pile two or more characters onto the exact same side slot in a group shot!), "
+        "optional `depth` (`foreground` | `midground` | `background` — REQUIRED whenever characters "
+        "occupy different planes, such as OTS foreground shoulder vs across-the-room presenters), "
         "exact `posture` matching the narration ('seated' vs 'standing' vs 'walking'), brief "
         "`expression`, and `hands` (what is in left/right hand).\n"
-        "- STRICT PRESENCE & CONTINUITY: ONLY cast a character if the narration for those cues "
-        "physically puts them in that room/moment. Never put an unintroduced character in the scene "
-        "(e.g. a coworker before they are introduced), never invent active tasks for a background "
-        "coworker when the narration says the protagonist works alone, and KEEP everyone present "
-        "throughout a continuous meeting unless the narration says they left.\n"
+        "- DEPTH, OFFSCREEN & OTS STAGING: Establish one consistent room layout and match each camera "
+        "setup to it. Keep non-wide shots focused on 1-2 visible subjects with a clean depth plane "
+        "instead of packing 3+ named characters and props into every frame. Omit offscreen characters "
+        "from `blocking` (e.g., omit the protagonist from presenter-only shots rather than crowding "
+        "them onto the stage). On `OTS_LEFT_TO_RIGHT` / `OTS_RIGHT_TO_LEFT`, the over-the-shoulder "
+        "character appears ONCE with `depth: \"foreground\"` and is never repeated in the background. "
+        "On `MCU_SINGLE` / `CU_REACTION` / `INSERT_DETAIL`, never demand foreground/midground crowds "
+        "or full rooms, and respect what is physically behind the character (e.g., back wall behind "
+        "someone standing against the back wall).\n"
+        "- `crowd`: optional short phrase for the room's consistent audience/extras state (e.g., "
+        "'seated employees facing the front podium' or 'none' if empty). Keep it consistent across "
+        "every shot in the same scene and location so an audience never vanishes mid-meeting.\n"
+        "- `crowd_visible`: optional boolean (`true` / `false` / `null`) stating whether that room's "
+        "audience is actually visible from THIS camera angle. Set `false` when facing the back wall or "
+        "shooting away from the audience — the audience stays in the room, just outside this frame.\n"
+        "- `screen_lock`: optional short phrase whenever a projection screen, whiteboard, map, or "
+        "slide appears across multiple shots in a scene (e.g., 'map of Ohio and Indiana with red "
+        "route lines'). Keep the exact same phrase across the scene so Flow never swaps slide art.\n"
+        "- SCENE PRESENCE vs SHOT VISIBILITY (keep them strictly separate):\n"
+        "  - `scene_cast`: ALL named characters physically present in this continuing room/event "
+        "(keep them in `scene_cast` until the narration supports a departure; update via `entries` / `exits`).\n"
+        "  - `blocking`: ONLY the characters visible in THIS camera frame (keep non-wide shots focused "
+        "on 1-2 visible subjects with a clean depth plane; never force everyone into every shot).\n"
+        "  - `offscreen`: participants from `scene_cast` who remain in the room but are outside this "
+        "camera view (e.g., protagonist offscreen in a presenter-only shot). Never attach their refs.\n"
+        "  - `entries` / `exits`: IDs who just entered or left the scene on these cues (empty list otherwise).\n"
+        "- STRICT PRESENCE & CONTINUITY: ONLY place a character in `scene_cast` if the narration puts "
+        "them in that room/moment. Never put an unintroduced character in the scene, never invent active "
+        "tasks for a background coworker when the narration says the protagonist works alone, and do NOT "
+        "silently drop a participant between wide shots without putting them in `offscreen` or `exits`.\n"
         "- MONTAGES: when narration spans multiple places or life stages (e.g. 'college, first "
         "apartment, every desk'), split them across distinct shots/locations instead of collapsing "
         "the montage into a single office.\n"
@@ -291,18 +325,37 @@ def normalize_shot(raw: dict, *, default_scene: int = 1, policy: ChannelPolicy |
         side = str(b.get("side") or "").strip().lower()
         if side not in ("far-left", "left", "center-left", "center", "center-right", "right", "far-right"):
             side = ""
-        blocking.append({
+        depth = str(b.get("depth") or "").strip().lower()
+        if depth not in ("foreground", "midground", "background"):
+            depth = ""
+        entry = {
             "id": cid,
             "side": side,
             "posture": str(b.get("posture") or "").strip().lower(),
             "expression": str(b.get("expression") or "").strip(),
             "hands": str(b.get("hands") or "").strip(),
-        })
+        }
+        if depth:
+            entry["depth"] = depth
+        blocking.append(entry)
 
     props = [str(p).strip() for p in (raw.get("props") or []) if str(p).strip()]
     zone = str(raw.get("zone") or "center").strip().lower()
     if zone not in ("left", "center", "right"):
         zone = "center"
+
+    def _id_list(val) -> list[str]:
+        if not isinstance(val, list):
+            return []
+        out_ids: list[str] = []
+        for item in val:
+            s_id = str(item.get("id") if isinstance(item, dict) else item or "").strip()
+            if s_id and s_id not in out_ids:
+                out_ids.append(s_id)
+        return out_ids
+
+    cv_raw = raw.get("crowd_visible")
+    crowd_visible = cv_raw if isinstance(cv_raw, bool) else None
 
     shot = {
         "cues": cues_str,
@@ -314,8 +367,15 @@ def normalize_shot(raw: dict, *, default_scene: int = 1, policy: ChannelPolicy |
         "zone": zone,
         "status": str(raw.get("status") or "actual").strip().lower() or "actual",
         "blocking": blocking,
+        "scene_cast": _id_list(raw.get("scene_cast")),
+        "offscreen": _id_list(raw.get("offscreen")),
+        "entries": _id_list(raw.get("entries")),
+        "exits": _id_list(raw.get("exits")),
         "props": props,
         "action": re.sub(r"\s+", " ", str(raw.get("action") or "")).strip(),
+        "crowd": re.sub(r"\s+", " ", str(raw.get("crowd") or "")).strip() or None,
+        "crowd_visible": crowd_visible,
+        "screen_lock": re.sub(r"\s+", " ", str(raw.get("screen_lock") or "")).strip() or None,
         "figure_overlay": str(raw.get("figure_overlay")).strip() if raw.get("figure_overlay") not in (None, "", "null") else None,
         "transition": str(raw.get("transition")).strip().upper() if raw.get("transition") not in (None, "", "null") else None,
         "land": int(raw["land"]) if isinstance(raw.get("land"), (int, float)) and not isinstance(raw.get("land"), bool) else None,

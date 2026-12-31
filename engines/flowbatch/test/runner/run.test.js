@@ -162,11 +162,16 @@ test('multiple results get numeric suffixes', async (t) => {
 });
 
 test('the --delay option replaces the configured gap between items', async (t) => {
-  const makeOk = () =>
-    makeDriver({
-      waitForNewAssets: async () => ({ added: [{ key: 'k1', index: 0 }], selector: 'grid' }),
-      fetchAssetBytes: async () => JPG,
+  const makeOk = () => {
+    let n = 0;
+    return makeDriver({
+      waitForNewAssets: async () => {
+        n += 1;
+        return { added: [{ key: `k${n}`, index: 0 }], selector: 'grid' };
+      },
+      fetchAssetBytes: async () => Buffer.concat([JPG, Buffer.from([n])]),
     });
+  };
   const timed = async (settings, options) => {
     const start = Date.now();
     await runFixture(t, { items: [item('A1'), item('A2')], driver: makeOk(), settings, options });

@@ -1032,6 +1032,12 @@ export class FlowDriver {
    * asset when the project holds similarly named files.
    */
   async attachExistingAsset(name, { strict = false, unique = false } = {}) {
+    // A character ID must never fall back to a partial-name/first-search hit.
+    // CH_JOE_11 and CH_JOE_50S are different identities from CH_JOE.
+    if (/^CH_/i.test(String(name))) {
+      strict = true;
+      unique = true;
+    }
     await this.openAssetLibrary();
     const search = await this.find('assetPickerSearch', { timeout: 6000 });
     await search.locator.fill('');
@@ -1344,8 +1350,8 @@ export class FlowDriver {
       // project no longer holds it.
       if (ref.assetName) {
         const attached =
-          (await this.attachExistingAsset(ref.assetName, { strict: true })) ||
-          (await this.attachExistingAsset(ref.name, { strict: true }));
+          (await this.attachExistingAsset(ref.assetName, { strict: true, unique: /^CH_/i.test(ref.name) })) ||
+          (await this.attachExistingAsset(ref.name, { strict: true, unique: /^CH_/i.test(ref.name) }));
         if (attached) {
           log.debug(`Attached generated reference "${ref.name}" (asset "${ref.assetName}").`);
         } else if (ref.path) {

@@ -134,21 +134,42 @@ def _crop_variant_name(base_bg: str, camera_setup: str, zone: str) -> str:
     return base_bg
 
 
-def _figure_clause(shot: dict, policy: ChannelPolicy, is_animated: bool) -> str:
+_DISPLAY_BLANK_RE = re.compile(
+    r"\bblank\s+(?=(?:[a-z0-9-]+\s+){0,3}(?:projection\s+screen|screen|whiteboard|monitor|display|board|slide|tv)\b)",
+    re.I,
+)
+
+
+def _reconcile_display_furniture(text: str) -> str:
+    """Strip 'blank' when modifying a display noun while keeping its physical design and position."""
+    return re.sub(r"\s{2,}", " ", _DISPLAY_BLANK_RE.sub("", text)).strip()
+
+
+def _figure_clause(shot: dict, policy: ChannelPolicy, is_animated: bool, *,
+                   has_screen_lock: bool = False) -> str:
     if is_animated:
         return "No readable text, numbers, labels, signs, or screen text anywhere."
     mode = policy.figure_mode
     fig = (shot.get("figure_overlay") or "").strip()
     if mode == "transparent_overlay":
         if fig:
+            blank = (
+                "Unrelated papers, receipts, envelopes, signs, and phone screens remain blank."
+                if has_screen_lock
+                else "Documents, receipts, envelopes, signs, and phone screens are completely blank."
+            )
             return (
-                f"Documents, receipts, envelopes, signs, and phone screens are completely blank. "
+                f"{blank} "
                 f"Display the exact figure {fig} once as large white numerals with a thin dark "
                 f"outline on a fully transparent background (no box or panel), lower-center, "
                 f"clear of faces and hands."
             )
+        if has_screen_lock:
+            return "No extra readable text or labels on unrelated papers, envelopes, signs, or phone screens."
         return "No readable text, numbers, or labels on papers, envelopes, signs, or screens."
     if mode == "renderer_overlay":
+        if has_screen_lock:
+            return "No readable text, numbers, labels, logos, or signage on unrelated surfaces."
         return "No readable text, numbers, labels, logos, or signage anywhere in the image."
     if mode == "device_overlay":
         if fig:
@@ -156,11 +177,37 @@ def _figure_clause(shot: dict, policy: ChannelPolicy, is_animated: bool) -> str:
                 f"Papers, receipts, and signs are blank; show {fig} only on a visible device screen "
                 f"or as a small neutral overlay beside a turned-away screen."
             )
+        if has_screen_lock:
+            return "Unrelated papers, receipts, signs, and phone screens remain blank with no extra readable text."
         return "Papers, receipts, signs, and screens remain blank with no readable text."
+    if has_screen_lock:
+        return "No readable text, numbers, labels, or signage on unrelated surfaces."
     return "No readable text, numbers, labels, or signage anywhere in the image."
 
 
 _VALID_SIDES = ("far-left", "left", "center-left", "center", "center-right", "right", "far-right")
+_CROWD_CAMERAS = ("WIDE_MASTER", "OTS_LEFT_TO_RIGHT", "OTS_RIGHT_TO_LEFT", "HIGH_ANGLE_SURVEY")
+_SCREEN_CAMERAS = ("WIDE_MASTER", "TWO_SHOT_MEDIUM", "OTS_LEFT_TO_RIGHT", "OTS_RIGHT_TO_LEFT")
+
+
+def _anti_clone_clause(char_ids: list[str], chars_bible: dict) -> str:
+    """Build a short anti-clone exclusion for background extras from attached CH_* refs."""
+    traits: list[str] = []
+    for cid in char_ids:
+        ch = chars_bible.get(cid) or {}
+        ward = str(ch.get("default_wardrobe") or "").split(",")[0].strip()[:40].rstrip(" ,;:-")
+        hair = str(ch.get("hair") or "").split(",")[0].strip()[:30].rstrip(" ,;:-")
+        for t in (hair, ward):
+            if t and t.lower() not in [x.lower() for x in traits]:
+                traits.append(t)
+        if len(traits) >= 4:
+            break
+    if traits:
+        return (
+            "Extras in varied plain clothes, softly out of focus, none looking at camera; "
+            f"no extra shares {', '.join(traits[:4])}."
+        )
+    return "Extras in varied plain clothes, softly out of focus, none resembling main characters or looking at camera."
 
 
 def _resolved_side(ch_entry: dict, ch_id: str, loc: dict | None, n_chars: int) -> str:
@@ -293,14 +340,21 @@ def compile_prompt(shot: dict, bible: dict, policy: ChannelPolicy, *,
             ch = chars_bible.get(cid) or {}
             cname = ch.get("name") or cid.replace("CH_", "").replace("_", " ").title()
             side = _resolved_side(b, cid, loc, n_chars)
+            depth = str(b.get("depth") or "").strip().lower()
+            if depth not in ("foreground", "midground", "background"):
+                depth = ""
             posture = b.get("posture") or ""
             expr = b.get("expression") or ""
             hands = b.get("hands") or ""
-            bits = [
-                f"{cname} ({cid}) on {side} side"
-                if side != "center"
-                else f"{cname} ({cid}) center frame"
-            ]
+            if side != "center":
+                pos = f"{cname} ({cid}) on {side} side"
+            else:
+                pos = f"{cname} ({cid}) center frame"
+            if depth:
+                pos += f" in {depth}"
+                if depth == "foreground" and cam in ("OTS_LEFT_TO_RIGHT", "OTS_RIGHT_TO_LEFT"):
+                    pos += " (appears once only, over-the-shoulder foreground, not in background)"
+            bits = [pos]
             if posture:
                 bits.append(posture)
             if expr:
@@ -308,13 +362,24 @@ def compile_prompt(shot: dict, bible: dict, policy: ChannelPolicy, *,
             if hands:
                 bits.append(hands)
             if shot.get("wardrobe_override"):
-                bits.append(f"wearing {shot['wardrobe_override']}")
+                w_locked = str(shot["wardrobe_override"]).strip()
             elif ch.get("default_wardrobe") and cam not in ("INSERT_DETAIL", "POV_HANDS"):
                 # Keep a compact locked wardrobe anchor (<=65 chars) so outfits never drift
-                w_short = str(ch["default_wardrobe"]).split(",")[0].strip()[:65].rstrip(" ,;:-")
-                if w_short:
-                    bits.append(f"wearing {w_short}")
+                w_locked = str(ch["default_wardrobe"]).split(",")[0].strip()[:65].rstrip(" ,;:-")
+            else:
+                w_locked = ""
+            if w_locked:
+                if depth == "foreground" and cam in ("OTS_LEFT_TO_RIGHT", "OTS_RIGHT_TO_LEFT"):
+                    bits.append(f"foreground back/shoulder and collar clearly wearing {w_locked}, never a different shirt or jacket")
+                else:
+                    bits.append(f"wearing {w_locked}")
             char_clauses.append(", ".join(bits))
+
+    # Pre-compute screen_lock so both furniture_lock and _figure_clause reconcile cleanly.
+    screen_lock = str(shot.get("screen_lock") or "").strip().rstrip(".")
+    screen_clause = ""
+    if not is_graphic and screen_lock and cam in _SCREEN_CAMERAS:
+        screen_clause = f"Shared screen/display (keep identical): {screen_lock}."
 
     # 3. Location ref (routed to BG_*_CU / BG_*_MED crop for close/medium shots)
     loc_clause = ""
@@ -329,7 +394,10 @@ def compile_prompt(shot: dict, bible: dict, policy: ChannelPolicy, *,
         lname = loc.get("name") or base_loc_id
         loc_parts = [f"Setting: {lname} ({ref_bg})." if (cam != "TOP_DOWN_FLATLAY" and policy.allow_refs) else f"Setting: {lname}."]
         if cam == "WIDE_MASTER" and loc.get("furniture_lock"):
-            loc_parts.append(loc["furniture_lock"].rstrip(".") + ".")
+            flock = str(loc["furniture_lock"]).rstrip(".")
+            if screen_clause:
+                flock = _reconcile_display_furniture(flock)
+            loc_parts.append(flock + ".")
         if loc.get("kind") == "interior" and loc.get("negative_furniture"):
             neg = clean_negative_furniture(loc["negative_furniture"])
             if neg:
@@ -344,7 +412,7 @@ def compile_prompt(shot: dict, bible: dict, policy: ChannelPolicy, *,
                 )
         loc_clause = " ".join(loc_parts)
 
-    # 4. Props (OBJ_*)
+    # 4. Props (OBJ_*) + scene-level screen lock + crowd/anti-clone lock
     prop_clauses: list[str] = []
     for oid in (shot.get("props") or []):
         if oid in objs_bible and policy.allow_refs and oid not in attached_refs and len(attached_refs) < 10:
@@ -352,6 +420,21 @@ def compile_prompt(shot: dict, bible: dict, policy: ChannelPolicy, *,
         obj = objs_bible.get(oid) or {}
         oname = obj.get("name") or oid.replace("OBJ_", "").replace("_", " ").lower()
         prop_clauses.append(f"{oname} ({oid})" if (oid in objs_bible and policy.allow_refs) else oname)
+
+    crowd_text = str(shot.get("crowd") or "").strip().rstrip(".")
+    crowd_visible = shot.get("crowd_visible")
+    show_crowd = (
+        crowd_visible is True
+        or (crowd_visible is None and cam in _CROWD_CAMERAS)
+    )
+    crowd_clause = ""
+    if not is_graphic and crowd_text and show_crowd:
+        if crowd_text.lower() in ("none", "empty", "no crowd", "no audience"):
+            crowd_clause = "Room is empty with no seated crowd or audience."
+        else:
+            ch_in_shot = [r for r in attached_refs if r in chars_bible]
+            prefix = "Softly blurred background crowd" if cam == "TWO_SHOT_MEDIUM" else "Background crowd"
+            crowd_clause = f"{prefix}: {crowd_text}. {_anti_clone_clause(ch_in_shot, chars_bible)}"
 
     # 5. Action clause + figure/text policy
     action_text = (shot.get("action") or "").strip().rstrip(".")
@@ -362,11 +445,11 @@ def compile_prompt(shot: dict, bible: dict, policy: ChannelPolicy, *,
 
     blocking_clause = ("; ".join(char_clauses) + ".") if char_clauses else ""
     props_clause = ("Props: " + ", ".join(prop_clauses) + ".") if prop_clauses else ""
-    fig_clause = _figure_clause(shot, policy, is_animated)
+    fig_clause = _figure_clause(shot, policy, is_animated, has_screen_lock=bool(screen_clause))
 
     # Assemble in priority order so camera (0), action (1), and blocking (2)
     # are ALWAYS protected; trimming drops optional trailing detail first.
-    parts = [cam_line, action_text, blocking_clause, loc_clause, fig_clause, props_clause]
+    parts = [cam_line, action_text, blocking_clause, loc_clause, screen_clause, fig_clause, crowd_clause, props_clause]
     prompt = _trim_to_budget(parts, policy.prompt_budget)
     return prompt, attached_refs[:10]
 
@@ -399,17 +482,41 @@ def compile_shotlist(shots: list[dict], bible: dict, policy: ChannelPolicy, *,
     ref_prompts: dict[str, str] = {}
     per_scene: dict[int, int] = {}
 
+    # Ordered current-state tracking per (scene, location) so an intentional slide
+    # or crowd change updates forward instead of reverting to the first shot's state.
+    current_crowd: dict[tuple[int, str], str] = {}
+    current_screen: dict[tuple[int, str], str] = {}
+
     for s in balanced:
         sc = int(s.get("scene") or 1)
+        loc_key = str(s.get("location") or "")
+        if loc_key:
+            k = (sc, loc_key)
+            s_eff = dict(s)
+            if s_eff.get("crowd"):
+                current_crowd[k] = str(s_eff["crowd"]).strip()
+            elif k in current_crowd:
+                s_eff["crowd"] = current_crowd[k]
+            if s_eff.get("screen_lock"):
+                val = str(s_eff["screen_lock"]).strip()
+                if val.lower() in ("none", "blank", "off", "clear"):
+                    current_screen.pop(k, None)
+                    s_eff["screen_lock"] = None
+                else:
+                    current_screen[k] = val
+            elif k in current_screen:
+                s_eff["screen_lock"] = current_screen[k]
+        else:
+            s_eff = s
         per_scene[sc] = per_scene.get(sc, 0) + 1
-        typ = str(s.get("type") or "SCN").upper()
-        mot = str(s.get("motion") or "ZI").upper()
+        typ = str(s_eff.get("type") or "SCN").upper()
+        mot = str(s_eff.get("motion") or "ZI").upper()
         fname = _asset_name(sc, per_scene[sc], typ, mot)
-        rng = studio.cue_range(s.get("cues")) or (0, 0)
+        rng = studio.cue_range(s_eff.get("cues")) or (0, 0)
         is_anim = bool(anim_last and rng[0] and rng[0] <= anim_last)
 
         prompt_text, attached_refs = compile_prompt(
-            s, bible, policy,
+            s_eff, bible, policy,
             is_animated=is_anim,
             use_crop_variants=use_crop_variants,
         )
@@ -466,8 +573,22 @@ def compile_shotlist(shots: list[dict], bible: dict, policy: ChannelPolicy, *,
             shot_obj["reveal"] = s["reveal"]
         if s.get("overlays"):
             shot_obj["overlays"] = s["overlays"]
-        if s.get("figure_overlay"):
-            shot_obj["figure_overlay"] = s["figure_overlay"]
+        if s_eff.get("figure_overlay"):
+            shot_obj["figure_overlay"] = s_eff["figure_overlay"]
+        if s_eff.get("crowd"):
+            shot_obj["crowd"] = s_eff["crowd"]
+        if isinstance(s_eff.get("crowd_visible"), bool):
+            shot_obj["crowd_visible"] = s_eff["crowd_visible"]
+        if s_eff.get("screen_lock"):
+            shot_obj["screen_lock"] = s_eff["screen_lock"]
+        if s_eff.get("blocking"):
+            shot_obj["blocking"] = [
+                {"id": b["id"], **({"depth": b["depth"]} if b.get("depth") else {})}
+                for b in s_eff["blocking"] if isinstance(b, dict) and b.get("id")
+            ]
+        for key in ("scene_cast", "offscreen", "entries", "exits"):
+            if s_eff.get(key):
+                shot_obj[key] = list(s_eff[key])
         shot_entries.append(shot_obj)
 
         img_obj: dict = {"file": fname, "prompt": prompt_text}

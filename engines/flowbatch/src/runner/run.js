@@ -99,6 +99,50 @@ export function findOlderCopy(file, names, dir = path.dirname(file)) {
   }
   return null;
 }
+
+/**
+ * The reference file among `refPaths` that `file` is an exact byte copy of, or null.
+ * Stops a generated character/location ref card sitting in Flow's gallery from ever
+ * being saved as a scene shot (e.g. when a virtual-scroll ref tile swaps its signed URL).
+ */
+export function findRefCopy(file, refPaths = []) {
+  if (!refPaths || refPaths.length === 0) return null;
+  const bytes = fs.readFileSync(file);
+  for (const refPath of refPaths) {
+    if (!refPath || !/\.(?:png|jpe?g|webp)$/i.test(refPath)) continue;
+    try {
+      if (fs.statSync(refPath).size === bytes.length && fs.readFileSync(refPath).equals(bytes)) {
+        return path.basename(refPath);
+      }
+    } catch {
+      // Ignore missing or busy ref files.
+    }
+  }
+  return null;
+}
+
+/** Collect all local reference image paths for a scene run (attached refs + sibling refs/). */
+export function collectKnownRefPaths(job, item) {
+  const seen = new Set();
+  const add = (p) => {
+    if (p) seen.add(path.resolve(p));
+  };
+  for (const r of item?.refs ?? []) add(r?.path);
+  // Also scan sibling refs/ when outputsDir is not itself the refs/ folder.
+  if (job?.outputsDir && !job?.nameAssets && !job?.recordAssetTitles) {
+    const siblingRefs = path.join(path.dirname(path.resolve(job.outputsDir)), 'refs');
+    if (siblingRefs !== path.resolve(job.outputsDir) && fs.existsSync(siblingRefs)) {
+      try {
+        for (const name of fs.readdirSync(siblingRefs)) {
+          if (/\.(?:png|jpe?g|webp)$/i.test(name)) add(path.join(siblingRefs, name));
+        }
+      } catch {
+        // Ignore unreadable sibling folder.
+      }
+    }
+  }
+  return [...seen];
+}
 /** How often an old picture is refused for one item before the item fails. */
 const OLD_PICTURE_LIMIT = 5;
 
@@ -302,7 +346,8 @@ export async function runJob({ job, driver, state, settings, options }) {
         let oldPictures = 0;
         const olderPictures = fs.existsSync(job.outputsDir) ? fs.readdirSync(job.outputsDir) : [];
         const olderOriginals = job.originalsDir ? fs.readdirSync(job.originalsDir) : [];
-        // Another round only when an old picture was handed over instead of the new one. Nothing is generated again.
+        const knownRefPaths = collectKnownRefPaths(job, item);
+        // Another round only when an old picture or reference copy was handed over instead of the new one. Nothing is generated again.
         takeResult: for (;;) {
         outcome = await driver.waitForNewAssets(before, expected, {
           timeout: item.timeoutMs ?? settings.timeouts.generationMs,
@@ -310,6 +355,8 @@ export async function runJob({ job, driver, state, settings, options }) {
         });
 
         saved = [];
+        const staged = [];
+        let rejected = null;
         for (let index = 0; index < outcome.added.length; index += 1) {
           const entry = outcome.added[index];
 
@@ -325,13 +372,25 @@ export async function runJob({ job, driver, state, settings, options }) {
           // UI interaction, so try it first and fall back to the export menu.
           // Retried, because a tile moves as the grid changes: failing the item here
           // would abandon an image Flow has already generated and paid for, and the
-          // retry would leave a duplicate behind. The tile is re-resolved each
-          // attempt instead of trusting the index from the detection pass.
+          // retry would leave a duplicate behind. The tile is re-resolved by key on
+          // every attempt; never fall back to a stale index in a virtualized grid.
           let download = { method: null };
           for (let attempt = 1; attempt <= 3 && !download.method; attempt += 1) {
             const current = await driver.snapshotAssets();
             const located = current.entries.find((candidate) => candidate.key === entry.key);
-            const tileIndex = located ? located.index : entry.index;
+            if (!located) {
+              if (attempt < 3) {
+                log.warn(`Expected tile for ${stem} is missing from the gallery snapshot (attempt ${attempt}/3); retrying.`);
+                await sleep(1500);
+                continue;
+              }
+              for (const s of staged) fs.rmSync(s.tempPath, { force: true });
+              throw new GenerationError(
+                `Expected tile for ${stem} disappeared from the gallery; refused to download a different tile at the old index.`,
+                { retryable: false },
+              );
+            }
+            const tileIndex = located.index;
             const selector = current.selector ?? outcome.selector;
             const body = await driver.fetchAssetBytes(tileIndex, { selector });
             if (body) {
@@ -346,6 +405,7 @@ export async function runJob({ job, driver, state, settings, options }) {
             }
           }
           if (!download.method) {
+            for (const s of staged) fs.rmSync(s.tempPath, { force: true });
             throw new GenerationError(
               'Generated the asset but could not save it after 3 attempts. Calibrate "assetMenuButton" ' +
                 'and "downloadMenuItem".',
@@ -373,26 +433,43 @@ export async function runJob({ job, driver, state, settings, options }) {
           const copyOf =
             findOlderCopy(tempPath, olderPictures, job.outputsDir) ??
             (job.originalsDir ? findOlderCopy(tempPath, olderOriginals, job.originalsDir) : null);
-          if (copyOf && expected === 1) {
+          const refCopyOf = copyOf ? null : findRefCopy(tempPath, knownRefPaths);
+          if (copyOf || refCopyOf) {
             fs.rmSync(tempPath, { force: true });
-            oldPictures += 1;
-            if (oldPictures >= OLD_PICTURE_LIMIT) {
-              throw new GenerationError(`Flow only showed older pictures (last one: ${copyOf}), so nothing was saved for ${stem}.`);
-            }
-            log.warn(`That was the older picture ${copyOf}, not the new one for ${stem}; still waiting.`);
-            continue takeResult;
+            rejected = {
+              stem,
+              which: refCopyOf ? `reference image ${refCopyOf}` : `older pictures (last one: ${copyOf})`,
+            };
+            break;
           }
 
-          const destPath = path.join(job.outputsDir, `${stem}${finalExt}`);
-          if (job.originalsDir) moveOver(tempPath, destPath);
-          else fs.renameSync(tempPath, destPath);
+          staged.push({ tempPath, finalExt, stem, method: download.method });
+        }
+
+        if (rejected) {
+          for (const s of staged) fs.rmSync(s.tempPath, { force: true });
+          oldPictures += 1;
+          if (oldPictures >= OLD_PICTURE_LIMIT) {
+            throw new GenerationError(
+              `Flow only showed ${rejected.which}, so nothing was saved for ${rejected.stem}.`,
+              { retryable: false },
+            );
+          }
+          log.warn(`That was ${rejected.which}, not the new one for ${rejected.stem}; still waiting.`);
+          continue takeResult;
+        }
+
+        for (const s of staged) {
+          const destPath = path.join(job.outputsDir, `${s.stem}${s.finalExt}`);
+          if (job.originalsDir) moveOver(s.tempPath, destPath);
+          else fs.renameSync(s.tempPath, destPath);
           saved.push(destPath);
-          log.ok(`Saved ${path.relative(ROOT, destPath)} (via ${download.method})`);
+          log.ok(`Saved ${path.relative(ROOT, destPath)} (via ${s.method})`);
 
           // Flow hands back roughly 720p. Upscale next to the original so the
           // 720p master survives for a different level later.
           if (upscaleEnabled) {
-            const upscaledPath = path.join(workDir, `${stem}_${upscale.tier}.png`);
+            const upscaledPath = path.join(workDir, `${s.stem}_${upscale.tier}.png`);
             try {
               const started = Date.now();
               const upscaled = upscaleImage(destPath, upscaledPath, {
@@ -417,7 +494,7 @@ export async function runJob({ job, driver, state, settings, options }) {
               );
             } catch (error) {
               // The 720p still is already saved, so this must not fail the item.
-              log.warn(`Upscale failed for ${stem}: ${error.message}`);
+              log.warn(`Upscale failed for ${s.stem}: ${error.message}`);
             }
           }
         }

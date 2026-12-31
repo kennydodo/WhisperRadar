@@ -2208,26 +2208,15 @@ def prepare_flowbatch_job(cfg, pid_dir: Path, pid: int,
         # never uploaded. Only valid in the project the refs were made in.
         if url and str(record["projectUrl"]) == url and record.get("titles"):
             job["refAssets"] = dict(record["titles"])
-    # Guard against Flow gallery CH_* prefix collisions (e.g. CH_JOE absent from
-    # refAssets while CH_JOE_11 IS present — substring match picks the wrong age).
-    _ra = job.get("refAssets") or {}
-    if _ra:
-        _collisions = []
-        for _rk in registry:
-            if not str(_rk).startswith("CH_") or _rk in _ra:
-                continue
-            _pref = [ak for ak in _ra if ak.startswith(_rk + "_")]
-            if _pref:
-                _collisions.append(f"{_rk} vs {', '.join(_pref)}")
-        if _collisions:
-            msg = (
-                "Blocked FlowBatch character-ref prefix collision (would attach wrong age/variant): "
-                + "; ".join(_collisions)
-                + ". Add the missing base CH_* ref to refAssets or rename the variant so it does not start with the base ID."
-            )
-            log.error("FlowBatch BLOCKED: %s", msg)
-            _set_production_warning(cfg, pid, msg)
-            raise RuntimeError(msg)
+    # Captions from retired reference IDs must not leak into a rebuilt job.
+    # Character IDs are matched exactly by FlowBatch; a missing exact asset
+    # falls back to its verified local file instead of a similarly named age.
+    used_refs = {str(ref) for item in todo for ref in item.get("refs", [])}
+    if job.get("refAssets"):
+        job["refAssets"] = {name: title for name, title in job["refAssets"].items()
+                            if name in used_refs}
+        if not job["refAssets"]:
+            job.pop("refAssets")
     job_path = prodfiles.wpath(pid_dir, "flowbatch.json")
     job_path.write_text(json.dumps(job, indent=2, ensure_ascii=False) + "\n",
                         encoding="utf-8")
@@ -6656,8 +6645,12 @@ def shotlist_type_faults(data: dict, profile) -> list[str]:
         files = by_type.get(code, [])
         if not ref or not files:
             continue
+        _host_core = ref[3:] if ref.startswith("ch_") else ref
+        _host_variant_re = re.compile(
+            rf"^{re.escape(ref)}(?:_|$)|^ch_(?:young|old|older|boy|girl|teen|kid|elderly)_{re.escape(_host_core)}(?:_|$)"
+        )
         shown = [f for f in files
-                 if any(r == ref or r.startswith(ref + "_")
+                 if any(_host_variant_re.match(r)
                         for r in refs_by_file.get(f, set()))]
         n, h = len(files), len(shown)
         share = h * 100 / n

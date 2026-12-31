@@ -523,6 +523,301 @@ class TestRunnerEndToEnd(unittest.TestCase):
             self.assertFalse((pdir / "production_bible.json").exists())
             self.assertTrue((pdir / "production_bible_failed.json").is_file())
 
+    def test_depth_blocking_and_tight_crowd_gate(self):
+        bible = _sample_bible()
+        cues = _make_cues(2, dur_s=4.0)
+        policy = from_eff({"brief_motion": "zooms_only"}, raw_style="Flat style.")
+        ots_shot = {
+            "cues": "1", "scene": 1, "type": "SCN", "motion": "ZO",
+            "camera_setup": "OTS_RIGHT_TO_LEFT", "location": "BG_KITCHEN", "zone": "left",
+            "blocking": [
+                {"id": "CH_NEIGHBOR", "side": "left", "depth": "background", "posture": "standing", "expression": "smiling", "hands": ""},
+                {"id": "CH_HERO", "side": "right", "depth": "foreground", "posture": "standing", "expression": "deadpan", "hands": ""},
+            ],
+            "props": [], "action": "Gary speaks across the room while David watches from foreground right",
+        }
+        mcu_shot = {
+            "cues": "2", "scene": 1, "type": "CU", "motion": "ZI",
+            "camera_setup": "MCU_SINGLE", "location": "BG_KITCHEN", "zone": "right",
+            "blocking": [
+                {"id": "CH_HERO", "side": "right", "depth": "foreground", "posture": "standing", "expression": "deadpan", "hands": ""},
+            ],
+            "props": [], "action": "David watches silently against the back wall",
+        }
+        sl = compile_shotlist([ots_shot, mcu_shot], bible, policy, cues=cues)
+        p0 = sl["images"][0]["prompt"]
+        self.assertIn("in foreground (appears once only, over-the-shoulder foreground, not in background)", p0)
+        self.assertIn("foreground back/shoulder and collar clearly wearing", p0)
+        self.assertIn("in background", p0)
+        # Inject a foreground/midground crowd clause into the MCU shot and verify Gate 8b catches it
+        bad_sl = json.loads(json.dumps(sl))
+        bad_sl["images"][1]["prompt"] += " Foreground and midground: eight adult employees seated at the cafeteria tables."
+        faults = check_shotlist(bad_sl, cues, policy, bible=bible, strict_opening=False)
+        self.assertTrue(any("tight shot framing contradicts foreground/midground crowd" in f for f in faults))
+
+    def test_scene_crowd_and_screen_locks_and_anti_clone(self):
+        bible = _sample_bible()
+        cues = _make_cues(3, dur_s=4.0)
+        policy = from_eff({"brief_motion": "zooms_only"}, raw_style="Flat style.")
+        shots = [
+            {
+                "cues": "1", "scene": 1, "type": "SCN", "motion": "ZO",
+                "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [{"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "calm", "hands": ""}],
+                "props": [], "action": "David presents the chart",
+                "crowd": "seated employees facing the front",
+                "screen_lock": "Ohio and Indiana map with red route lines",
+            },
+            {
+                "cues": "2", "scene": 1, "type": "SCN", "motion": "ZI",
+                "camera_setup": "TWO_SHOT_MEDIUM", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [{"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "calm", "hands": ""}],
+                "props": [], "action": "David gestures to the slide",
+                # Intentionally omitted crowd and screen_lock to verify scene propagation
+            },
+            {
+                "cues": "3", "scene": 1, "type": "CU", "motion": "ZI",
+                "camera_setup": "CU_REACTION", "location": "BG_KITCHEN", "zone": "right",
+                "blocking": [{"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "calm", "hands": ""}],
+                "props": [], "action": "David listens quietly against the back wall",
+            },
+        ]
+        sl = compile_shotlist(shots, bible, policy, cues=cues)
+        p_wide = sl["images"][0]["prompt"]
+        p_med = sl["images"][1]["prompt"]
+        p_cu = sl["images"][2]["prompt"]
+        # Wide shot gets both crowd lock + anti-clone guard + screen lock
+        self.assertIn("Background crowd: seated employees facing the front.", p_wide)
+        self.assertIn("no extra shares", p_wide)
+        self.assertIn("Shared screen/display (keep identical): Ohio and Indiana map", p_wide)
+        # Medium shot does NOT auto-inject crowd when crowd_visible is unset; only wide/OTS do
+        self.assertIn("Shared screen/display (keep identical): Ohio and Indiana map", p_med)
+        self.assertNotIn("background crowd:", p_med.lower())
+        # Tight close-up gets NEITHER crowd nor screen lock
+        self.assertNotIn("background crowd:", p_cu.lower())
+        self.assertNotIn("Shared screen/display", p_cu)
+        # Gate 7b catches explicit empty vs present crowd conflict inside the same scene/location
+        conflict_sl = json.loads(json.dumps(sl))
+        conflict_sl["shots"][1]["crowd"] = "none"
+        faults = check_shotlist(conflict_sl, cues, policy, bible=bible, strict_opening=False)
+        self.assertTrue(any("crowd state 'empty' conflicts" in f for f in faults))
+        # Gate 7c catches prompt-level crowd pop-in/pop-out across wide/OTS room shots
+        pop_sl = json.loads(json.dumps(sl))
+        pop_sl["shots"].append({
+            "cues": "3", "asset": "S01_04_SCN_ZO.png", "scene": "S01", "motion": "ZO",
+            "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "action": "David presents",
+        })
+        pop_sl["images"].append({
+            "file": "S01_04_SCN_ZO.png",
+            "prompt": "Wide establishing shot, eye-level. David (CH_HERO) on right side.",
+            "refs": ["CH_HERO", "BG_KITCHEN"],
+        })
+        faults_pop = check_shotlist(pop_sl, cues, policy, bible=bible, strict_opening=False)
+        self.assertTrue(any("inconsistent background crowd across room shots" in f for f in faults_pop))
+
+    def test_normalize_shot_preserves_depth_and_scene_locks(self):
+        from whisperradar.director.breakdown import normalize_shot
+        raw = {
+            "cues": "1-2", "scene": 1, "type": "SCN", "motion": "ZO",
+            "camera_setup": "OTS_RIGHT_TO_LEFT", "location": "BG_KITCHEN",
+            "blocking": [{"id": "CH_HERO", "side": "right", "depth": "foreground", "posture": "standing", "expression": "calm", "hands": ""}],
+            "action": "David watches",
+            "crowd": "seated employees",
+            "screen_lock": "route map slide",
+        }
+        norm = normalize_shot(raw)
+        self.assertEqual(norm["blocking"][0]["depth"], "foreground")
+        self.assertEqual(norm["crowd"], "seated employees")
+        self.assertEqual(norm["screen_lock"], "route map slide")
+
+    def test_screen_lock_updates_forward_and_reconciles_blank_screen_clause(self):
+        bible = _sample_bible()
+        bible["locations"]["BG_KITCHEN"]["furniture_lock"] = (
+            "large blank matte-white projection screen center-left, low podium far left"
+        )
+        cues = _make_cues(3, dur_s=4.0)
+        policy = from_eff({"brief_motion": "zooms_only", "figure_mode": "device_overlay"}, raw_style="Flat style.")
+        shots = [
+            {
+                "cues": "1", "scene": 1, "type": "SCN", "motion": "ZO",
+                "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [{"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "calm", "hands": ""}],
+                "props": [], "action": "David shows the route map",
+                "screen_lock": "Ohio route map",
+            },
+            {
+                "cues": "2", "scene": 1, "type": "SCN", "motion": "ZI",
+                "camera_setup": "TWO_SHOT_MEDIUM", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [{"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "calm", "hands": ""}],
+                "props": [], "action": "David advances to the bar chart",
+                "screen_lock": "Packaging savings bar chart",
+            },
+            {
+                "cues": "3", "scene": 1, "type": "SCN", "motion": "ZO",
+                "camera_setup": "TWO_SHOT_MEDIUM", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [{"id": "CH_HERO", "side": "right", "posture": "standing", "expression": "calm", "hands": ""}],
+                "props": [], "action": "David explains the totals",
+                # Omitted screen_lock must stay on Packaging savings bar chart, NOT revert to Ohio route map
+            },
+        ]
+        sl = compile_shotlist(shots, bible, policy, cues=cues)
+        self.assertEqual(sl["shots"][0]["screen_lock"], "Ohio route map")
+        self.assertEqual(sl["shots"][1]["screen_lock"], "Packaging savings bar chart")
+        self.assertEqual(sl["shots"][2]["screen_lock"], "Packaging savings bar chart")
+        # Physical screen description & position preserved without contradicting "blank"
+        self.assertIn("large matte-white projection screen center-left", sl["images"][0]["prompt"])
+        self.assertNotIn("blank matte-white projection screen", sl["images"][0]["prompt"].lower())
+        for im in sl["images"]:
+            self.assertNotIn("screens remain blank", im["prompt"].lower())
+
+    def test_scene_cast_continuity_density_and_crowd_visible(self):
+        bible = _sample_bible()
+        bible["characters"]["CH_CARL"] = {
+            "name": "Carl", "era": "present", "default_wardrobe": "navy polo shirt",
+        }
+        cues = _make_cues(5, dur_s=4.0)
+        rich_policy = from_eff({"brief_motion": "zooms_only"}, density="rich", raw_style="Flat style.")
+        minimal_policy = from_eff({"brief_motion": "zooms_only"}, density="minimal", raw_style="Flat style.")
+
+        # Wide group -> solo reaction -> presenter-only (offscreen Carl) -> exit Carl -> wide remaining
+        shots = [
+            {
+                "cues": "1", "scene": 1, "type": "SCN", "motion": "ZO",
+                "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [
+                    {"id": "CH_NEIGHBOR", "side": "left", "posture": "seated", "expression": "calm", "hands": ""},
+                    {"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "calm", "hands": ""},
+                    {"id": "CH_CARL", "side": "far-right", "posture": "seated", "expression": "calm", "hands": ""},
+                ],
+                "scene_cast": ["CH_NEIGHBOR", "CH_HERO", "CH_CARL"],
+                "crowd": "seated staff facing front",
+                "props": [], "action": "Group reviews the blank folder",
+            },
+            {
+                "cues": "2", "scene": 1, "type": "CU", "motion": "ZI",
+                "camera_setup": "CU_REACTION", "location": "BG_KITCHEN", "zone": "right",
+                "blocking": [{"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "still", "hands": ""}],
+                "offscreen": ["CH_NEIGHBOR", "CH_CARL"],
+                "crowd_visible": False,
+                "props": [], "action": "David listens quietly",
+            },
+            {
+                "cues": "3", "scene": 1, "type": "SCN", "motion": "ZI",
+                "camera_setup": "TWO_SHOT_MEDIUM", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [
+                    {"id": "CH_NEIGHBOR", "side": "left", "posture": "standing", "expression": "calm", "hands": ""},
+                    {"id": "CH_CARL", "side": "right", "posture": "standing", "expression": "calm", "hands": ""},
+                ],
+                "offscreen": ["CH_HERO"],
+                "crowd_visible": False,
+                "props": [], "action": "Gary and Carl talk against the back wall",
+            },
+            {
+                "cues": "4", "scene": 1, "type": "SCN", "motion": "ZO",
+                "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN", "zone": "center",
+                "blocking": [
+                    {"id": "CH_NEIGHBOR", "side": "left", "posture": "seated", "expression": "calm", "hands": ""},
+                    {"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "calm", "hands": ""},
+                ],
+                "exits": ["CH_CARL"],
+                "props": [], "action": "Gary and David remain after Carl steps out",
+            },
+        ]
+        sl = compile_shotlist(shots, bible, rich_policy, cues=cues)
+        # Presenter-only shot must NOT attach offscreen CH_HERO ref or inject offscreen crowd
+        self.assertNotIn("CH_HERO", sl["images"][2]["refs"])
+        self.assertNotIn("background crowd", sl["images"][2]["prompt"].lower())
+        faults = check_shotlist(sl, cues, rich_policy, bible=bible, strict_opening=False)
+        self.assertFalse(any("drops scene participant" in f for f in faults), faults)
+        self.assertFalse(any("inconsistent background crowd" in f for f in faults), faults)
+
+        # Wide shot silently dropping CH_NEIGHBOR and CH_CARL without offscreen/exits MUST fail Gate 7d
+        drop_sl = json.loads(json.dumps(sl))
+        drop_sl["shots"][3]["blocking"] = [{"id": "CH_HERO"}]
+        drop_sl["shots"][3].pop("exits", None)
+        drop_sl["images"][3]["refs"] = ["CH_HERO", "BG_KITCHEN"]
+        drop_faults = check_shotlist(drop_sl, cues, rich_policy, bible=bible, strict_opening=False)
+        self.assertTrue(any("drops scene participant" in f and "CH_CARL" in f for f in drop_faults), drop_faults)
+
+        # Gate 7e: offscreen/blocking overlap, offscreen ref attached, and visible missing from refs/prompt
+        meta_sl = json.loads(json.dumps(sl))
+        meta_sl["shots"][2]["offscreen"] = ["CH_HERO", "CH_CARL"]  # CH_CARL is also in blocking!
+        meta_sl["images"][2]["refs"].append("CH_HERO")  # offscreen CH_HERO ref attached!
+        meta_faults = check_shotlist(meta_sl, cues, rich_policy, bible=bible, strict_opening=False)
+        self.assertTrue(any("both blocking and offscreen" in f and "CH_CARL" in f for f in meta_faults), meta_faults)
+        self.assertTrue(any("offscreen character(s) CH_CARL, CH_HERO must not have refs attached" in f for f in meta_faults), meta_faults)
+
+        ghost_sl = json.loads(json.dumps(sl))
+        ghost_sl["images"][2]["refs"] = [r for r in ghost_sl["images"][2]["refs"] if r != "CH_CARL"]
+        ghost_sl["images"][2]["prompt"] = ghost_sl["images"][2]["prompt"].replace("CH_CARL", "someone")
+        ghost_faults = check_shotlist(ghost_sl, cues, rich_policy, bible=bible, strict_opening=False)
+        self.assertTrue(any("missing attached ref" in f and "CH_CARL" in f for f in ghost_faults), ghost_faults)
+        self.assertTrue(any("not named in prompt" in f and "CH_CARL" in f for f in ghost_faults), ghost_faults)
+
+        # Density cap: 3 foreground chars under minimal policy (max_chars=2) MUST fail Gate 8c
+        over_sl = compile_shotlist([{
+            "cues": "1", "scene": 1, "type": "SCN", "motion": "ZI",
+            "camera_setup": "MCU_SINGLE", "location": "BG_KITCHEN", "zone": "center",
+            "blocking": [
+                {"id": "CH_NEIGHBOR", "side": "left", "depth": "foreground", "posture": "standing", "expression": "", "hands": ""},
+                {"id": "CH_HERO", "side": "center", "depth": "foreground", "posture": "standing", "expression": "", "hands": ""},
+                {"id": "CH_CARL", "side": "right", "depth": "foreground", "posture": "standing", "expression": "", "hands": ""},
+            ],
+            "props": [], "action": "Three people crowd a medium close-up",
+        }], bible, minimal_policy, cues=cues)
+        min_faults = check_shotlist(over_sl, cues, minimal_policy, bible=bible, strict_opening=False)
+        self.assertTrue(any("exceeds visual_density 'minimal' limit of 2" in f for f in min_faults), min_faults)
+
+    def test_chunk_handoff_preserves_scene_participants_after_solo_closeup(self):
+        bible = _sample_bible()
+        cues = _make_cues(60, dur_s=3.0)
+        policy = from_eff({"brief_motion": "zooms_only"}, raw_style="Flat style.")
+        seen_prompts: dict[str, str] = {}
+
+        def fake_ask(step: str, prompt: str) -> str:
+            seen_prompts[step] = prompt
+            if step.startswith("bible"):
+                return "```text\n" + json.dumps(bible) + "\n```"
+            if step == "chunk_01":
+                return "```text\n" + json.dumps({"shots": [
+                    {
+                        "cues": "1-20", "scene": 1, "type": "SCN", "motion": "ZO",
+                        "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN",
+                        "blocking": [
+                            {"id": "CH_NEIGHBOR", "side": "left", "posture": "seated", "expression": "", "hands": ""},
+                            {"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "", "hands": ""},
+                        ],
+                        "scene_cast": ["CH_NEIGHBOR", "CH_HERO"],
+                        "props": [], "action": "Gary and David sit at the table",
+                    },
+                    {
+                        "cues": "21-48", "scene": 1, "type": "CU", "motion": "ZI",
+                        "camera_setup": "CU_REACTION", "location": "BG_KITCHEN",
+                        "blocking": [{"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "", "hands": ""}],
+                        "offscreen": ["CH_NEIGHBOR"],
+                        "props": [], "action": "David thinks quietly",
+                    },
+                ]}) + "\n```"
+            return "```text\n" + json.dumps({"shots": [
+                {
+                    "cues": "49-60", "scene": 1, "type": "SCN", "motion": "ZO",
+                    "camera_setup": "WIDE_MASTER", "location": "BG_KITCHEN",
+                    "blocking": [
+                        {"id": "CH_NEIGHBOR", "side": "left", "posture": "seated", "expression": "", "hands": ""},
+                        {"id": "CH_HERO", "side": "right", "posture": "seated", "expression": "", "hands": ""},
+                    ],
+                    "props": [], "action": "Gary and David continue talking",
+                },
+            ]}) + "\n```"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_director(tmp, cues, policy, fake_ask, max_repair_rounds=0)
+        p2 = seen_prompts["chunk_02"]
+        self.assertIn("ACTIVE SCENE PARTICIPANTS", p2)
+        self.assertIn("CH_NEIGHBOR", p2)
+        self.assertIn("CH_HERO", p2)
+        self.assertIn("LAST SHOT VISIBLE: CH_HERO", p2)
+
 
 if __name__ == "__main__":
     unittest.main()

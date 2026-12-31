@@ -31,6 +31,18 @@ _CAMERA_TOKENS = (
 )
 _ERA_PAST = ("past", "flashback")
 _ERA_PRESENT = ("present", "future")
+_TIGHT_CROWD_CONFLICT = re.compile(
+    r"\b(?:foreground\s+and\s+midground|foreground\s*:|midground\s*:).{0,60}"
+    r"\b(?:employees|crowd|audience|seated\s+at\s+(?:the\s+)?(?:cafeteria\s+)?tables|people\s+seated)\b",
+    re.I,
+)
+_TWO_SHOT_RE = re.compile(r"\btwo[\s-]shot\b", re.I)
+_PROMPT_CROWD_RE = re.compile(
+    r"\bbackground\s+crowd:|\bbackground:\s*(?:six|five|four|seven|eight|several|multiple|\d+)\b|"
+    r"\bleadership-team\s+members\b|\bseated\s+executives\b|\bexecutives\s+listen\b",
+    re.I,
+)
+_ROOM_CROWD_CAMERAS = ("WIDE_MASTER", "OTS_LEFT_TO_RIGHT", "OTS_RIGHT_TO_LEFT", "HIGH_ANGLE_SURVEY")
 
 
 def _shot_hold(shot: dict, by_cue: dict[int, dict]) -> tuple[float, int]:
@@ -115,6 +127,9 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
 
     # Gates 7-15: Per-image prompt & ref checks
     seen_sides: dict[tuple[str, str], str] = {}
+    seen_crowd_state: dict[tuple[str, str], tuple[str, str]] = {}
+    prompt_crowd_by_scene: dict[tuple[str, str], tuple[list[str], list[str]]] = {}
+    scene_participants: dict[tuple[str, str], set[str]] = {}
     for s in shots:
         fname = str(s.get("asset") or "")
         im = by_file.get(fname) or {}
@@ -126,9 +141,121 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
         if _CENTER_SIDE_CONFLICT.search(prompt):
             faults.append(f"{fname}: contradictory positioning ('centered' + left/right side)")
 
+        # Gate 7b: Scene-level crowd state consistency (room audience present vs empty)
+        crowd_raw = str(s.get("crowd") or "").strip().lower()
+        sc_loc_key = (str(s.get("scene") or ""), str(s.get("location") or ""))
+        if crowd_raw and sc_loc_key[0] and sc_loc_key[1]:
+            c_state = "empty" if crowd_raw in ("none", "empty", "no crowd", "no audience") else "present"
+            if sc_loc_key in seen_crowd_state and seen_crowd_state[sc_loc_key][0] != c_state:
+                faults.append(
+                    f"{fname}: crowd state '{c_state}' conflicts with {seen_crowd_state[sc_loc_key][1]} "
+                    f"('{seen_crowd_state[sc_loc_key][0]}') in {sc_loc_key[0]}/{sc_loc_key[1]}"
+                )
+            else:
+                seen_crowd_state.setdefault(sc_loc_key, (c_state, fname))
+            if c_state == "empty" and s.get("crowd_visible") is True:
+                faults.append(f"{fname}: crowd_visible is true but scene crowd is '{c_state}'")
+        if (
+            sc_loc_key[0] and sc_loc_key[1]
+            and str(s.get("camera_setup") or "") in _ROOM_CROWD_CAMERAS
+            and s.get("crowd_visible") is not False
+        ):
+            with_c, without_c = prompt_crowd_by_scene.setdefault(sc_loc_key, ([], []))
+            if _PROMPT_CROWD_RE.search(prompt):
+                with_c.append(fname)
+            else:
+                without_c.append(fname)
+
+        # Gate 7d: Named scene-cast continuity + Gate 7e: blocking/offscreen vs prompt & refs
+        if sc_loc_key[0] and sc_loc_key[1]:
+            participants = scene_participants.setdefault(sc_loc_key, set())
+            ch_refs_attached = {str(r) for r in irefs if str(r).startswith("CH_")}
+            blocking_ids = {
+                str(b.get("id")) for b in (s.get("blocking") or [])
+                if isinstance(b, dict) and b.get("id")
+            }
+            offscreen_ids = {str(cid) for cid in (s.get("offscreen") or []) if cid}
+            exits_ids = {str(cid) for cid in (s.get("exits") or []) if cid}
+            entries_ids = {str(cid) for cid in (s.get("entries") or []) if cid}
+            declared_cast = {str(cid) for cid in (s.get("scene_cast") or []) if cid}
+
+            # Gate 7e: Metadata must match actual attached refs and prompt text
+            overlap_vis_off = sorted(blocking_ids & offscreen_ids)
+            if overlap_vis_off:
+                faults.append(
+                    f"{fname}: character(s) {', '.join(overlap_vis_off)} listed in both blocking and offscreen"
+                )
+            offscreen_attached = sorted(offscreen_ids & ch_refs_attached)
+            if offscreen_attached:
+                faults.append(
+                    f"{fname}: offscreen character(s) {', '.join(offscreen_attached)} must not have refs attached"
+                )
+            missing_vis_ref: list[str] = []
+            missing_vis_prompt: list[str] = []
+            for cid in sorted(blocking_ids):
+                if policy.allow_refs and cid not in ch_refs_attached:
+                    missing_vis_ref.append(cid)
+                if f"({cid})" not in prompt and cid not in prompt:
+                    missing_vis_prompt.append(cid)
+            if missing_vis_ref:
+                faults.append(
+                    f"{fname}: visible blocking character(s) {', '.join(missing_vis_ref)} missing attached ref"
+                )
+            if missing_vis_prompt:
+                faults.append(
+                    f"{fname}: visible blocking character(s) {', '.join(missing_vis_prompt)} not named in prompt"
+                )
+
+            # Gate 7d: Wide shot continuity uses verified visible refs (not unattached metadata)
+            ch_visible = ch_refs_attached if policy.allow_refs else (blocking_ids - set(missing_vis_prompt))
+            expected_now = (participants | declared_cast | entries_ids) - exits_ids
+            if str(s.get("camera_setup") or "") == "WIDE_MASTER" and expected_now:
+                missing_cast = sorted(expected_now - ch_visible - offscreen_ids)
+                if missing_cast:
+                    faults.append(
+                        f"{fname}: wide shot drops scene participant(s) {', '.join(missing_cast)} "
+                        "without listing them in offscreen or exits"
+                    )
+            participants.clear()
+            participants.update((expected_now | ch_visible) - exits_ids)
+
         # Gate 8: Camera line & shot size present
         if not any(tok in plow for tok in _CAMERA_TOKENS):
             faults.append(f"{fname}: missing explicit shot size / camera line")
+
+        # Gate 8b: Framing contradictions (tight shot demanding foreground/midground crowd, or two-shot with 3+ chars)
+        cam_setup = str(s.get("camera_setup") or "")
+        is_tight = (
+            cam_setup in ("CU_REACTION", "MCU_SINGLE", "INSERT_DETAIL", "POV_HANDS")
+            or "no wide room view" in plow
+            or "tight close-up" in plow
+            or "medium close-up" in plow
+        )
+        if is_tight and _TIGHT_CROWD_CONFLICT.search(prompt):
+            faults.append(
+                f"{fname}: tight shot framing contradicts foreground/midground crowd clause (will force Flow to pull wide)"
+            )
+        ch_refs = [r for r in irefs if str(r).startswith("CH_")]
+        if len(ch_refs) >= 3 and _TWO_SHOT_RE.search(prompt):
+            faults.append(
+                f"{fname}: prompt says 'two-shot' but attaches {len(ch_refs)} character refs ({', '.join(ch_refs)})"
+            )
+
+        # Gate 8c: Enforce policy foreground character density limit (replan/split, never silently delete)
+        max_fg = int(policy.density_limits.get("max_chars") or 0)
+        if max_fg > 0:
+            if isinstance(s.get("blocking"), list) and s["blocking"]:
+                fg_chars = [
+                    b["id"] for b in s["blocking"]
+                    if isinstance(b, dict) and b.get("id") and str(b.get("depth") or "").lower() != "background"
+                ]
+            else:
+                fg_chars = ch_refs
+            if len(fg_chars) > max_fg:
+                faults.append(
+                    f"{fname}: {len(fg_chars)} foreground character(s) exceeds visual_density "
+                    f"'{policy.visual_density}' limit of {max_fg} (replan or split shot)"
+                )
 
         # Gate 9: Ref completeness & tag binding + <= 10 refs max
         if len(irefs) > 10:
@@ -226,6 +353,14 @@ def check_shotlist(shotlist: dict, cues: list[dict], policy: ChannelPolicy, *,
                 hits = sum(1 for w in act_words if w in plow)
                 if hits < max(1, (len(act_words) + 1) // 2):
                     faults.append(f"{fname}: narrated action missing from compiled prompt (budget trim likely dropped it)")
+
+    # Gate 7c: Catch prompt-level crowd pop-in/pop-out inside the same (scene, location)
+    for (sc_id, loc_id), (with_c, without_c) in prompt_crowd_by_scene.items():
+        if with_c and without_c:
+            faults.append(
+                f"{sc_id}/{loc_id}: inconsistent background crowd across room shots — "
+                f"{len(with_c)} with crowd (e.g. {with_c[0]}) vs {len(without_c)} without (e.g. {without_c[0]})"
+            )
 
     # Gate 16: Channel shot types & visual density
     faults.extend(studio.shotlist_type_faults(shotlist, policy.profile))

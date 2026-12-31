@@ -161,6 +161,8 @@ def run_director(
     all_chunk_shots: list[list[dict]] = []
     running_scene = 1
     prev_summary = ""
+    # Accumulated scene occupancy per (scene, location): survives solo close-ups at chunk ends.
+    scene_participants: dict[tuple[int, str], dict[str, str]] = {}
     for idx, ch in enumerate(chunks, 1):
         prompt_text = breakdown_prompt(
             ch, bible, policy,
@@ -179,9 +181,28 @@ def run_director(
         if not shots:
             raise RuntimeError(f"Flow Director Pass 2 failed: chunk {idx} returned no valid shots.")
         all_chunk_shots.append(shots)
+        for sh in shots:
+            sk = (int(sh.get("scene") or 1), str(sh.get("location") or ""))
+            if not sk[1]:
+                continue
+            cast_map = scene_participants.setdefault(sk, {})
+            for cid in (sh.get("scene_cast") or []):
+                cast_map.setdefault(cid, "unspecified")
+            for cid in (sh.get("entries") or []):
+                cast_map.setdefault(cid, "unspecified")
+            for b in (sh.get("blocking") or []):
+                if isinstance(b, dict) and b.get("id"):
+                    cast_map[b["id"]] = b.get("side") or cast_map.get(b["id"], "unspecified")
+            for cid in (sh.get("exits") or []):
+                cast_map.pop(cid, None)
         last = shots[-1]
         running_scene = last["scene"]
-        active_cast = ", ".join(
+        last_sk = (int(last.get("scene") or 1), str(last.get("location") or ""))
+        cast_map = scene_participants.get(last_sk, {})
+        active_participants = ", ".join(
+            f"{cid} ({side})" for cid, side in cast_map.items()
+        )
+        last_visible = ", ".join(
             f"{b['id']} ({b.get('side') or 'unspecified'})"
             for b in (last.get("blocking") or [])
             if isinstance(b, dict) and b.get("id")
@@ -189,7 +210,12 @@ def run_director(
         prev_summary = (
             f"Last shot ended at cues {last['cues']} in scene {last['scene']} "
             f"at {last.get('location')} ({last.get('camera_setup')}): {last.get('action')}"
-            + (f"\nACTIVE CAST IN SCENE (keep them present unless narration says they left): {active_cast}" if active_cast else "")
+            + (
+                f"\nACTIVE SCENE PARTICIPANTS (remain in scene_cast until an explicit exit; "
+                f"may be in blocking OR offscreen per camera angle): {active_participants}"
+                if active_participants else ""
+            )
+            + (f"\nLAST SHOT VISIBLE: {last_visible}" if last_visible else "")
         )
         emit(f"  chunk {idx}/{len(chunks)}: {len(shots)} shots planned")
 
