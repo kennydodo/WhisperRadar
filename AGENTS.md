@@ -5,6 +5,15 @@ Run: `python wr.py serve` (dashboard at http://127.0.0.1:8540). Tests: `python -
 Lint/typecheck: none. Backend: `whisperradar/` (stdlib Flask, SQLite at `data/whisperradar.db`).
 Docs: `README.md`. Key surfaces: dashboard/channels/transcripts (`webapp.py` + `dashboard.html`), Studio pipeline (`webapp.py` studio routes + `studio.py` + `templates/studio_detail.html`).
 
+## DONE (2027-01-01) - Import from CueFrame (`/cueframe`, button on Finished)
+
+CueFrame makes videos, WhisperRadar catalogues them. `cueframe_import.py` copies final.mp4, script.md,
+subtitles.srt and audio.mp3 (voice only, padded to the video's length) into a new production filed as ready or
+published; `productions.cueframe_id` / `cueframe_export` stop duplicates and drive "Newer export available".
+CueFrame's folder is only read, and is only what the user saved (`cueframe_projects_dir`, no default path).
+Subtitle and intro timing mirror CueFrame's `subtitles.ts` / `VideoComposition.tsx`: change both together.
+Tests: `tests/test_cueframe_import.py`. NOT yet run on a real CueFrame export.
+
 ## DONE (2026-12-03) - Single Videos page (`/single`, on master)
 
 Paste one or more video links (watch?v=, youtu.be, shorts, live, or a bare id) and get transcripts without watching the

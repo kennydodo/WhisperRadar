@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Import from CueFrame - WhisperRadar</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel2: #12151c; --border: #262b36;
+    --text: #e6e9ef; --muted: #8b93a3; --accent: #4f8cff; --green: #3fb96f;
+    --amber: #e0a93f; --red: #e05c5c; --gray: #565d6b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.5 "Segoe UI", system-ui, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topnav { display:flex; gap:18px; align-items:center; max-width:1100px;
+            margin:0 auto; padding:14px 16px 0; }
+  .topnav .brand { font-weight:700; font-size:15px; color:var(--text); }
+  .topnav a { color:var(--muted); font-size:13px; }
+  .topnav a.active { color:var(--accent); font-weight:600; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 18px 16px 60px; }
+  h1 { font-size: 22px; margin: 0; }
+  .sub { color: var(--muted); margin: 2px 0 18px; }
+  .panel { background: var(--panel); border: 1px solid var(--border);
+           border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+  button, .btn { background: var(--accent); color: #fff; border: none;
+          border-radius: 7px; padding: 7px 14px; font-size: 13px;
+          font-weight: 600; cursor: pointer; display: inline-block; }
+  button:hover, .btn:hover { filter: brightness(1.1); }
+  button.ghost { background: transparent; border: 1px solid var(--border);
+                 color: var(--muted); padding: 4px 10px; font-weight: 500; }
+  button.ghost:hover { color: var(--accent); border-color: var(--accent); filter: none; }
+  .banner { border-radius: 8px; padding: 9px 14px; margin-bottom: 14px; font-weight: 600; }
+  .banner.ok { background: rgba(63,185,111,.12); color: var(--green); }
+  .banner.err { background: rgba(224,92,92,.12); color: var(--red); }
+  .badge { display: inline-block; padding: 1px 9px; border-radius: 20px;
+           font-size: 12px; font-weight: 600; }
+  .badge.genre { background: rgba(79,140,255,.15); color: var(--accent); }
+  .badge.chan { background: rgba(224,169,63,.15); color: var(--amber); }
+  .badge.ready { background: rgba(224,169,63,.15); color: var(--amber); }
+  .badge.youtube_queued { background: rgba(79,140,255,.15); color: var(--accent); }
+  .badge.published { background: rgba(63,185,111,.15); color: var(--green); }
+  .badge.unlisted { background: rgba(150,150,160,.18); color: #aab; }
+  .tabs { display:flex; gap:6px; margin-bottom:14px; }
+  .tabs a { padding:5px 12px; border-radius:20px; font-size:12px;
+            color:var(--muted); border:1px solid var(--border); }
+  .tabs a.active { color:#fff; background:var(--accent); border-color:var(--accent); }
+  .muted { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border);
+           font-size: 13px; }
+  th { color: var(--muted); font-weight: 600; text-transform: uppercase;
+       font-size: 11px; letter-spacing: .04em; }
+  th a { color: var(--muted); }
+  th a.active { color: var(--accent); }
+  .off { opacity: .4; cursor: not-allowed; }
+  td.actions { text-align: right; white-space: nowrap; }
+  td.actions form { display: inline-block; margin-left: 6px; }
+  /* wider page, a Title column that gets the room, compact status/date/actions */
+  .topnav, .wrap { max-width: 1400px; }
+  td { vertical-align: top; }
+  td .badge { white-space: normal; }
+  td.status .badge { white-space: nowrap; }
+  td.date { white-space: nowrap; }
+  td.kit .kitline { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+  td.kit { white-space: nowrap; }
+  td.kit button { white-space: normal; }
+  td.title { min-width: 250px; }
+  td.title a { display: inline-block; max-width: 30ch; font-weight: 600; overflow-wrap: break-word; }
+  td.actions { min-width: 340px; }
+  /* buttons side by side (wrapping only if the column is too narrow), each just its text plus a little padding */
+  .act { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 6px; }
+  .act form { margin: 0 !important; display: block !important; }
+  .act button { width: auto; padding: 5px 9px; font-size: 12px; white-space: nowrap; }
+  /* YouTube link boxes are hidden for now (still in the page and the forms); delete this rule to show them again */
+  .yt-hide { display: none !important; }
+  /* fixed columns only where there is room; narrower windows scroll */
+  .tablewrap { overflow-x: auto; }
+  @media (min-width: 1280px) { table.fin { table-layout: fixed; } }
+  @media (max-width: 1279px) { table.fin { min-width: 1100px; } }
+</style>
+<link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}">
+</head>
+<body>
+<nav class="topnav">
+  <span class="brand">WhisperRadar</span>
+  <a href="/">Dashboard</a>
+  <a href="/watched">Watched Channels</a>
+  <a href="/single">Single Videos</a>
+  <a href="/research">Research</a>
+  <a href="/studio">Studio</a>
+  <a href="/in-production">In production</a>
+  <a href="/finished" class="active">Finished</a>
+  <a href="/gpt-pro/queue">Thumbnail queue</a>
+  <a href="/my-channels">My Channels</a>
+  <a href="/settings">Settings</a>
+</nav>
+<div class="wrap">
+  <h1>Import from CueFrame</h1>
+  <p class="sub">copies the video, script, subtitles and narration; CueFrame is not changed</p>
+  {% if msg %}<div class="banner ok">{{ msg }}</div>{% endif %}
+  {% if error %}<div class="banner err">{{ error }}</div>{% endif %}
+
+  <form class="panel" method="post" action="/cueframe/folder">
+    <label>CueFrame projects folder
+      <input type="text" name="folder" value="{{ root }}" style="width:min(560px,100%)" required></label>
+    <button type="submit" class="ghost">Save folder</button>
+    {% if root and not root_ok %}<div class="banner err">This folder does not exist.</div>{% endif %}
+  </form>
+
+  <div class="panel tablewrap">
+    {% if rows %}
+    <table>
+      <tr><th>Video</th><th>Exported</th><th>Length</th><th>Status</th><th></th></tr>
+      {% for r in rows %}
+      <tr>
+        <td>{% if selected and selected.id == r.id %}<b>{{ r.title }}</b>{% else %}{{ r.title }}{% endif %}</td>
+        <td>{{ r.when }}</td>
+        <td>{{ r.length }}</td>
+        <td>{{ r.status }}{% if r.production %} &middot; <a href="/studio/{{ r.production['id'] }}">open</a>{% endif %}</td>
+        <td><a class="btn" href="/cueframe?project={{ r.id|urlencode }}">Select</a></td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% elif not root %}<p class="muted">Enter your CueFrame projects folder above and save it.</p>{% else %}<p class="muted">No exported videos found. Export a video in CueFrame first.</p>{% endif %}
+    {% if no_export %}<p class="muted">{{ no_export }} project{{ '' if no_export == 1 else 's' }} with no finished export yet.</p>{% endif %}
+  </div>
+
+  {% if selected %}
+  <form class="panel" method="post" action="/cueframe/{{ 'update' if selected.production else 'import' }}">
+    <input type="hidden" name="project" value="{{ selected.id }}">
+    <h3 style="margin-top:0">{{ selected.title }}</h3>
+    <p><label>Export
+      <select name="export">
+        {% for e in selected.exports %}<option value="{{ e.name }}">{{ e.label }}{% if e.edited %} - project changed since{% endif %}</option>{% endfor %}
+      </select></label></p>
+    {% if selected.exports[0].edited %}<p class="muted">The project was changed after the newest export, so the script, subtitles and narration may not match the video. Export again in CueFrame to be sure.</p>{% endif %}
+    {% if selected.production %}
+      <p>Already imported as <a href="/studio/{{ selected.production['id'] }}">{{ selected.production['title'] }}</a>. Updating replaces its video, script, subtitles and narration. Channel, title, status, link and results stay.</p>
+      {% if selected.production['status'] in ('published', 'unlisted') %}<div class="banner err">This video is marked {{ selected.production['status'] }}: the copy here may then differ from what is on YouTube.</div>{% endif %}
+      <p><label><input type="checkbox" name="confirm" value="1" required> Replace the files</label></p>
+      <button type="submit">Update</button>
+    {% elif not channels %}
+      <p>Add one of your channels on <a href="/my-channels">My Channels</a> first.</p>
+    {% else %}
+      <p><label>Title <input type="text" name="title" value="{{ selected.title }}" maxlength="300" style="width:min(560px,100%)" required></label></p>
+      <p><label>My channel
+        <select name="own_channel_id" required>
+          <option value="">choose</option>
+          {% for c in channels %}<option value="{{ c['id'] }}">{{ c['name'] }}</option>{% endfor %}
+        </select></label></p>
+      <p><label>Inspired by (optional)
+        <input type="text" name="inspired" list="inspirations" placeholder="type to search watched videos" style="width:min(560px,100%)" autocomplete="off"></label></p>
+      <datalist id="inspirations">
+        {% for v in videos %}<option value="{{ v['title'] }} [{{ v['video_id'] }}]">{{ v['channel_name'] }}</option>{% endfor %}
+      </datalist>
+      <p><label><input type="radio" name="status" value="ready" checked> Ready to publish</label>
+         &nbsp; <label><input type="radio" name="status" value="published"> Already published</label></p>
+      <p class="muted">If already published:
+        <label>date <input type="date" name="published_on" max="{{ today }}"></label>
+        <label>YouTube link (optional) <input type="text" name="youtube_url"></label></p>
+      <button type="submit">Import video</button>
+    {% endif %}
+  </form>
+  {% endif %}
+</div>
+</body>
+</html>

@@ -354,6 +354,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # this existed or outside a job
     _add_column_if_missing(conn, "production_steps", "duration_seconds", "REAL")
     _add_column_if_missing(conn, "productions", "warning", "TEXT")
+    # set on productions imported from CueFrame (see cueframe_import)
+    _add_column_if_missing(conn, "productions", "cueframe_id", "TEXT")
+    _add_column_if_missing(conn, "productions", "cueframe_export", "TEXT")
     _add_column_if_missing(conn, "productions", "style_variant", "TEXT")
     _add_column_if_missing(conn, "productions", "visual_density", "TEXT")
     _add_column_if_missing(conn, "productions", "flow_project_url", "TEXT")

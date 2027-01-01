@@ -8017,6 +8017,9 @@ def create_app(cfg) -> Flask:
     _rs.carry_scope(app)
     from . import analytics_routes
     analytics_routes.register(app, cfg)
+
+    from . import cueframe_routes
+    cueframe_routes.register(app, cfg)
     from . import ytsearch_routes
     ytsearch_routes.register(app, cfg)
     from . import video_routes
